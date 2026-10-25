@@ -76,7 +76,7 @@ test('Bitbucket connect preserves the configured scope and leaves an idempotent 
   const basic = `Basic ${Buffer.from(`${EMAIL}:wrong-token`).toString('base64')}`
   assert.deepEqual(seen, [basic, basic])
   assert.equal(f.saved(), saved)
-  assert.equal(fs.readdirSync(f.home).filter((name) => name.startsWith('hypaware-config.json.bak-')).length, 1)
+  assert.equal(fs.readdirSync(path.join(f.home, 'hypaware', 'state', 'config-backups')).filter((name) => name.startsWith('hypaware-config.json.bak-')).length, 1)
 
   // No token at all is the login's own usage error; the opt-in stays saved.
   assert.equal(await f.run(['bitbucket', 'connect'], ''), 2)
