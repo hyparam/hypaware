@@ -154,12 +154,21 @@ source. A hermetic smoke proves capture through the real client, automatic
 projection, and the path from a recorded session to its pull request.
 
 The provider's behavior is not established by any of that. On 2026-11-17 the
-request shapes were read back from the live API, anonymously, against a public
-repository: the pull request listing with repeated `state`, ascending
-`updated_on`, the `updated_on >=` floor, named `fields` including
-`participants`, and its `next` link; the pull request diffstat, commits, and
-comments; the single-commit diffstat; and `mainbranch`. Three things remain
-unobserved and need one manual run against a real workspace before release:
-authenticated access with each credential kind, the default-branch commit
-listing and whether its `exclude` takes a sha (the two-bound walk above is
-written so that either answer is safe), and behavior at the rate limit.
+request shapes were read back from the live API: anonymously against a public
+repository, then with a signed-in browser session against a private test
+repository holding one merged, approved, commented pull request. Every request
+the client builds was observed: the pull request listing with repeated
+`state`, ascending `updated_on`, the inclusive whole-second `updated_on >=`
+floor, named `fields` including `participants`, and its `next` link; the pull
+request diffstat and the redirect it answers with; pull request commits (which
+include the merge commit once merged) and comments; the single-commit
+diffstat; `mainbranch`; and the default-branch commit listing, whose `exclude`
+takes a sha, returns nothing for the current head, and answers "Commit not
+found" for an unknown one. Those recorded responses were then replayed through
+the real client, capture, cache, and graph: one import, an idempotent second
+tick, and the walk from a session to its pull request and review.
+
+Two things remain unobserved and need one manual run before release:
+token authentication against `api.bitbucket.org` with each credential kind
+(the browser check used a session cookie on the web host), and behavior at the
+rate limit.
