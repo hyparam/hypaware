@@ -143,8 +143,17 @@ export function str(value) {
 // they FEED the verbatim recipes above, so the resulting keys still converge.
 // ---------------------------------------------------------------------------
 
-/** github.com hosts we accept in V1. Other hosts need host-qualified keys (LLP 0032 §github-only-v1). */
+/** github.com hosts, whose keys stay bare `owner/repo` (LLP 0032 §github-only-v1). */
 const GITHUB_HOSTS = new Set(['github.com', 'www.github.com'])
+
+/**
+ * bitbucket.org hosts, including the port-443 SSH alias. Their keys carry the
+ * host segment LLP 0032 reserved for other forges.
+ */
+const BITBUCKET_HOSTS = new Set(['bitbucket.org', 'www.bitbucket.org', 'altssh.bitbucket.org'])
+
+/** A Bitbucket workspace or repository slug: no slash, no whitespace, no URL syntax, not a dot segment. */
+const BITBUCKET_SLUG = /^(?!\.+$)[A-Za-z0-9._-]+$/
 
 /**
  * Parse a git remote URL into `owner/repo` (display case preserved; the
@@ -156,10 +165,16 @@ const GITHUB_HOSTS = new Set(['github.com', 'www.github.com'])
  *  - `https://github.com/owner/repo.git` (with optional `user:token@`)
  *  - `git://github.com/owner/repo.git`
  *
- * V1 is **github.com only**: a non-github remote returns null (no bridge-ready
- * `Repo`; the file/commit stay keyed on their fallbacks). Host-qualified keys
- * for other forges are a reserved migration (LLP 0032 §github-only-v1), not a
- * silent same-`owner/repo` collision across forges.
+ * A github.com remote yields the bare `owner/repo`. A bitbucket.org remote
+ * yields the host-qualified `bitbucket.org/workspace/repo`, which
+ * {@link repoKey} and {@link fileKey} lowercase like any other value, so the
+ * result is byte-identical to the Bitbucket source's keys and can never
+ * collide with a GitHub `owner/repo` (a GitHub owner holds no dot). Any other
+ * host returns null (no bridge-ready `Repo`; the file/commit stay keyed on
+ * their fallbacks) rather than a silent same-`owner/repo` collision across
+ * forges.
+ *
+ * @ref LLP 0616#session-bridge [implements]: bitbucket.org remotes mint the reserved host-qualified keys; GitHub keys stay bare
  *
  * @param {unknown} remote
  * @returns {string | null}
@@ -169,17 +184,21 @@ export function ownerRepoFromRemote(remote) {
   if (!s) return null
   const m = parseRemote(s)
   if (!m) return null
-  if (!GITHUB_HOSTS.has(m.host.toLowerCase())) return null
+  const host = m.host.toLowerCase()
   const owner = m.owner
   let repo = m.repo
   if (repo.endsWith('.git')) repo = repo.slice(0, -4)
   if (!owner || !repo) return null
-  return `${owner}/${repo}`
+  if (GITHUB_HOSTS.has(host)) return `${owner}/${repo}`
+  if (BITBUCKET_HOSTS.has(host) && BITBUCKET_SLUG.test(owner) && BITBUCKET_SLUG.test(repo)) {
+    return `bitbucket.org/${owner}/${repo}`
+  }
+  return null
 }
 
 /**
  * `Repo` key from a git remote URL: {@link ownerRepoFromRemote} then
- * {@link repoKey}. Null for a non-github or unparseable remote.
+ * {@link repoKey}. Null for an unparseable remote or an unsupported host.
  *
  * @param {unknown} remote
  * @returns {string | null}
@@ -247,7 +266,7 @@ export function relativizePath(repoRoot, absPath) {
  * absolute local path. Composes {@link repoKeyFromRemote} +
  * {@link relativizePath} + {@link fileKey} so the result is byte-identical to
  * the GitHub side's `fileKey(owner/repo, relpath)`. Null when the file can't be
- * bridged (non-github remote, missing repo root, or path outside the repo).
+ * bridged (unsupported host, missing repo root, or path outside the repo).
  * The caller keeps the absolute-path fallback.
  *
  * @param {unknown} remote

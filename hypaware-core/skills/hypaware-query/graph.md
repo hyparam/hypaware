@@ -25,4 +25,4 @@ For complete file searches, check both repo-scoped and absolute-path node keys. 
 
 For edge self-joins, resolve seed node IDs first and use literals. If the planner reports a missing column, keep the edge self-join together in a subquery and join node metadata afterward.
 
-Read [github.md](github.md) for questions combining AI sessions and GitHub activity.
+Read [github.md](github.md) for questions combining AI sessions and GitHub or Bitbucket activity.

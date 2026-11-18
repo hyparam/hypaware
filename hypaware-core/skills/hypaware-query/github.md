@@ -43,3 +43,17 @@ hyp query graph owner/repo#123 --type PullRequest --depth 2 --direction both --r
 ```
 
 The performance tiers in the main skill apply here too: resolve seed node_ids first and inline them as literals rather than using a scalar subquery.
+
+## Bitbucket Cloud
+
+The optional `@hypaware/bitbucket` source projects Bitbucket Cloud activity into the same `node` / `edge` tables with the same node and edge types, so every walk above works for a Bitbucket repository. Its raw rows are in `bitbucket_events`. What differs:
+
+- **Keys carry the host.** `Repo` is `bitbucket.org/workspace/repo`, `File` is `bitbucket.org/workspace/repo:path`, and `PullRequest` is `bitbucket.org/workspace/repo#id`. A bare `owner/repo` key is always GitHub. `Commit` is the bare sha on both, so a commit mirrored to both forges is one node.
+- **`Actor` is `bitbucket:<account uuid>`** with the nickname as its label. It is never the same node as a GitHub login, even for the same person.
+- **A `Review` is a participant's standing verdict** (`APPROVED` or `CHANGES_REQUESTED`), one per reviewer and verdict, not one per review event.
+- **There are no `Issue` nodes.** The Bitbucket issue tracker is not collected. Only the default branch's commits and each pull request's commits are captured.
+- **Capture follows session evidence only.** There is no `all_visible` mode; the source's `ignore` list and the withholding rules above apply unchanged.
+
+```bash
+hyp graph neighbors bitbucket.org/workspace/repo#123 --type PullRequest --depth 2 --direction both
+```

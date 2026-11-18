@@ -120,7 +120,9 @@ export function createAiGatewayGraphContract(kit) {
     // `owner/repo:relpath` when the absolute path can be relativized against the
     // captured repo (so it converges with @hypaware/github AND across worktrees
     // of one repo); it falls back to the absolute path otherwise (file outside
-    // the repo, non-github remote, or a session with no captured repo).
+    // the repo, unsupported host, or a session with no captured repo). A
+    // bitbucket.org remote keys `bitbucket.org/workspace/repo:relpath` and
+    // converges with @hypaware/bitbucket the same way (LLP 0616#session-bridge).
     // @ref LLP 0032#file-migration [implements]:
     {
       kind: 'node',
@@ -134,8 +136,9 @@ export function createAiGatewayGraphContract(kit) {
       },
     },
 
-    // Repo per captured git remote (`owner/repo`). Bridge-ready: a repo seen by
-    // @hypaware/github lands on this same node. @ref LLP 0032#repo-commit-nodes
+    // Repo per captured git remote (`owner/repo`, or host-qualified for
+    // bitbucket.org). Bridge-ready: a repo seen by @hypaware/github or
+    // @hypaware/bitbucket lands on this same node. @ref LLP 0032#repo-commit-nodes
     {
       kind: 'node',
       type: 'Repo',

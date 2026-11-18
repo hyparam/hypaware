@@ -188,6 +188,23 @@ export interface ObservedReposIndex {
   revalidationPending(): boolean
 }
 
+/**
+ * What makes the observed-repository index specific to one forge. The GitHub
+ * source supplies its own by default; `@hypaware/bitbucket` passes another so
+ * both share one implementation of the export-seam read and LLP 0367's
+ * withholding revalidation, each with its own sidecar.
+ */
+export interface ObservedRepoForge {
+  /** Sidecar file name under the plugin's state dir. */
+  stateFile: string
+  /** Prefix of the `<prefix>.observed_repos_*` log events. */
+  eventPrefix: string
+  /** Reduce a captured git remote to this forge's repository key, or null. */
+  repoFromRemote(remote: unknown): string | null
+  /** Re-validate a repository key read back from the sidecar, or null. */
+  repoFromState(value: unknown): string | null
+}
+
 export interface GithubRuntime {
   ctx: PluginActivationContext
   config: GithubConfig

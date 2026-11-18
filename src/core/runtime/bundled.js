@@ -96,6 +96,8 @@ export const V1_EXCLUDED_FROM_DEFAULT = new Set(/** @type {PluginName[]} */ ([
   '@hypaware/context-graph-enrich',
   '@hypaware/claude-desktop',
   '@hypaware/github',
+  // @ref LLP 0616#scope [implements]: Bitbucket API capture is credentialed and outbound, so it requires explicit activation.
+  '@hypaware/bitbucket',
   // @ref LLP 0592#scope [implements]: Linear API capture requires explicit activation and configured teams.
   '@hypaware/linear',
   // @ref LLP 0511#onboarding: hosted collection needs a local selection as well as activation.

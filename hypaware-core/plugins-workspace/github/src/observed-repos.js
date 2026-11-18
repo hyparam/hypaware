@@ -6,11 +6,26 @@ import { randomUUID } from 'node:crypto'
 
 import { repoKey, repoKeyFromRemote } from './keys.js'
 
-/** @import { CachePartitionMeta, LocalObservedRepoState, ObservedRepoRevalidationState, ObservedReposIndex, PluginLogger, QueryStorageService, SinkContinuation } from './types.js' */
+/** @import { CachePartitionMeta, LocalObservedRepoState, ObservedRepoForge, ObservedRepoRevalidationState, ObservedReposIndex, PluginLogger, QueryStorageService, SinkContinuation } from './types.js' */
 
 const DATASET = 'ai_gateway_messages'
-const STATE_FILE = 'github-observed-repos.json'
 const SCHEMA_VERSION = 1
+
+/**
+ * The forge-specific half of the index: which remotes count, how a stored
+ * repository is re-validated, and the names its sidecar and log events carry.
+ * Everything else (the export-seam read, continuations, revalidation) is the
+ * same for any forge, so a second source reuses it instead of copying the
+ * withholding logic.
+ *
+ * @type {ObservedRepoForge}
+ */
+const GITHUB_FORGE = {
+  stateFile: 'github-observed-repos.json',
+  eventPrefix: 'github',
+  repoFromRemote: repoKeyFromRemote,
+  repoFromState: repoKey,
+}
 
 // Fixed implementation policy, not a user configuration surface (the same
 // stance as LLP 0361's 400-request capture budget): one revalidation slice
@@ -46,13 +61,14 @@ const REVALIDATION_MAX_AGE_MS = 7 * 24 * 60 * 60_000
  *   revalidationRowBudget?: number,
  *   revalidationMaxAgeMs?: number,
  *   now?: () => number,
+ *   forge?: ObservedRepoForge,
  * }} args
  * @returns {ObservedReposIndex}
  */
-export function createLocalObservedReposIndex({ storage, stateDir, log, revalidationRowBudget, revalidationMaxAgeMs, now = Date.now }) {
+export function createLocalObservedReposIndex({ storage, stateDir, log, revalidationRowBudget, revalidationMaxAgeMs, now = Date.now, forge = GITHUB_FORGE }) {
   const rowBudget = Math.max(1, revalidationRowBudget ?? REVALIDATION_ROW_BUDGET)
   const maxAgeMs = revalidationMaxAgeMs ?? REVALIDATION_MAX_AGE_MS
-  let state = readState(stateDir)
+  let state = readState(stateDir, forge)
   /** @type {Promise<void> | null} */
   let updating = null
 
@@ -95,7 +111,7 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
       if (trigger !== null) {
         next.revalidation = { fingerprint, repos: [], partitions: {}, done: [], versions: {} }
         changed = true
-        emit('github.observed_repos_revalidation_started', {
+        emit(`${forge.eventPrefix}.observed_repos_revalidation_started`, {
           operation: 'observed_repos_revalidate',
           trigger,
           repos: next.repos.length,
@@ -119,7 +135,7 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
         changed = true
       }
     }
-    if (changed) writeState(stateDir, next)
+    if (changed) writeState(stateDir, forge, next)
     state = next
   }
 
@@ -188,7 +204,7 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
       })) {
         after = item.after
         if (item.dropped) continue
-        const repo = repoKeyFromRemote(item.row.git_remote)
+        const repo = forge.repoFromRemote(item.row.git_remote)
         if (repo && !repos.has(repo)) {
           repos.add(repo)
           changed = true
@@ -246,7 +262,7 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
         after = item.after
         rowsRead += 1
         if (!item.dropped) {
-          const repo = repoKeyFromRemote(item.row.git_remote)
+          const repo = forge.repoFromRemote(item.row.git_remote)
           if (repo) confirmed.add(repo)
         }
         if (rowsRead >= rowBudget) {
@@ -275,7 +291,7 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
       next.policy_fingerprint = reval.fingerprint
       next.revalidated_at = new Date(now()).toISOString()
       delete next.revalidation
-      emit('github.observed_repos_revalidation_completed', {
+      emit(`${forge.eventPrefix}.observed_repos_revalidation_completed`, {
         operation: 'observed_repos_revalidate',
         status: 'ok',
         rows_read: rowsRead,
@@ -283,7 +299,7 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
         repos_retired: retired,
       })
     } else {
-      emit('github.observed_repos_revalidation_progress', {
+      emit(`${forge.eventPrefix}.observed_repos_revalidation_progress`, {
         operation: 'observed_repos_revalidate',
         status: 'pending',
         rows_read: rowsRead,
@@ -319,14 +335,14 @@ export function createLocalObservedReposIndex({ storage, stateDir, log, revalida
   }
 }
 
-/** @param {string} stateDir @returns {LocalObservedRepoState} */
-function readState(stateDir) {
+/** @param {string} stateDir @param {ObservedRepoForge} forge @returns {LocalObservedRepoState} */
+function readState(stateDir, forge) {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, STATE_FILE), 'utf8'))
+    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, forge.stateFile), 'utf8'))
     if (!raw || raw.schema_version !== SCHEMA_VERSION || !Array.isArray(raw.repos) || !raw.partitions || typeof raw.partitions !== 'object') return emptyState()
     const repos = new Set()
     for (const value of raw.repos) {
-      const repo = repoKey(value)
+      const repo = forge.repoFromState(value)
       if (repo) repos.add(repo)
     }
     const partitions = readContinuations(raw.partitions)
@@ -335,7 +351,7 @@ function readState(stateDir) {
     const revalidatedAt = typeof raw.revalidated_at === 'string' && raw.revalidated_at !== '' ? raw.revalidated_at : undefined
     // A malformed in-progress record is dropped, never repaired: the pass
     // restarts because its trigger re-derives from the kept fields.
-    const revalidation = readRevalidation(raw.revalidation)
+    const revalidation = readRevalidation(raw.revalidation, forge)
     return {
       schema_version: SCHEMA_VERSION,
       repos: [...repos].sort(),
@@ -350,15 +366,15 @@ function readState(stateDir) {
   }
 }
 
-/** @param {unknown} value @returns {ObservedRepoRevalidationState | null} */
-function readRevalidation(value) {
+/** @param {unknown} value @param {ObservedRepoForge} forge @returns {ObservedRepoRevalidationState | null} */
+function readRevalidation(value, forge) {
   if (!value || typeof value !== 'object') return null
   const raw = /** @type {Record<string, unknown>} */ (value)
   if (typeof raw.fingerprint !== 'string' || raw.fingerprint === '') return null
   if (!Array.isArray(raw.repos) || !Array.isArray(raw.done) || !raw.partitions || typeof raw.partitions !== 'object') return null
   const repos = new Set()
   for (const entry of raw.repos) {
-    const repo = repoKey(entry)
+    const repo = forge.repoFromState(entry)
     if (repo) repos.add(repo)
   }
   const done = [...new Set(raw.done.filter((entry) => typeof entry === 'string' && entry !== ''))].sort()
@@ -420,10 +436,10 @@ function pickPaths(record, paths) {
   return out
 }
 
-/** @param {string} stateDir @param {LocalObservedRepoState} state */
-function writeState(stateDir, state) {
+/** @param {string} stateDir @param {ObservedRepoForge} forge @param {LocalObservedRepoState} state */
+function writeState(stateDir, forge, state) {
   fs.mkdirSync(stateDir, { recursive: true })
-  const file = path.join(stateDir, STATE_FILE)
+  const file = path.join(stateDir, forge.stateFile)
   const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8')
   fs.renameSync(tmp, file)

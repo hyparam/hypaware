@@ -11,7 +11,10 @@
 column-stream path; the row path pads with a cell reading `undefined` post
 LLP 0241, and whether the split collapses is an open question);
 [LLP 0360](./0360-github-source-is-bundled.decision.md) (the shared keys
-remain; the GitHub source now ships in this repository)
+remain; the GitHub source now ships in this repository);
+[LLP 0616](./0616-local-bitbucket-collector.spec.md) (#github-only-v1's
+reserved host-qualified keys are taken up for bitbucket.org; GitHub keys stay
+bare)
 
 > The context graph is a shared substrate for many sources (LLP 0023). When two
 > sources describe the **same real-world entity**, they should land on **one
