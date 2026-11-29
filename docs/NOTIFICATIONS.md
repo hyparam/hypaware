@@ -59,8 +59,8 @@ back.
 Open **Notifications**, then **Org notifications**. Changes apply to everyone
 in the organization.
 
-- **Reports:** turn email for **First report**, **New reports** and **New
-  recommendations** on or off.
+- **Reports:** turn email for **New reports** and **New recommendations** on
+  or off. **New reports** covers the organization's first report too.
   It's on by default. Members who set their own report email keep their
   choice.
 - **Admin alerts:** turn **New host**, **Host stopped reporting** and **Usage
