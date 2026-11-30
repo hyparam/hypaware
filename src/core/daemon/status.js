@@ -2039,6 +2039,20 @@ export async function collectHypAwareStatus(opts = {}) {
     })
   }
 
+  // A daemon on older code than the root holds, with no service manager to
+  // relaunch it, stays that way until a person restarts it: the updater
+  // declines to. A warning, so it reaches Attention without moving `overall`.
+  // @ref LLP 0365#restart-needs-a-supervisor [implements]: the stale daemon the automatic lanes will not restart is a warning, not only a status line
+  const selfUpdate = describeSelfUpdate({ stateRoot, env })
+  if (selfUpdate.restartOwed) {
+    diagnostics.push({
+      severity: 'warning',
+      kind: 'daemon_version_stale',
+      message: `the daemon is still running ${sanitizeLabel(selfUpdate.json.running_version) ?? ''} after ${sanitizeLabel(selfUpdate.json.version) ?? ''} was installed, and nothing will restart it: it is not running under a service manager`,
+      repair: ['hyp daemon restart', 'hyp daemon install  # so later updates restart it'],
+    })
+  }
+
   // Anything that the operator would have to fix to call the install
   // "set up" should degrade overall: config errors, v1 inconsistencies,
   // and the "no config at all yet" case. `client_attach_missing` /
@@ -2098,7 +2112,7 @@ export async function collectHypAwareStatus(opts = {}) {
     cacheFlushFailures,
     cacheFlushFailuresTotal,
     proxyTrust,
-    selfUpdate: describeSelfUpdate({ stateRoot, env }),
+    selfUpdate,
     assetCoverage,
     gateways: await collectGateways(stateRoot, config),
   }

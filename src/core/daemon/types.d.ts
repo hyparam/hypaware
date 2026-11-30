@@ -277,6 +277,7 @@ export type StatusDiagnosticKind =
   | 'daemon_binary_missing'
   | 'daemon_loaded_no_pid'
   | 'daemon_heartbeat_stale'
+  | 'daemon_version_stale'
   | 'daemon_exited_abnormally'
   | 'daemon_boot_failed'
   | 'client_attach_missing'
@@ -789,7 +790,7 @@ export interface HypAwareStatusReport {
    * nothing worth surfacing on the text renderer; `json` always carries
    * version, cached auto_update flag, provenance, and the last probe.
    */
-  selfUpdate: { line: string | null, json: Record<string, unknown> }
+  selfUpdate: { line: string | null, json: Record<string, unknown>, restartOwed?: boolean }
   /**
    * Informational notice naming clients whose ledger-recorded managed skills
    * or agents update-time installation does not cover (LLP 0534). Null when

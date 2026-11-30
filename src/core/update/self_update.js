@@ -1299,7 +1299,7 @@ async function maybeRollBack({ stateRoot, stuck, packageRoot, env, runner, nowMs
  *
  * @ref LLP 0309#cli-surface [implements]: an install that cannot self-update says so in status, never only in logs
  * @param {{ stateRoot: string, env: NodeJS.ProcessEnv, packageRoot?: string, now?: () => Date }} opts
- * @returns {{ line: string | null, json: Record<string, unknown> }}
+ * @returns {{ line: string | null, json: Record<string, unknown>, restartOwed?: boolean }}
  */
 export function describeSelfUpdate(opts) {
   const provenance = classifySelfProvenance({ packageRoot: opts.packageRoot, env: opts.env })
@@ -1432,6 +1432,18 @@ export function describeSelfUpdate(opts) {
       line: `self-update: ${identity.version} was installed here and could not start, so the daemon is still ` +
         `running ${runningVersion}; it is held until a newer release publishes`,
       json,
+    }
+  }
+  // The refusing daemon is the one that stays stale: nothing relaunches it,
+  // so no pass will ever hand it over, and the restart advice alone would
+  // be owed again after every update without saying why.
+  // @ref LLP 0365#restart-needs-a-supervisor [implements]: a stale daemon nothing will restart is named as such and flagged for the collector's warning
+  if (staleDaemon && refusal) {
+    return {
+      line: `self-update: ${identity.version} is installed but the daemon is still running ${runningVersion}, ` +
+        "and it will not restart itself because it is not running under a service manager; run 'hyp daemon restart'",
+      json,
+      restartOwed: true,
     }
   }
   if (staleDaemon) {

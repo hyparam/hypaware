@@ -120,6 +120,17 @@ restart is the stale-daemon state above, and a restart exit is a dead
 daemon. `hyp update` is exempt, because it restarts through the service
 manager itself or says that it cannot.
 
+A root that is already newer than an unsupervised daemon (a hand-typed
+`npm install -g`, or `hyp update` run from a checkout that could not restart
+it) is the one case the refusal leaves standing for good: the install is done
+and the restart is the half nobody will perform. While the refusing daemon is
+alive, the `hyp status` line says the daemon will not restart itself and why,
+and the collector raises a `daemon_version_stale` warning, so the state
+reaches Attention instead of sitting in an informational line. It is a
+warning, never an error: the daemon is serving, on older code, and `overall`
+is unchanged. A supervised stale daemon gets no warning, because its own
+next pass hands it over.
+
 The rollback of #rollback-after-failed-boots is gated the same way and for
 the same reason: it is an apply that ends in a restart exit. Run
 unsupervised (`hyp daemon run --foreground` in a terminal, which is what
