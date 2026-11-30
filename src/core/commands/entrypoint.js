@@ -37,7 +37,7 @@ export async function runEntrypoint(argv, ctx) {
   const params = parsed.params
   const action = typeof params.action === 'string' ? params.action : 'show'
   const env = ctx.env
-  const configPath = entrypointConfigPath(env)
+  const configPath = entrypointConfigPath(env, argv)
 
   if (action === 'claim') {
     /** @type {EntrypointRecord} */
@@ -53,7 +53,7 @@ export async function runEntrypoint(argv, ctx) {
   }
 
   if (action === 'release') {
-    const record = readEntrypoint(env)
+    const record = readEntrypoint(env, argv)
     if (!record) {
       ctx.stdout.write('no entry point is set\n')
       return 0
@@ -71,8 +71,8 @@ export async function runEntrypoint(argv, ctx) {
     return 0
   }
 
-  const record = readEntrypoint(env)
-  const live = liveEntrypoint(env)
+  const record = readEntrypoint(env, argv)
+  const live = liveEntrypoint(env, argv)
   if (params.json === true) {
     ctx.stdout.write(JSON.stringify({
       config_path: configPath,

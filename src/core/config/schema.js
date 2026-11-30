@@ -384,7 +384,7 @@ export function parseConfigShape(value, { allowUnknownKeys = false } = {}) {
   let entrypoint
   if (root.entrypoint !== undefined) {
     entrypoint = parseEntrypoint(root.entrypoint)
-    if (!entrypoint) {
+    if (!entrypoint && !allowUnknownKeys) {
       errors.push({ pointer: '/entrypoint', message: 'entrypoint must be an object with an absolute bin path' })
     }
   }

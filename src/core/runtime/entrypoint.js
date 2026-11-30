@@ -143,6 +143,9 @@ export function liveEntrypoint(env = process.env, argv = []) {
   } catch {
     return undefined
   }
+  if (record.node) {
+    try { if (!fs.statSync(record.node).isFile()) return undefined } catch { return undefined }
+  }
   return record
 }
 

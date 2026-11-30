@@ -781,3 +781,23 @@ test('hooks already on the entry point stay a no-op, and a dead entry point is i
     assert.deepEqual(attachCalls, [], 'a dead entry point makes nothing stale')
   })
 })
+
+test('hooks an operator pinned with HYPAWARE_BIN or HYP_BIN are not drift, whatever the entry point', async () => {
+  for (const name of ['HYPAWARE_BIN', 'HYP_BIN']) {
+    await withTempHome(async (home) => {
+      // The operator chose the npm copy for the hooks; the app owns the machine.
+      const npmBin = seedDurableBin(home, 'usr/local')
+      const appBin = seedDurableBin(home, 'Applications/HypAware.app/Contents/Resources')
+      seedClaudeMarker(home, npmBin)
+      seedEntrypoint(home, appBin)
+      seedDaemonRun(home, 55555)
+      /** @type {Array<{ name: string, endpoint: string }>} */
+      const attachCalls = []
+      const { ctx } = makeCtx({ home, attachCalls })
+      ctx.env[name] = npmBin
+
+      assert.equal(await runAttach(['claude'], ctx), 0)
+      assert.deepEqual(attachCalls, [], `hooks pinned with ${name} must stay a no-op`)
+    })
+  }
+})

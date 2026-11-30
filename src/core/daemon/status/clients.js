@@ -270,6 +270,8 @@ function markerRecordsEphemeralHookBin(markerObj, env) {
  * @returns {boolean}
  */
 function markerRecordsNonOwnerHookBin(markerObj, env) {
+  const vars = env ?? process.env
+  if ((vars.HYPAWARE_BIN ?? '').trim() || (vars.HYP_BIN ?? '').trim()) return false
   const managed = markerObj.managed
   if (!isPlainObject(managed)) return false
   const entries = managed.hook_entries

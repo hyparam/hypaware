@@ -48,13 +48,14 @@ export const CORE_COMMAND_ARGS = {
     schema: { type: 'object', properties: {} },
   },
   'entrypoint': {
-    usage: 'hyp entrypoint [show|claim|release] [--node <path>] [--owner <label>] [--force] [--json]',
+    usage: 'hyp entrypoint [show|claim|release] [--node <path>] [--owner <label>] [--config <path>] [--force] [--json]',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['show', 'claim', 'release'] },
         node: { type: 'string' },
         owner: { type: 'string' },
+        config: { type: 'string' },
         force: { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
       },

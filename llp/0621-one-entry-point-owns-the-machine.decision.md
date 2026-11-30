@@ -57,6 +57,9 @@ file to look at for how this machine is set up.
   one key, and write it back atomically with an mtime check, leaving every
   other key alone. A command that rewrites the whole config (an attended
   `hyp setup`) can drop it; the installer claims again on its next pass.
+- A copy older than this release rejects a local config that holds
+  `entrypoint` (an unrecognized top-level key) and runs as if it had no local
+  config until it updates.
 
 ### The front door {#front-door}
 

@@ -217,3 +217,63 @@ test('the config schema accepts entrypoint, rejects a bad one, and the merge kee
   const centralOnly = mergeConfigLayers(/** @type {any} */ (central), /** @type {any} */ ({ version: 2 }))
   assert.equal(centralOnly.effective.entrypoint, undefined, 'a central entry point is ignored')
 })
+
+test('an entry point whose node runtime is gone reads as no pointer', async () => {
+  await withTemp((home) => {
+    const env = envFor(home)
+    const { bin } = fakeOwner(home, 0)
+
+    writeConfig(home, { bin, node: process.execPath })
+    assert.deepEqual(handoffTarget(['status'], env), { bin, node: process.execPath })
+
+    // The runtime it was claimed with was removed (a Homebrew upgrade of a
+    // versioned Cellar path) while its bin stayed: hand nothing to it.
+    writeConfig(home, { bin, node: path.join(home, 'gone', 'bin', 'node') })
+    assert.equal(liveEntrypoint(env), undefined)
+    assert.equal(handoffTarget(['status'], env), undefined)
+  })
+})
+
+test('a malformed entrypoint fails only the local layer, not the organization layer', async () => {
+  const { parseConfigShape } = await import('../../src/core/config/schema.js')
+
+  const local = parseConfigShape({ version: 2, entrypoint: 'x' })
+  assert.equal(local.ok, false)
+  if (!local.ok) assert.deepEqual(local.errors.map((e) => e.pointer), ['/entrypoint'])
+
+  // The organization's layer reads with allowUnknownKeys; a bad value there is
+  // ignored, as an unknown key is, and the rest of the layer stands.
+  const central = parseConfigShape({ version: 2, auto_update: true, entrypoint: 'x' }, { allowUnknownKeys: true })
+  assert.equal(central.ok, true)
+  if (central.ok) {
+    assert.equal(central.config.entrypoint, undefined)
+    assert.equal(central.config.auto_update, true)
+  }
+})
+
+test('hyp entrypoint claim, show, and release use the config --config names', async () => {
+  await withTemp((home) => {
+    const env = envFor(home)
+    writeConfig(home)
+    const alt = path.join(home, 'alt', 'hypaware-config.json')
+    mkdirSync(path.dirname(alt), { recursive: true })
+    writeFileSync(alt, JSON.stringify({ version: 2, auto_update: true }))
+    /** @param {string[]} args */
+    const hyp = (args) => spawnSync(process.execPath, [BIN, 'entrypoint', ...args, '--config', alt], { env, encoding: 'utf8' })
+
+    let r = hyp(['claim'])
+    assert.equal(r.status, 0, r.stderr)
+    assert.equal(JSON.parse(readFileSync(alt, 'utf8')).entrypoint?.bin, SELF_BIN_PATH, 'claim writes the named config')
+    assert.equal(JSON.parse(readFileSync(configPath(home), 'utf8')).entrypoint, undefined, 'and leaves the default one alone')
+
+    r = hyp(['--json'])
+    assert.equal(r.status, 0, r.stderr)
+    const shown = JSON.parse(r.stdout)
+    assert.equal(shown.config_path, alt)
+    assert.equal(shown.is_self, true, 'show reads the named config')
+
+    r = hyp(['release'])
+    assert.equal(r.status, 0, r.stderr)
+    assert.deepEqual(JSON.parse(readFileSync(alt, 'utf8')), { version: 2, auto_update: true }, 'release clears the named config')
+  })
+})
