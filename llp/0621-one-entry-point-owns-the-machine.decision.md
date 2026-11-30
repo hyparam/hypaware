@@ -114,3 +114,5 @@ disk and changes nothing that runs.
   works; the installer rewrites it with `daemon install`.
 - Windows and Linux follow the same file; only macOS has an installer that
   claims today.
+- A hand-off parent that is signalled alone leaves the owner's process
+  running, and launchd signals both.

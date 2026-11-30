@@ -2476,7 +2476,7 @@ See [updating and recovery](CLI.md#update-hypaware).
 ### `hyp entrypoint`
 
 ```text
-hyp entrypoint [show|claim|release] [--node <path>] [--owner <label>] [--force] [--json]
+hyp entrypoint [show|claim|release] [--node <path>] [--owner <label>] [--config <path>] [--force] [--json]
 ```
 
 Shows or sets which copy of `hyp` owns this machine, recorded as the
