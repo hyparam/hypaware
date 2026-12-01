@@ -54,12 +54,13 @@ const HISTORY_DATASET = 'ai_gateway_messages'
  *
  * Two things make this more than a scheduling shortcut:
  *
- * 1. **It always confirms.** Not only when data leaves the machine: one
- *    unconditional rule beats a prompt whose appearance the user has to
- *    predict. `--yes` is the scripted bypass, as it is for `hyp purge`.
+ * 1. **It prints what would leave first.** The plan names every destination
+ *    and how much is pending for it.
  * 2. **It is the only way to end the first-sync review window early.** While
- *    that hold is live the prompt escalates (see {@link renderFirstSyncWarning})
- *    and a confirmation clears the marker.
+ *    that hold is live it asks before sending (`--yes` is the scripted
+ *    answer) and a confirmation clears the marker. With no hold there is
+ *    nothing to ask: the schedule sends the same rows unprompted, and typing
+ *    the verb is the request.
  *
  * @ref LLP 0101#no-release [implements]: supersedes "no early release" - a confirmed, attended release verb
  * @param {string[]} argv
@@ -288,22 +289,27 @@ export async function runSync(argv, ctx) {
     return 0
   }
 
-  const outcome = await requireConfirmation({
-    ctx,
-    yes,
-    question: deadline !== null
-      ? 'Upload now? [Y/n] '
-      : `Send now to ${describeScope(displayedDestinations)}? [Y/n] `,
-    defaultYes: true,
-  })
-  if (outcome === 'no-tty') {
-    ctx.stderr.write(
-      'error: refusing to sync without confirmation - pass --yes to send non-interactively\n'
-    )
-    return 2
-  }
-  if (outcome === 'declined') {
-    ctx.stdout.write('sync cancelled\n')
+  // Only the review window asks: there a yes ends the hold, so it has to be
+  // somebody's answer. Without one the schedule already sends these rows
+  // unprompted, and typing the verb is the request.
+  if (deadline !== null) {
+    const outcome = await requireConfirmation({ ctx, yes, question: 'Upload now? [Y/n] ', defaultYes: true })
+    if (outcome === 'no-tty') {
+      ctx.stderr.write(
+        'error: refusing to sync without confirmation - pass --yes to send non-interactively\n'
+      )
+      return 2
+    }
+    if (outcome === 'declined') {
+      ctx.stdout.write('sync cancelled\n')
+      return 0
+    }
+  } else if (displayedDestinations.every((d) => {
+    const volume = volumes.get(d.instance)
+    return volume !== undefined && volume.status === 'counted' && volume.rows === 0
+  })) {
+    // The plan just said nothing is pending. Only an exact zero on every
+    // listed destination counts: an unknown or partial count still sends.
     return 0
   }
 
@@ -1264,17 +1270,6 @@ function formatResumeInstant(iso) {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return iso
   return `${new Date(ms).toISOString().slice(0, 16)}Z`
-}
-
-/**
- * Name the scope of an ordinary (unheld) confirmation by where the data
- * goes, so the question is answerable without scrolling back to the plan.
- *
- * @param {{ text: string }[]} destinations
- * @returns {string}
- */
-function describeScope(destinations) {
-  return destinations.map((d) => d.text).join(', ')
 }
 
 /**

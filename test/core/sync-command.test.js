@@ -341,6 +341,19 @@ test('no TTY and no --yes: refuses, exports nothing, and leaves the hold standin
   assert.ok(await holdExists(hypHome), 'a refusal must not end the review window')
 })
 
+test('no review window: sends without asking, with no TTY and no --yes', async () => {
+  const hypHome = await makeHome('no-hold-no-prompt')
+  const sink = fakeSink('central', { url: 'https://hypaware.example.com' })
+  const { ctx, stdout, stderr } = makeCtx({ hypHome, sinks: [sink], tty: false })
+
+  const code = await runSync([], ctx)
+
+  assert.equal(code, 0)
+  assert.doesNotMatch(stderr.text, /\[Y\/n\]|refusing to sync/)
+  assert.match(stdout.text, /✓ Uploaded to hypaware\.example\.com\n/)
+  assert.equal(sink.exported.length, 1)
+})
+
 test('declining at the prompt cancels, exports nothing, and leaves the hold standing', async () => {
   const hypHome = await makeHome('decline')
   await writeFirstSyncHoldMarker({ stateDir: stateDir(hypHome) })
@@ -937,7 +950,7 @@ test('sharing shows only upload progress and results but still writes the file c
     // copy running *after* the upload can produce.
     assert.match(stdout.text, /Preparing upload/)
     assert[copyFirst ? 'doesNotMatch' : 'match'](stdout.text, /Finishing/)
-    assert.match(stderr.text, /Send now to /)
+    assert.doesNotMatch(stderr.text, /\[Y\/n\]/, 'no review window, so nothing to confirm')
     assert.doesNotMatch(stdout.text + stderr.text, /archive-copy|\/home\/u\/exports|\d destinations/)
     assert.equal(copy.exported.length, 1)
     assert.equal(upload.exported.length, 1)

@@ -915,8 +915,7 @@ test('hyp sync plans a destination that carries no url or dir with Object.protot
 // `url` is guarded for the same reason and costs something different. What
 // an inherited `url` takes from the machine below is not a row but a name:
 // every local destination classified `offMachine: true`, so the filter kept
-// them all and the plan named a server none of them reaches - and
-// `describeScope` feeds that same text to the "Send now to" prompt. That is
+// them all and the plan named a server none of them reaches. That is
 // the misnaming half of #2095, reached through the prototype chain.
 //
 // It is not the only half. #2098 recorded `url` as fail-safe because the

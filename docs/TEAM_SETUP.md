@@ -108,8 +108,9 @@ hyp sync --dry-run
 hyp sync
 ```
 
-`hyp sync` asks for confirmation. Local-only and ignored data remain excluded.
-An all-destination confirmed sync can release the first-sync review hold early.
+Local-only and ignored data remain excluded. While the first-sync review hold
+is open, `hyp sync` asks for confirmation, and a confirmed all-destination sync
+releases the hold early.
 For replaying previously withheld history, or every client's retained history
 after this host joins a different organization, see the
 [sync reference](CLI_REFERENCE.md#hyp-sync).
