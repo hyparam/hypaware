@@ -1,5 +1,8 @@
 // @ts-check
 
+import fsp from 'node:fs/promises'
+import os from 'node:os'
+
 import { Attr, withSpan } from '../observability/index.js'
 import { collectHypAwareStatus, describeMaintenanceSkipReasons, sourceHealth } from '../daemon/status.js'
 import { parseCoreCommandArgv } from '../cli/command_args.js'
@@ -10,6 +13,7 @@ import { formatFirstSyncDeadline } from '../usage-policy/first_sync_hold.js'
 import { productStatus } from '../product_telemetry/commands.js'
 import { versionInfo } from './misc.js'
 import { HOSTED_CODEX_PICKS } from '../cli/wizard/codex_cloud.js'
+import { resolveClientSettingsPath } from '../daemon/client_settings_path.js'
 
 /** @param {string} name */
 function recordClientCommand(name) {
@@ -112,6 +116,7 @@ export async function runStatus(argv, ctx) {
       const render = parsed.params.verbose === true ? renderStatusText : renderStatusSummary
       const renderArgs = {
         report,
+        idle: await idleClients(report, ctx.env),
         clientNames,
         datasets,
         cacheRoot: ctx.storage.cacheRoot,
@@ -331,10 +336,11 @@ function listenerEndpointFromReport(report, sourceName) {
 
 /**
  * Compact status uses the existing report, without additional probes or reads.
- * @param {{ report: HypAwareStatusReport, stdout: { write(chunk: string): unknown }, info?: ReturnType<typeof versionInfo> }} args
+ * `idle` is the one fact it is handed beside the report (see {@link idleClients}).
+ * @param {{ report: HypAwareStatusReport, stdout: { write(chunk: string): unknown }, info?: ReturnType<typeof versionInfo>, idle?: ReadonlySet<string> }} args
  */
 // @ref LLP 0455#compact-view [implements]: policy and actionable health lead; inventory stays in --verbose
-export function renderStatusSummary({ report, stdout, info }) {
+export function renderStatusSummary({ report, stdout, info, idle = new Set() }) {
   const clients = new Map(report.clients.map((c) => [c.name, c]))
   const health = new Map(report.captureHealth.map((c) => [c.client, c]))
   const syncing = new Set(report.clientSync?.syncing)
@@ -343,7 +349,7 @@ export function renderStatusSummary({ report, stdout, info }) {
   for (const name of syncing) names.add(name)
   for (const name of localOnly) names.add(name)
 
-  const { needsAttention, degraded } = statusAttention(report)
+  const { needsAttention, degraded } = statusAttention(report, idle)
 
   // @ref LLP 0455#verdict-headline [implements]: the verdict rides on the existing heading, so the two-state cue keeps its words
   stdout.write(`HypAware · ${needsAttention ? `Needs attention${degraded ? ' (degraded)' : ''}` : 'Healthy'}\n\n`)
@@ -385,7 +391,7 @@ export function renderStatusSummary({ report, stdout, info }) {
       : client && client.configured && client.recording === false ? (HOSTED_CODEX_PICKS.includes(name) ? 'Not connected' : 'Not recording')
       : client?.capture ? describeOllamaCapture(client.capture)
       : capture?.state === 'gap' ? 'Telemetry may be interrupted'
-      : capture?.state === 'unknown' ? 'Capture unconfirmed'
+      : capture?.state === 'unknown' ? (idle.has(name) ? 'No activity yet' : 'Capture unconfirmed')
       : client?.attached ? `Recording${client.mode ? ` (${printable(client.mode)})` : ''}`
       : client?.attachable !== false && client?.configured ? 'Settings missing'
       // A probe-less source listed only by its sharing policy has no client
@@ -407,12 +413,62 @@ export function renderStatusSummary({ report, stdout, info }) {
   const ollama = report.clients.find(c => c.name === 'ollama')
   if (ollama?.capture) renderOllamaCapture(ollama.capture, stdout, '  ')
 
-  renderStatusAttention(report, stdout)
+  renderStatusAttention(report, stdout, idle)
   stdout.write('\nMore details: hyp status --verbose\n')
 }
 
-/** @param {HypAwareStatusReport} report */
-function statusAttention(report) {
+/**
+ * Configured clients the text views read as "No activity yet" rather than
+ * "Capture unconfirmed": today Codex alone (issue #3080). Its transcript lane
+ * answers `unknown` when no row was ever captured (LLP 0546), which is also
+ * what a Codex that was never run on this machine looks like. It counts as
+ * unused only when the line is that lane's (no telemetry source), no row was
+ * ever captured, no history import is failing, and its sessions directory is
+ * missing or empty. One directory read, first entry only; an unreadable
+ * directory counts as used, so the warning stays.
+ *
+ * The report keeps `state: 'unknown'` and `--json` is unchanged: this is a
+ * text reading of that answer, not a fourth state.
+ *
+ * @ref LLP 0455#compact-view [implements]: an unknown answer with no row and no sign of use reads "No activity yet" and needs no attention
+ * @param {HypAwareStatusReport} report
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Promise<Set<string>>}
+ */
+export async function idleClients(report, env) {
+  /** @type {Set<string>} */
+  const idle = new Set()
+  const codex = report.captureHealth.find((c) => c.client === 'codex')
+  if (!codex || codex.state !== 'unknown' || codex.source !== null || codex.lastEventAt !== null) return idle
+  if (report.diagnostics.some((d) => d.kind === 'backfill_failed')) return idle
+  let sessions
+  try {
+    sessions = resolveClientSettingsPath('codex', '.codex/sessions', env, env.HOME ?? os.homedir(), { field: 'sessions' })
+  } catch {
+    return idle
+  }
+  try {
+    const dir = await fsp.opendir(sessions)
+    let entry
+    try {
+      entry = await dir.read()
+    } finally {
+      await dir.close()
+    }
+    if (entry !== null) return idle
+  } catch (err) {
+    const code = /** @type {{ code?: string }} */ (err).code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') return idle
+  }
+  idle.add('codex')
+  return idle
+}
+
+/**
+ * @param {HypAwareStatusReport} report
+ * @param {ReadonlySet<string>} [idle] clients that read "No activity yet" (see {@link idleClients})
+ */
+function statusAttention(report, idle = new Set()) {
   const sourceProblems = report.sources.flatMap((s) => {
     const reported = sourceHealth(s.health)
     const line = sourceHealthLine(reported)
@@ -422,7 +478,7 @@ function statusAttention(report) {
   const gaps = report.captureHealth.filter((c) => c.state === 'gap')
   const recording = new Set(report.clients.filter(c => c.configured && c.recording !== false).map(c => c.name))
   const unconfirmed = report.captureHealth.filter((c) => c.state === 'unknown' &&
-    recording.has(c.client))
+    recording.has(c.client) && !idle.has(c.client))
   const needsAttention = report.overall !== 'healthy' || report.diagnostics.length > 0 ||
     sourceProblems.length > 0 || gaps.length > 0 || unconfirmed.length > 0 || actions.length > 0 ||
     report.cacheFlushFailuresTotal > 0 || report.clients.some((c) => c.error || c.capture?.state === 'failed') || !report.daemon.running
@@ -440,9 +496,10 @@ function statusAttention(report) {
  * Both text views lead readers to the same warnings and primary next steps.
  * @param {HypAwareStatusReport} report
  * @param {{ write(chunk: string): unknown }} stdout
+ * @param {ReadonlySet<string>} [idle]
  */
-function renderStatusAttention(report, stdout) {
-  const { sourceProblems, actions, gaps, unconfirmed, needsAttention } = statusAttention(report)
+function renderStatusAttention(report, stdout, idle = new Set()) {
+  const { sourceProblems, actions, gaps, unconfirmed, needsAttention } = statusAttention(report, idle)
   if (needsAttention) {
     stdout.write('\nAttention\n')
     if (!report.daemon.running) stdout.write('  ! Daemon is not running.\n')
@@ -977,9 +1034,10 @@ const MAX_CACHE_FLUSH_FAILURES = 8
  *   stdout: { write(chunk: string): unknown },
  *   env?: NodeJS.ProcessEnv,
  *   info?: ReturnType<typeof versionInfo>,
+ *   idle?: ReadonlySet<string>,
  * }} args
  */
-export function renderStatusText({ report, clientNames, datasets, cacheRoot, stdout, env, info }) {
+export function renderStatusText({ report, clientNames, datasets, cacheRoot, stdout, env, info, idle = new Set() }) {
   const section = (/** @type {string} */ label) => stdout.write(`\n  ${label}:\n`)
   stdout.write('hypaware\n')
   stdout.write(`  overall:  ${report.overall}\n`)
@@ -1005,7 +1063,7 @@ export function renderStatusText({ report, clientNames, datasets, cacheRoot, std
     stdout.write(`  ${printable(report.assetCoverage, MAX_ERROR_CHARS)}\n`)
   }
 
-  renderStatusAttention(report, stdout)
+  renderStatusAttention(report, stdout, idle)
 
   section('active plugins')
   if (report.activePlugins.length === 0) {
@@ -1182,7 +1240,7 @@ export function renderStatusText({ report, clientNames, datasets, cacheRoot, std
     for (const c of report.captureHealth) {
       const tag = c.state === 'gap'
         ? '  [telemetry may be interrupted]'
-        : c.state === 'unknown' ? '  [capture unconfirmed]' : ''
+        : c.state === 'unknown' ? (idle.has(c.client) ? '  [no activity yet]' : '  [capture unconfirmed]') : ''
       // A marker-less client captures by transcript sweep, not telemetry: its
       // entry's one timestamp is the newest cached row, and it has no
       // transcript-activity comparison to show.

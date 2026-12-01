@@ -28,7 +28,13 @@ It is an attention cue, not a change to the collector's `overall` verdict
 (LLP 0385). Configured or attached does not mean capture has been verified.
 An existing `unknown` capture-health answer reads `Capture unconfirmed` in the
 client table and needs attention in both text views, without changing the
-collector verdict or inventing a capture outage. Local Codex users without the
+collector verdict or inventing a capture outage. One case reads differently:
+a transcript-lane Codex answer with no row ever captured, no failing history
+import, and no sign Codex ran on this machine (its sessions directory missing
+or empty) reads `No activity yet` and needs no attention (issue #3080). The
+`status` command reads that directory, one read of its first entry; the report
+and `--json` keep `unknown`. A sessions directory with entries keeps the
+warning, so a Codex that runs but is not captured still needs attention. Local Codex users without the
 hosted plugin also see that Codex Cloud and ChatGPT Work are separate setup
 choices. This describes source coverage, not evidence that work was missed.
 
