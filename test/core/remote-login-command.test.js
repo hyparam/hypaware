@@ -722,7 +722,7 @@ test('an unreadable central layer fails the D4 gate CLOSED: login to a different
   assert.equal(code, 2)
   assert.equal(called, false) // rejected before any auth
   // Name the real problem (the unreadable layer), not the misleading "not connected".
-  assert.match(err.join(''), /central config layer .* cannot be read/)
+  assert.match(err.join(''), /config managed by your team .* cannot be read/)
   assert.match(err.join(''), /seed\.json/)
   assert.doesNotMatch(err.join(''), /this machine is connected to/)
   // And the advice is actionable: `hyp leave` keys on the file, not its contents.
@@ -762,7 +762,7 @@ test('an active-slot pointer naming a file that is gone is unreadable, not absen
   const code = await runRemoteLogin(['other'], ctx, { login })
   assert.equal(code, 2)
   assert.equal(called, false)
-  assert.match(err.join(''), /central config layer .* cannot be read/)
+  assert.match(err.join(''), /config managed by your team .* cannot be read/)
   assert.match(err.join(''), /config\.a\.json/)
 })
 

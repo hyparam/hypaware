@@ -204,8 +204,8 @@ function stateSyncing(said, server, locked, candidates) {
   const team = locked.length === 0
     ? ''
     : candidates.length === 0
-      ? ' (set by your team)'
-      : ` (${joinNames(locked.map((d) => d.label))} ${locked.length === 1 ? 'is' : 'are'} set by your team)`
+      ? ' (managed by your team)'
+      : ` (${joinNames(locked.map((d) => d.label))} ${locked.length === 1 ? 'is' : 'are'} managed by your team)`
   said.write(`✓ Syncing ${what} to ${server}${team}\n`)
 }
 

@@ -41,7 +41,7 @@ import {
  * silent state, using the LLP 0031 provenance vocabulary. Exported so the
  * sync-scope lane labels the same rows the same way.
  */
-export const LOCKED_LABEL_SUFFIX = ' · set by your team'
+export const LOCKED_LABEL_SUFFIX = ' · managed by your team'
 export const GITHUB_COLLECTION_PLUGINS = ['@hypaware/context-graph', '@hypaware/github']
 
 /**
@@ -286,7 +286,7 @@ export async function resolvePickSeeding(opts) {
  * A row's initial checked state is `locked.includes(id)`, then whatever the
  * local config on disk already collects, and only on a first run (no config
  * yet) `detected.has(id)`. A locked id renders `disabled: true` with the
- * `· set by your team`
+ * `· managed by your team`
  * suffix and is filtered out of the returned sources before composition: it
  * is already in the central layer, so composing it again into the local
  * layer would be the exact collision join-before-pick exists to avoid
@@ -694,7 +694,7 @@ function stateRecording(opts, rows) {
 
 /**
  * Build one picker row's prompt option from its descriptor. A locked row
- * is checked and disabled with the `· set by your team` suffix; a
+ * is checked and disabled with the `· managed by your team` suffix; a
  * seeded row (from the config on a reconfigure, a prior confirmed
  * selection on a re-entry, or detection on a first run) is checked,
  * carrying the ` · detected` suffix only when detection put it there;

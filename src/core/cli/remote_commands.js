@@ -861,7 +861,7 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   // origin to compare against, and 'hyp leave' tears down by path, so the
   // advice is actionable either way.
   if (enrollment.unreadable) {
-    ctx.stderr.write(`hyp remote login: this machine's central config layer (${enrollment.unreadable.configPath}) cannot be read, so its enrollment cannot be verified\n`)
+    ctx.stderr.write(`hyp remote login: the config managed by your team (${enrollment.unreadable.configPath}) cannot be read, so its enrollment cannot be verified\n`)
     ctx.stderr.write(`  ${enrollment.unreadable.message}\n`)
     ctx.stderr.write("  repair it, or disconnect this machine ('hyp leave'), then log in again\n")
     // The D4 gate refused, so it reports the D4 gate's reason (LLP 0179

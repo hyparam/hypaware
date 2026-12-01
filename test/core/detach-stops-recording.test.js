@@ -286,7 +286,7 @@ test('detach refuses whole when the org config requires the client', async () =>
     const before = await s.readLocal()
     const cli = cliCtx(s)
     assert.equal(await runDetach(['codex'], cli.ctx), 1)
-    assert.match(cli.err(), /organization's HypAware policy requires codex/)
+    assert.match(cli.err(), /codex is managed by your team, which requires it/)
     assert.deepEqual(await s.readLocal(), before)
   } finally {
     await s.cleanup()

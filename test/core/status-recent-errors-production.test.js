@@ -825,7 +825,7 @@ for (const [label, arrange, skip] of UNREADABLE_CENTRAL_WITHOUT_PARSE) {
     let compact = ''
     renderStatusSummary({ report, stdout: { write(chunk) { compact += chunk } } })
     assert.match(compact, /Sharing\s+Unknown \(organization config could not be read\)/)
-    assert.match(compact, /central config layer .* is unreadable/)
+    assert.match(compact, /config managed by your team .* is unreadable/)
     assert.match(compact, /central: 1 retained failed export record/)
   })
 }

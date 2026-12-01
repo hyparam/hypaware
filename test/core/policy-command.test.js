@@ -794,11 +794,11 @@ test('hyp policy client refuses to opt out a central-configured source (LLP 0188
 
     const res = await run('policy client', ['claude', 'local-only'], { cwd: root, hypHome })
     assert.equal(res.code, 1)
-    assert.match(res.stderr, /set by your team and always syncs/)
+    assert.match(res.stderr, /managed by your team and always syncs/)
     assert.equal(await readClientSyncEntries({ stateDir }), null, 'nothing was written')
 
     const show = await run('policy client', ['claude'], { cwd: root, hypHome })
-    assert.match(show.stdout, /claude: sync \(set by your team\)/)
+    assert.match(show.stdout, /claude: sync \(managed by your team\)/)
 
     // A non-central source on the same machine still opts out fine.
     const other = await run('policy client', ['openclaw', 'local-only'], { cwd: root, hypHome })
@@ -843,7 +843,7 @@ test('hyp privacy client names the self-hosted server its rows go to, never "the
     // own server, which is the only place this machine forwards.
     const locked = await run('policy client', ['claude', 'local-only'], { cwd: root, hypHome })
     assert.equal(locked.code, 1)
-    assert.equal(locked.stderr, "error: 'claude' is set by your team and always syncs to hyp.acme.dev\n")
+    assert.equal(locked.stderr, "error: 'claude' is managed by your team and always syncs to hyp.acme.dev\n")
 
     const out = await run('policy client', ['openclaw', 'local-only'], { cwd: root, hypHome })
     assert.equal(out.code, 0, out.stderr)
@@ -928,7 +928,7 @@ test('hyp privacy client says an unreadable central layer cannot be read, not "n
     assert.match(out.stdout, /^openclaw: local-only$/m, 'the opt-out is still written')
     assert.deepEqual(await readClientSyncEntries({ stateDir }), [{ source: 'openclaw', class: 'local-only' }])
     assert.doesNotMatch(out.stdout, /not connected to a HypAware server/)
-    assert.match(out.stdout, new RegExp('^ {2}this machine\'s central config layer \\(' + escapeRe(seedPath) + '\\) cannot be read', 'm'))
+    assert.match(out.stdout, new RegExp('^ {2}the config managed by your team \\(' + escapeRe(seedPath) + '\\) cannot be read', 'm'))
   })
 })
 
@@ -1015,7 +1015,7 @@ test('hyp privacy client qualifies the sync receipt while a config layer cannot 
     assert.match(res.stdout, /^openclaw: sync$/m, 'the removal is still recorded')
     assert.deepEqual(await readClientSyncEntries({ stateDir: stateDirOf(hypHome) }), [])
     assert.doesNotMatch(res.stdout, /sync to your HypAware server/)
-    assert.match(res.stdout, new RegExp('^ {2}future openclaw rows are eligible to sync, but this machine\'s central config layer \\(' + escapeRe(seedPath) + '\\) cannot be read, so where they go cannot be verified$', 'm'))
+    assert.match(res.stdout, new RegExp('^ {2}future openclaw rows are eligible to sync, but the config managed by your team \\(' + escapeRe(seedPath) + '\\) cannot be read, so where they go cannot be verified$', 'm'))
     assert.doesNotMatch(res.stdout, /secret-ish/)
   })
 })

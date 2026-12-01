@@ -479,7 +479,7 @@ test('runWizardPick: a locked row renders checked, disabled, and fleet-labeled',
   const claudeRow = state.question.options.find((/** @type {any} */ o) => o.value === 'claude')
   assert.equal(claudeRow.checked, true)
   assert.equal(claudeRow.disabled, true)
-  assert.match(claudeRow.label, /set by your team/)
+  assert.match(claudeRow.label, /managed by your team/)
 })
 
 test('runWizardPick: a locked source is filtered out of the returned picks and composition', async () => {
@@ -570,7 +570,7 @@ test('runWizardPick: a managed machine no longer labels non-locked rows "stays o
   const rows = state.question.options
   // The locked row keeps the fleet label.
   const claudeRow = rows.find((/** @type {any} */ o) => o.value === 'claude')
-  assert.match(claudeRow.label, /set by your team/)
+  assert.match(claudeRow.label, /managed by your team/)
   // No row carries the retired suffix; a detected row keeps its own label.
   const codexRow = rows.find((/** @type {any} */ o) => o.value === 'codex')
   assert.match(codexRow.label, /detected/)

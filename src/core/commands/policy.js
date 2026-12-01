@@ -443,7 +443,7 @@ function unreadableConfigLayers(layered, stateDir) {
   /** @type {string[]} */
   const parts = []
   const central = centralLayerUnreadable({ stateDir, centralLoaded: layered.centralLoaded })
-  if (central) parts.push(`this machine's central config layer (${central.configPath})`)
+  if (central) parts.push(`the config managed by your team (${central.configPath})`)
   const local = layered.localLoaded
   if (local && !local.ok && local.errorKind !== 'config_missing') parts.push(`the local config (${local.configPath})`)
   return parts.length > 0 ? parts.join(' and ') : null
@@ -521,7 +521,7 @@ export async function runPolicyClient(argv, ctx) {
       return 0
     }
     if (provenance === 'central') {
-      ctx.stdout.write(`${name}: sync (set by your team)\n`)
+      ctx.stdout.write(`${name}: sync (managed by your team)\n`)
     } else if (optedOut.has(name)) {
       ctx.stdout.write(`${name}: local-only (${CLIENT_STORE_LABEL})\n`)
     } else {
@@ -544,7 +544,7 @@ export async function runPolicyClient(argv, ctx) {
 
   if (parsed.token === 'local-only') {
     if (provenance === 'central') {
-      ctx.stderr.write(`error: '${name}' is set by your team and always syncs to ${destination}\n`)
+      ctx.stderr.write(`error: '${name}' is managed by your team and always syncs to ${destination}\n`)
       if (unreadable) ctx.stderr.write(`  ${unreadable} cannot be read, so other destinations cannot be ruled out\n`)
       return 1
     }
@@ -574,7 +574,7 @@ export async function runPolicyClient(argv, ctx) {
 
   // token === 'sync': remove the opt-out, idempotent.
   if (!optedOut.has(name)) {
-    ctx.stdout.write(`${name}: sync${provenance === 'central' ? ' (set by your team)' : ' (default, unchanged)'}\n`)
+    ctx.stdout.write(`${name}: sync${provenance === 'central' ? ' (managed by your team)' : ' (default, unchanged)'}\n`)
     return 0
   }
   try {
@@ -617,7 +617,7 @@ export async function prepareSetupPrivacy(ctx, choices) {
       return null
     }
     if (localOnly.has(name) && layered && classifyClientProvenance(name, layered, catalog) === 'central') {
-      ctx.stderr.write(`hyp setup: '${name}' is set by your team and cannot be kept local-only\n`)
+      ctx.stderr.write(`hyp setup: '${name}' is managed by your team and cannot be kept local-only\n`)
       return null
     }
   }
