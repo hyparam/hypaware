@@ -131,6 +131,15 @@ warning, never an error: the daemon is serving, on older code, and `overall`
 is unchanged. A supervised stale daemon gets no warning, because its own
 next pass hands it over.
 
+A recorded refusal is read as the live daemon's, so a supervised daemon
+drops any refusal on file in the state write it already makes at boot. The
+pass clears it too (LLP 0539), but only past the auto-update and provenance
+gates, and a supervised daemon that stops short of them (one running from a
+linked checkout) otherwise wears the previous daemon's refusal for as long as
+it lives. An unsupervised boot leaves the field alone: the pre-boot lane may
+have recorded it a moment earlier, and the probe TTL keeps the daemon's own
+pass from recording it again for a day.
+
 The rollback of #rollback-after-failed-boots is gated the same way and for
 the same reason: it is an apply that ends in a restart exit. Run
 unsupervised (`hyp daemon run --foreground` in a terminal, which is what

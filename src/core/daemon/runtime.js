@@ -530,6 +530,16 @@ export async function runDaemon(opts = {}) {
         // daemon's there: a stale value reads as "installed X, running Y"
         // against a live pid and earns a restart nothing needs.
         running_version: runningVersion,
+        // A refusal on file is read as this daemon's for as long as it
+        // lives, and a supervised daemon makes none. The pass clears it
+        // too, but only past the provenance and auto-update gates, so a
+        // supervised daemon that stops short of them (a linked checkout)
+        // wore the last unsupervised daemon's refusal indefinitely. Left
+        // alone when unsupervised: the pre-boot lane may have just recorded
+        // it, and the TTL keeps this daemon's own pass from saying so again
+        // for a day.
+        // @ref LLP 0365#restart-needs-a-supervisor [implements]: a supervised boot drops a refusal it did not make
+        ...(supervised ? { refusal: undefined } : {}),
       })
     } catch (err) {
       fileLog.warn('self_update.flag_cache_failed', {
