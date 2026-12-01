@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import { centralLifetime, readCentralJson, readErrorDetail, readStopCode } from './backoff.js'
 
-import { atomicWriteJsonSync, canonicalOrigin, isPlainObject, machineName, readKeptServiceToken, readOrCreateMachineId, serviceTokenPath, sha256Hex, writeKeptServiceToken } from 'hypaware/core/util'
+import { atomicWriteJsonSync, canonicalOrigin, isPlainObject, machineNameAsync, readKeptServiceToken, readOrCreateMachineId, serviceTokenPath, sha256Hex, writeKeptServiceToken } from 'hypaware/core/util'
 
 /**
  * @import fsp from 'node:fs/promises'
@@ -306,7 +306,7 @@ export class IdentityClient {
     const body = JSON.stringify({
       bootstrap_token: token,
       ...(this.machineIdPath
-        ? { machine_id: readOrCreateMachineId(this.machineIdPath), labels: { hostname: machineName() } }
+        ? { machine_id: readOrCreateMachineId(this.machineIdPath), labels: { hostname: await machineNameAsync() } }
         : {}),
     })
 

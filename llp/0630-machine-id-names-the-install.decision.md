@@ -40,7 +40,9 @@ id the next time it enrolls and no migration step exists.
 
 The CLI and the daemon can both ask for the first time at once. Creation is
 an exclusive link of a fully written temp file, so one of them wins and the
-other reads the winner's id. Two processes never hold two ids.
+other reads the winner's id. Two processes that find no file never hold two
+ids. A file that holds no id is replaced, and processes that race to replace
+it may each send their own id once.
 
 Making or reading the id is best effort. If the disk refuses the file, the
 sign-in or join goes ahead without an id and the server matches the way it

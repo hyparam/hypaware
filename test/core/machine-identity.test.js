@@ -8,7 +8,8 @@ import path from 'node:path'
 
 import { IdentityClient } from '../../hypaware-core/plugins-workspace/central/src/identity_client.js'
 import { exchangeCode } from '../../src/core/remote/identity_client.js'
-import { machineIdPath, machineIdPathForPlugin, machineName, readOrCreateMachineId } from '../../src/core/remote/machine_identity.js'
+import { cutName, machineIdPath, machineIdPathForPlugin, machineName, machineNameAsync, readOrCreateMachineId } from '../../src/core/remote/machine_identity.js'
+import { spawn } from 'node:child_process'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -93,4 +94,41 @@ test('a bootstrap sends the machine id and a hostname label only when given a ma
   assert.equal(typeof bodies[0].labels.hostname, 'string')
   await new IdentityClient({ ...opts, persistedPath: path.join(root, 'b', 'identity.json') }).acquire()
   assert.deepEqual(bodies[1], { bootstrap_token: 'tok' })
+})
+
+// @ref LLP 0630#id [tests]: the exclusive link, not an overwrite, is what keeps racers to one id
+test('processes that race to make the id with no file all get the same one', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hyp-machine-race-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = machineIdPath(dir)
+  // A file: URL, which an ESM import accepts on every platform (a bare Windows drive path is not one).
+  const mod = new URL('../../src/core/remote/machine_identity.js', import.meta.url).href
+  const at = Date.now() + 1500
+  // Each child spins to the same instant before it asks, so the attempts overlap.
+  const code = `import { readOrCreateMachineId } from ${JSON.stringify(mod)}; while (Date.now() < ${at}); process.stdout.write(readOrCreateMachineId(${JSON.stringify(file)}) ?? 'none')`
+  const ids = await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] })
+    let out = ''
+    child.stdout.on('data', (chunk) => { out += chunk })
+    child.on('error', reject)
+    child.on('close', () => resolve(out))
+  })))
+  assert.equal(new Set(ids).size, 1, `one id across racers: ${ids.join(' ')}`)
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).machine_id, ids[0])
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], 'no temp file left behind')
+})
+
+test('the computer name is cut to 128 units on a whole character', () => {
+  const emoji = '\u{1F600}'
+  assert.equal(cutName('a'.repeat(127) + emoji), 'a'.repeat(127), 'an emoji across the cut is dropped whole')
+  assert.equal(cutName('a'.repeat(126) + emoji + 'b'), 'a'.repeat(126) + emoji, 'an emoji that fits is kept')
+  assert.equal(cutName('a'.repeat(200)).length, 128)
+  assert.equal(cutName('short'), 'short')
+  assert.equal(machineName({ platform: 'linux', hostname: () => 'h'.repeat(127) + emoji }), 'h'.repeat(127))
+})
+
+test('the computer name lookup the daemon uses does not block, and falls back the same way', async () => {
+  assert.equal(await machineNameAsync({ platform: 'darwin', exec: async () => "Ada's MacBook Pro\n", hostname: () => 'ada.local' }), "Ada's MacBook Pro")
+  assert.equal(await machineNameAsync({ platform: 'darwin', exec: async () => { throw new Error('timed out') }, hostname: () => 'ada.local' }), 'ada.local')
+  assert.equal(await machineNameAsync({ platform: 'linux', exec: async () => { throw new Error('never called') }, hostname: () => 'build-7' }), 'build-7')
 })

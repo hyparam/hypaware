@@ -1,6 +1,6 @@
 // @ts-check
 
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -129,7 +129,39 @@ export function machineName({ platform = process.platform, hostname = os.hostnam
       // fall through to the hostname
     }
   }
-  return (name || hostname()).slice(0, MAX_NAME_CHARS)
+  return cutName(name || hostname())
+}
+
+/**
+ * {@link machineName} without blocking: the daemon asks during a join, and a
+ * slow `scutil` must not stall its event loop. Same answer, same 2 s bound.
+ *
+ * @param {{ platform?: NodeJS.Platform, hostname?: () => string, exec?: (file: string, args: string[]) => Promise<string> }} [deps]
+ * @returns {Promise<string>}
+ */
+export async function machineNameAsync({ platform = process.platform, hostname = os.hostname, exec = scutilAsync } = {}) {
+  let name = ''
+  if (platform === 'darwin') {
+    try {
+      name = (await exec('/usr/sbin/scutil', ['--get', 'ComputerName'])).trim()
+    } catch {
+      // fall through to the hostname
+    }
+  }
+  return cutName(name || hostname())
+}
+
+/**
+ * At most {@link MAX_NAME_CHARS} UTF-16 units, the server's bound, without
+ * splitting a character that takes two (an emoji) at the cut.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function cutName(name) {
+  if (name.length <= MAX_NAME_CHARS) return name
+  const last = name.charCodeAt(MAX_NAME_CHARS - 1)
+  return name.slice(0, last >= 0xd800 && last <= 0xdbff ? MAX_NAME_CHARS - 1 : MAX_NAME_CHARS)
 }
 
 /**
@@ -139,4 +171,15 @@ export function machineName({ platform = process.platform, hostname = os.hostnam
  */
 function scutil(file, args) {
   return execFileSync(file, args, { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
+}
+
+/**
+ * @param {string} file
+ * @param {string[]} args
+ * @returns {Promise<string>}
+ */
+function scutilAsync(file, args) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { encoding: 'utf8', timeout: 2000 }, (err, stdout) => { if (err) reject(err); else resolve(stdout) })
+  })
 }
