@@ -224,6 +224,13 @@ export function createForwardSink(args) {
       if (!Array.isArray(batch?.partitions) || batch.partitions.length === 0) {
         return { status: 'exported', partitionsExported: 0, bytesWritten: 0 }
       }
+      // A login can replace the credential under a running daemon. Take it up
+      // before anything is read or sent, and forget what the previous
+      // destination had registered: it may be another organization.
+      if (identityClient.adoptReplaced?.()) {
+        registeredDatasets.clear()
+        unsupportedDatasetsUntil.clear()
+      }
 
       let bytesWritten = 0
       let partitionsExported = 0

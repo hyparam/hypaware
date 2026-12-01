@@ -986,6 +986,50 @@ test('replacing a bootstrap-minted identity is reported, never silent (LLP 0061 
   assert.match(err.join(''), /replaced a bootstrap-minted gateway identity \(was gateway gw-boot\)/)
 })
 
+/** @param {string} org */
+function gatewayJwtForOrg(org) {
+  const b64 = (/** @type {object} */ obj) => Buffer.from(JSON.stringify(obj)).toString('base64url')
+  return `${b64({ alg: 'none' })}.${b64({ sub: 'gw-old', org })}.sig`
+}
+
+test('a re-login into another organization on the same server says where the machine now sends', async () => {
+  const hypHome = await tmpHome()
+  const persistedPath = path.join(hypHome, 'hypaware', 'plugins', '@hypaware', 'central', 'identity.json')
+  await fs.mkdir(path.dirname(persistedPath), { recursive: true })
+  await fs.writeFile(persistedPath, JSON.stringify({
+    jwt: gatewayJwtForOrg('other'), expires_at: 1_910_000_000, gateway_id: 'gw-old',
+    central_url: 'https://hyp.internal', origin: 'login',
+  }))
+  const { ctx, err } = await makeCtx({
+    hypHome,
+    sinks: { fwd: { plugin: '@hypaware/central', config: { url: 'https://hyp.internal', identity: { persisted_path: persistedPath } } } },
+  })
+  const login = /** @type {any} */ (async () => gatewaySession())
+
+  const code = await runRemoteLogin(['prod'], ctx, { login })
+  assert.equal(code, 0)
+  assert.match(err.join(''), /now sends to org 'acme' \(it was sending to org 'other'\)/)
+  assert.match(err.join(''), /hyp sync --history all/)
+})
+
+test('a re-login into the same organization prints no organization note', async () => {
+  const hypHome = await tmpHome()
+  const persistedPath = path.join(hypHome, 'hypaware', 'plugins', '@hypaware', 'central', 'identity.json')
+  await fs.mkdir(path.dirname(persistedPath), { recursive: true })
+  await fs.writeFile(persistedPath, JSON.stringify({
+    jwt: gatewayJwtForOrg('acme'), expires_at: 1_910_000_000, gateway_id: 'gw-old',
+    central_url: 'https://hyp.internal', origin: 'login',
+  }))
+  const { ctx, err } = await makeCtx({
+    hypHome,
+    sinks: { fwd: { plugin: '@hypaware/central', config: { url: 'https://hyp.internal', identity: { persisted_path: persistedPath } } } },
+  })
+  const login = /** @type {any} */ (async () => gatewaySession())
+
+  assert.equal(await runRemoteLogin(['prod'], ctx, { login }), 0)
+  assert.doesNotMatch(err.join(''), /now sends to org/)
+})
+
 test('a seed write failure reports signed-in-but-not-seeded, not a login failure', async () => {
   const hypHome = await tmpHome()
   const { ctx, out, err } = await makeCtx({

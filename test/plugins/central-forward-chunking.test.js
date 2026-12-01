@@ -395,6 +395,18 @@ test('a partition that fits in one chunk makes exactly one POST', async () => {
   assert.equal(calls[0].rowCount, 10)
 })
 
+test('an export takes up a replaced credential before it sends anything', async () => {
+  const { sink, calls, identityClient } = buildSink({ count: 10 })
+  /** @type {string[]} */
+  const order = []
+  const identity = /** @type {any} */ (identityClient)
+  identity.adoptReplaced = () => { order.push(`adopt at ${calls.length} posts`); return true }
+  const result = await sink.exportBatch(/** @type {any} */ (batch), /** @type {any} */ (undefined))
+  assert.equal(result.status, 'exported')
+  assert.deepEqual(order, ['adopt at 0 posts'])
+  assert.equal(calls.length, 1)
+})
+
 // @ref LLP 0345#central [tests]: retained source history is previewed and
 // replayed without rewinding or advancing the ordinary incremental cursor.
 test('client history replay filters by attribution and leaves the watermark untouched', async () => {

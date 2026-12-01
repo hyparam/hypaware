@@ -164,3 +164,74 @@ test('refresh preserves the login origin and central_url on the persisted identi
   assert.equal(persisted.central_url, 'https://central-a.example')
   assert.equal(persisted.gateway_id, 'gw-refresh-1')
 })
+
+/**
+ * @param {string} sub
+ * @param {string} org
+ */
+function orgJwt(sub, org) {
+  const b64 = (/** @type {object} */ obj) =>
+    Buffer.from(JSON.stringify(obj)).toString('base64url')
+  return `${b64({ alg: 'none' })}.${b64({ sub, org })}.sig`
+}
+
+test('a running client adopts a login seed written after it loaded', async () => {
+  // The daemon loads its identity once. A later login into another
+  // organization rewrites the file; the daemon must send under the new one.
+  const persistedPath = tmpIdentityPath()
+  writeLoginSeed({ ...seedArgs(persistedPath), jwt: orgJwt('gw-a', 'org-a'), gatewayId: 'gw-a' })
+  const { fetchFn, calls } = makeFetch()
+  const client = new IdentityClient({ centralUrl: 'https://central-a.example', persistedPath, fetchFn, now })
+  await client.acquire()
+  assert.equal(client.adoptReplaced(), false)
+
+  writeLoginSeed({ ...seedArgs(persistedPath), jwt: orgJwt('gw-b', 'org-b'), gatewayId: 'gw-b' })
+  assert.equal(client.adoptReplaced(), true)
+  assert.equal(await client.getCurrentJwt(), orgJwt('gw-b', 'org-b'))
+  assert.equal(client.identity?.gateway_id, 'gw-b')
+  assert.equal(client.adoptReplaced(), false)
+  assert.equal(calls.refresh, 0)
+})
+
+test('a running client does not adopt an identity minted by another server', async () => {
+  const persistedPath = tmpIdentityPath()
+  writeLoginSeed(seedArgs(persistedPath))
+  const { fetchFn } = makeFetch()
+  const client = new IdentityClient({ centralUrl: 'https://central-a.example', persistedPath, fetchFn, now })
+  await client.acquire()
+
+  writeLoginSeed({ ...seedArgs(persistedPath), centralUrl: 'https://central-b.example', jwt: fakeJwt('gw-b'), gatewayId: 'gw-b' })
+  assert.equal(client.adoptReplaced(), false)
+  assert.equal(await client.getCurrentJwt(), seedArgs(persistedPath).jwt)
+})
+
+test('a running client keeps its identity when the file is gone or unreadable', async () => {
+  const persistedPath = tmpIdentityPath()
+  writeLoginSeed(seedArgs(persistedPath))
+  const { fetchFn } = makeFetch()
+  const client = new IdentityClient({ centralUrl: 'https://central-a.example', persistedPath, fetchFn, now })
+  await client.acquire()
+
+  fs.writeFileSync(persistedPath, '{ not json')
+  assert.equal(client.adoptReplaced(), false)
+  fs.rmSync(persistedPath)
+  assert.equal(client.adoptReplaced(), false)
+  assert.equal(await client.getCurrentJwt(), seedArgs(persistedPath).jwt)
+})
+
+test('a refresh does not write the old identity back over a newer login', async () => {
+  // Loaded inside the refresh window, then replaced on disk before the
+  // refresh runs: refreshing the old credential would persist it again and
+  // undo the login.
+  const persistedPath = tmpIdentityPath()
+  writeLoginSeed({ ...seedArgs(persistedPath), expiresAt: NOW_SEC + 2 * DAY })
+  const { fetchFn, calls } = makeFetch()
+  const client = new IdentityClient({ centralUrl: 'https://central-a.example', persistedPath, fetchFn, now })
+  await client.acquire()
+
+  client.now = () => (NOW_SEC + 2 * DAY - 60) * 1000
+  writeLoginSeed({ ...seedArgs(persistedPath), jwt: fakeJwt('gw-b'), gatewayId: 'gw-b', expiresAt: NOW_SEC + 40 * DAY })
+  assert.equal(await client.getCurrentJwt(), fakeJwt('gw-b'))
+  assert.equal(calls.refresh, 0)
+  assert.equal(JSON.parse(fs.readFileSync(persistedPath, 'utf8')).gateway_id, 'gw-b')
+})
