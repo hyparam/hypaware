@@ -79,7 +79,11 @@ test('a statement that only starts with SHOW TABLES goes to the parser and fails
       parserError = err
     }
     assert.ok(parserError instanceof Error, query)
-    await assert.rejects(executeQuerySql({ query, registry, storage }), { message: parserError.message }, query)
+    const expected = parserError.message
+    await assert.rejects(executeQuerySql({ query, registry, storage }), (err) => {
+      assert.ok(err instanceof Error && err.message.startsWith(`${expected} (near: `), query)
+      return true
+    })
   }
   assert.equal(listed, 0)
 })
