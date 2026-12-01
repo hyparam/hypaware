@@ -19,7 +19,7 @@ For the syntax and behavior of every command, see the
 Install the CLI globally, then run the guided setup:
 
 ```sh
-npm i -g hypaware
+npm i -g hypaware@latest
 hyp setup
 ```
 
@@ -170,7 +170,7 @@ If the CLI binary or service definition is missing but your state is intact,
 reinstall the package and service:
 
 ```sh
-npm install -g hypaware
+npm install -g hypaware@latest
 hyp daemon install
 hyp status
 ```
