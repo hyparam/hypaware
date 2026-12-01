@@ -16,7 +16,7 @@ const invocationStarted = 0
 // @ref LLP 0189#choke-point [implements]: the entry's own diagnostics get the same colouring dispatch gives commands
 import { ANSI, colorizeStderr, paint } from '../src/core/cli/style.js'
 import { useColor } from '../src/core/cli/stdio.js'
-import { flushStream } from '../src/core/cli/flush-streams.js'
+import { exitWhenIdle, flushStream } from '../src/core/cli/flush-streams.js'
 import { handoffTarget, runHandoff } from '../src/core/runtime/entrypoint.js'
 
 const argv = process.argv.slice(2)
@@ -222,4 +222,7 @@ const result = await withProductInvocation(
   },
   { startedAt: invocationStarted, outer: true }
 )
-process.exit(result)
+// On Windows `process.exit()` here can abort a run that already succeeded
+// (see `exitWhenIdle`), so that platform leaves through an empty event loop.
+if (process.platform === 'win32') exitWhenIdle(result)
+else process.exit(result)
