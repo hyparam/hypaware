@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 
+import { liveEntrypoint, sameBin } from '../runtime/entrypoint.js'
 import { WIN32_TASK_FOLDER, defaultLogDir } from './platform.js'
 import { ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, underTestRunner } from './service_ops.js'
 
@@ -16,7 +17,9 @@ import { ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, 
  *   BuildTaskXmlOptions,
  *   PlanTaskInstallOptions,
  *   TaskInstallPlan,
+ *   TaskAction,
  * } from '../../../src/core/daemon/types.js'
+ * @import { EntrypointRecord } from '../../../src/core/runtime/types.js'
  */
 
 export class ScheduledTaskError extends ServiceOpError {
@@ -37,6 +40,7 @@ export const realSchtasks = {
   run(taskName) { return runServiceCommand('schtasks', ['/Run', '/TN', taskName]) },
   end(taskName) { return runServiceCommand('schtasks', ['/End', '/TN', taskName]) },
   query(taskName) { return runServiceCommand('schtasks', ['/Query', '/TN', taskName, '/FO', 'CSV', '/NH', '/V']) },
+  queryXml(taskName) { return runServiceCommand('schtasks', ['/Query', '/TN', taskName, '/XML']) },
 }
 
 /**
@@ -130,6 +134,118 @@ function xmlEscape(value) {
 }
 
 /**
+ * @param {string} value
+ * @returns {string}
+ */
+function xmlUnescape(value) {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+/**
+ * The action of a registered task, from `schtasks /Query /XML` output, or
+ * `undefined` when the definition does not hold exactly one `<Exec>`.
+ *
+ * The output's encoding is not ours to choose: the definition declares UTF-16
+ * but a piped `schtasks` writes the console code page, and the adapter decodes
+ * it as UTF-8. NULs are dropped so a UTF-16 stream still reads in the ASCII
+ * range; a path outside it arrives mangled, fails the on-disk check in
+ * {@link keptTaskAction}, and the install writes hyp's own action.
+ *
+ * @param {string} xml
+ * @returns {TaskAction | undefined}
+ */
+export function parseTaskAction(xml) {
+  const execs = xml.replace(/\0/g, '').match(/<Exec>[\s\S]*?<\/Exec>/g)
+  if (!execs || execs.length !== 1) return undefined
+  const command = /<Command>([^<]*)<\/Command>/.exec(execs[0])
+  if (!command || !command[1].trim()) return undefined
+  const args = /<Arguments>([^<]*)<\/Arguments>/.exec(execs[0])
+  /** @type {TaskAction} */
+  const action = { command: xmlUnescape(command[1].trim()) }
+  if (args && args[1].trim()) action.arguments = xmlUnescape(args[1].trim())
+  return action
+}
+
+/**
+ * Whether `file` lies somewhere inside `folder`.
+ *
+ * @param {string} folder
+ * @param {string} file
+ * @returns {boolean}
+ */
+function holds(folder, file) {
+  const rel = path.relative(folder, path.resolve(file))
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
+/**
+ * Whether an install keeps the action the registered task already has,
+ * instead of writing hyp's `wscript` launcher over it.
+ *
+ * A native app that bundles hyp replaces the action with its own windowless
+ * launcher, for machines with no script host. It is kept only when all of
+ * this holds, so a stale or foreign action is never carried forward: the
+ * local config names a live entry point, this install is that copy, the
+ * entry point is a bundle (its recorded runtime's folder holds its CLI), the
+ * action's program exists, and it sits in the bundle's folder or the one
+ * above it (the app's install folder). An entry point that runs on a shared
+ * node, like an npm global install, has no such folder, so nothing under the
+ * user profile qualifies; hyp's own `wscript` in System32 never does. The
+ * runtime itself is excluded: an action that runs node directly is the
+ * console-window shape the launcher exists to replace.
+ *
+ * @ref LLP 0584#kept-action [implements]: only the entry point owner's own launcher survives a reinstall
+ * @param {TaskAction | undefined} existing
+ * @param {EntrypointRecord | undefined} entrypoint the live entry point
+ * @param {{ binPath: string, nodePath: string }} install the CLI and runtime this install writes into the launcher
+ * @returns {TaskAction | undefined}
+ */
+export function keptTaskAction(existing, entrypoint, install) {
+  if (!existing || !entrypoint) return undefined
+  if (!sameBin(entrypoint.bin, install.binPath)) return undefined
+  const program = existing.command.replace(/^"(.*)"$/, '$1')
+  if (!path.isAbsolute(program)) return undefined
+  try {
+    if (!fs.statSync(program).isFile()) return undefined
+  } catch {
+    return undefined
+  }
+  if (!entrypoint.node) return undefined
+  if (sameBin(program, install.nodePath) || sameBin(program, entrypoint.node)) return undefined
+  const runtime = path.dirname(path.resolve(entrypoint.node))
+  if (!holds(runtime, entrypoint.bin)) return undefined
+  const folder = path.dirname(path.resolve(program))
+  if (path.dirname(folder) === folder) return undefined // a drive root is nobody's install folder
+  if (path.relative(folder, runtime) !== '' && path.relative(folder, path.dirname(runtime)) !== '') return undefined
+  return existing
+}
+
+/**
+ * The action of the task registered under `taskName`, or `undefined` when
+ * there is none, the adapter cannot read one, or the query fails. A read that
+ * cannot answer is never a failed install: the install then writes hyp's own
+ * action, as it does with no task.
+ *
+ * @param {SchtasksAdapter} schtasks
+ * @param {string} taskName
+ * @returns {Promise<TaskAction | undefined>}
+ */
+async function readTaskAction(schtasks, taskName) {
+  if (!schtasks.queryXml) return undefined
+  try {
+    const res = await schtasks.queryXml(taskName)
+    return res.exitCode === 0 ? parseTaskAction(res.stdout) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Build the Task Scheduler task definition XML.
  *
  * Deterministic for the same inputs so tests compare against fixed strings. A
@@ -165,7 +281,10 @@ export function buildTaskXml(options) {
   // dialogs. The launcher waits for node and exits with its code, so the task
   // still supervises on the exit code (D3). Quoted so a path with spaces
   // survives; XML-escaped, which Task Scheduler unescapes before the spawn.
-  const args = `//B //Nologo "${launcherPath}"`
+  // An entry point app's own launcher takes the action's place when the
+  // install kept one (LLP 0584 #kept-action); it reads the same launcher file.
+  const command = options.action?.command ?? wscriptPath
+  const args = options.action ? options.action.arguments : `//B //Nologo "${launcherPath}"`
   const restartBlock = restart
     ? [
       '    <RestartOnFailure>',
@@ -220,8 +339,8 @@ export function buildTaskXml(options) {
     '  </Settings>',
     '  <Actions Context="Author">',
     '    <Exec>',
-    `      <Command>${xmlEscape(wscriptPath)}</Command>`,
-    `      <Arguments>${xmlEscape(args)}</Arguments>`,
+    `      <Command>${xmlEscape(command)}</Command>`,
+    ...(args ? [`      <Arguments>${xmlEscape(args)}</Arguments>`] : []),
     '    </Exec>',
     '  </Actions>',
     '</Task>',
@@ -308,6 +427,7 @@ export function planTaskInstall(options) {
     env: options.env,
     restart: options.restart,
     runAtLoad: options.runAtLoad,
+    action: options.action,
   })
   return {
     platform: 'win32',
@@ -325,6 +445,7 @@ export function planTaskInstall(options) {
     // task's action runs it, and uninstall removes it.
     launcherPath,
     launcherContent,
+    ...(options.action ? { keptAction: options.action } : {}),
     manageCommands: [
       ['schtasks', '/Create', '/TN', taskName, '/XML', '<task.xml>', '/F'],
       ['schtasks', '/Run', '/TN', taskName],
@@ -370,13 +491,28 @@ async function waitForTaskState(schtasks, taskName, sleep, running) {
  * creates the task with `/F` so a reinstall replaces the prior one, then runs
  * it unless `runAtLoad` is false.
  *
+ * The one thing a reinstall carries over from the prior task is the action an
+ * entry point's app put there ({@link keptTaskAction}). The launcher file is
+ * rewritten either way, since that app's launcher reads its command from it.
+ *
  * @param {PlanTaskInstallOptions & { schtasks?: SchtasksAdapter, sleep?: (ms: number) => Promise<void> }} options
  * @returns {Promise<TaskInstallPlan>}
  * @ref LLP 0317#install-means-running [implements]: the task is run and confirmed before the install returns (best-effort on win32; see waitForTaskState)
+ * @ref LLP 0584#kept-action [implements]: /Create /F would otherwise put wscript back over the entry point app's launcher
  */
 export async function installTask(options) {
-  const plan = planTaskInstall(options)
   const schtasks = options.schtasks ?? realSchtasks
+  // Resolved once here so the read of the prior task and the plan agree on the name.
+  const sid = options.sid ?? resolveSidSync()
+  const taskName = options.taskName ?? taskNameForSid(sid)
+  const existing = await readTaskAction(schtasks, taskName)
+  // The config is only read when there is a prior action to decide about.
+  const action = existing && keptTaskAction(
+    existing,
+    liveEntrypoint(process.env, ['--config', options.configPath]),
+    { binPath: resolveTaskJsEntry(options.binPath), nodePath: options.nodePath ?? process.execPath },
+  )
+  const plan = planTaskInstall({ ...options, sid, taskName, ...(action ? { action } : {}) })
   const sleep = options.sleep ?? defaultSleep
 
   ensureFs(function() { fs.mkdirSync(plan.logDir, { recursive: true }) }, `create ${plan.logDir}`)

@@ -113,6 +113,7 @@ disk and changes nothing that runs.
   by npm before the claim still starts the npm bin, which hands off, so it
   works; the installer rewrites it with `daemon install`.
 - Windows and Linux follow the same file; only macOS has an installer that
-  claims today.
+  claims today. On Windows the owner's app may also be what the daemon's task
+  starts through, which `daemon install` keeps (LLP 0584#kept-action).
 - A hand-off parent that is signalled alone leaves the owner's process
   running, and launchd signals both.

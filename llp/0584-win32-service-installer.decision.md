@@ -6,7 +6,7 @@
 **Author:** Kenny / Claude
 **Date:** 2026-11-05
 **Extends:** LLP 0430 (#validation: one real-Windows re-check for this backend, without reviving the procedures tier)
-**Related:** LLP 0017 (#install-global-package-then-service-manager, #staged-restart-for-config-replacement, #status-queries-never-raise: the installer contract and the platform gate this falls), LLP 0300 (#file-channel, #posix-keeps-signals, #home-resolution: the win32 groundwork this consumes), LLP 0317 (install means running), LLP 0206 (uninstall detaches its clients), LLP 0181 (tests never drive the real service manager), LLP 0545 (unreachable status), LLP 0529 (unsupervised self-relaunch), LLP 0365 (self-update needs a supervisor), LLP 0521 (supervised port-conflict pacing), LLP 0582 (the SID this reads also keys the owner-only ACLs), LLP 0002 (V1 platform scope)
+**Related:** LLP 0017 (#install-global-package-then-service-manager, #staged-restart-for-config-replacement, #status-queries-never-raise: the installer contract and the platform gate this falls), LLP 0300 (#file-channel, #posix-keeps-signals, #home-resolution: the win32 groundwork this consumes), LLP 0317 (install means running), LLP 0206 (uninstall detaches its clients), LLP 0181 (tests never drive the real service manager), LLP 0545 (unreachable status), LLP 0529 (unsupervised self-relaunch), LLP 0365 (self-update needs a supervisor), LLP 0521 (supervised port-conflict pacing), LLP 0582 (the SID this reads also keys the owner-only ACLs), LLP 0002 (V1 platform scope), LLP 0621 (the entry point whose app may supply the launcher, #kept-action)
 
 ## Summary
 
@@ -70,6 +70,28 @@ This decision reached win32 in two steps within the same draft. The first opened
 
 Task Scheduler has no per-user domain - its library is machine-wide - so two users on one machine would collide on a fixed task name (and the second may lack permission to modify the first's task). The task is therefore keyed by the user's **SID**, the true Windows analogue of the POSIX uid that launchd/systemd namespace by: stable across username renames, guaranteed unique, and already read via `whoami /user` for the owner-only ACLs (LLP 0582). The task lives at `\hypaware\<SID>` (a `hypaware` folder, one leaf per user). On the common single-user machine this is invisible; on a shared machine it keeps each user's daemon separate. `hyp status` can present a friendly name regardless of the opaque SID leaf.
 
+### D7: A reinstall keeps the entry point app's launcher as the action {#kept-action}
+
+D2's launcher needs a script host, and some machines have none: VBScript is an optional Windows feature on its way out, and locked-down fleets block `wscript`. On those the task runs and the daemon never starts. The native Windows app that bundles hyp (the entry point owner of LLP 0621) covers them by registering the same task with itself as the action, `HypAware.exe --run-daemon`, which reads the node command out of the launcher file D2 writes, runs it hidden, waits, and exits with its code.
+
+`hyp daemon install` registers with `schtasks /Create /F`, which replaces the whole definition, so every install after that (a hand-typed one from the npm copy, handed off to the bundled copy by LLP 0621 #front-door; `hyp setup`; anything that reinstalls the service) put `wscript` back, and the daemon could not start until the app's next repair pass. Seen on a real install, 2026-11-30.
+
+So install reads the registered definition first (`schtasks /Query /TN <name> /XML`) and keeps its `<Exec>` command and arguments when **all** of these hold:
+
+- the local config names a **live** entry point (LLP 0621), and the copy being installed **is** that entry point;
+- the action's program is an absolute path to a file that exists;
+- the entry point is a **bundle**: it records its runtime, and the folder that holds that runtime also holds its CLI (`<app>\runtime\node.exe` with `<app>\runtime\node_modules\hypaware\bin\hypaware.js`);
+- that file sits in the bundle's folder or the one above it, and the folder is not a drive root. For the app that is its install folder (`<app>\HypAware.exe`). hyp's own `wscript.exe` in System32 never qualifies, so no test for "is this our own action" is needed;
+- the program is not the node runtime itself. A task that runs node directly is the visible-console shape D2 exists to replace.
+
+Otherwise the install writes D2's action exactly as before: no task, an unreadable or unparseable definition, more than one action, no entry point, a dead one, an entry point that is not a bundle, an app that was removed (its program is gone), or an action from anywhere else. Nothing but the action is carried over; triggers, principal and settings are always hyp's own. The launcher file is rewritten on every install either way, because the kept launcher reads its command from it. Uninstall is unchanged and removes the task whatever its action.
+
+Why the rule is this narrow. Keeping whatever action is found would let a stale or planted action survive every reinstall, where today a reinstall is what repairs the task. The entry point is the one record that already says "this app owns the machine", and the folder test ties the kept program to that owner without a new config key. The first form of the test accepted any folder that contained the entry point's CLI. For an npm global entry point that took in `%APPDATA%\npm`, `%APPDATA%` and the user profile, all writable without elevation, so a program dropped there survived the reinstall that used to remove it. An npm copy has no launcher of its own to keep (its CLI is under the profile and its node is shared), so the test now asks for a bundle and names two folders. The cost is that the rule infers ownership from the layout rather than from a declaration (see Open questions).
+
+What the kept launcher owes D3 and D4. hyp cannot check it, so it is the app's contract: start the command in the launcher file with no window, wait for it, and exit with its exit code. Then restart-on-failure and exit 75 behave as under `wscript`. `schtasks /End` kills that launcher rather than node, as it does `wscript`, and D4's pid-file kill reaches node the same way.
+
+The definition's encoding is not hyp's to choose: it declares UTF-16, but a piped `schtasks` writes the console code page. Paths in the ASCII range read correctly either way; one outside it may arrive mangled, fails the on-disk check, and falls back to D2's action.
+
 ## Consequences
 
 - `platformIsSupported('win32')` is true for the daemon service family; `hyp daemon install` registers a per-user logon Scheduled Task and the rest of the family works. The `hyp daemon install` family's eight `install.js` branches and `platform.js` labels gain a win32 arm.
@@ -90,6 +112,8 @@ The tests drive `schtasks` through a fake adapter (LLP 0181), so they prove the 
 5. Make the daemon exit 75 (a staged restart, e.g. `hyp update` or a config replace): the task relaunches it.
 6. `hyp daemon uninstall`: the task is gone from `schtasks /Query /TN \hypaware\<SID>`.
 
+A change to #kept-action adds one more, on a host with the Windows app installed and its entry point claimed: after the app has put its launcher in the task, run `hyp daemon install` from the npm copy and from the bundled one. `schtasks /Query /XML` still shows the app's `<Exec>`, and the daemon is running. Remove the app's executable and install again: the action is `wscript`.
+
 The wizard gate (#gate) rests on a further real-Windows pass, done before the `setupPlatformIsSupported` split was retired:
 
 7. `hyp setup --dry-run` (every form) leaves HOME and HYP_HOME unchanged.
@@ -104,6 +128,7 @@ The release notes record the `schtasks /Query /V /FO LIST` output after step 1, 
 
 - Whether the supervised marker is best carried as an environment variable in the task action or as a CLI flag on the exec line (both are unambiguous; the flag is visible in `schtasks /Query` output, the env var is not).
 - Whether `install` should offer a `--run-level highest` escape hatch for users who deliberately want an elevated daemon, or keep LIMITED-only to match the no-elevation principle.
+- Whether the entry point record should **declare** its launcher (a `launcher` field written by `hyp entrypoint claim`) instead of install inferring it from the registered task (#kept-action). A declared launcher would also cover the first install and a deleted task, where today `wscript` is registered until the app rewrites it; it costs a config key and a matching change in the app.
 - (Resolved) The `hyp setup` finale was validated on a real Windows host before its gate was flipped - config write, attach cascade, skills/agents, backfill, and the daemon install/restart all run (#gate, #validation).
 
 ## References
