@@ -31,7 +31,7 @@ const TICK_FATAL = new Set(['bitbucket_auth_required', 'bitbucket_auth_store', '
  * Network work runs outside the lock. A second capture therefore cannot
  * interleave: whichever commits second finds the generation moved and yields.
  *
- * @ref LLP 0616#capture [implements]: page-wise commit with compare-before-write; no network work holds the cursor mutex
+ * @ref LLP 0629#capture [implements]: page-wise commit with compare-before-write; no network work holds the cursor mutex
  *
  * @param {BitbucketRuntime} rt
  * @param {{ mode?: 'poll' | 'backfill', only?: string[], signal?: AbortSignal, requestLimit?: number }} [opts]
@@ -89,7 +89,7 @@ async function capture(rt, opts, result) {
   const ignore = new Set(rt.config.ignore)
   const narrowed = Boolean(opts.only?.length)
 
-  // @ref LLP 0616#scope [implements]: session evidence is the inventory; a named backfill is authorized for that run; ignore wins in both
+  // @ref LLP 0629#scope [implements]: session evidence is the inventory; a named backfill is authorized for that run; ignore wins in both
   /** @type {string[]} */
   let observed
   let inventoryPending = false

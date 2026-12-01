@@ -28,7 +28,7 @@ export async function runBitbucket(_argv, ctx) {
  * prompt, or from standard input when it is not a terminal; it is never
  * accepted as an argument, where it would land in shell history.
  *
- * @ref LLP 0616#authentication [implements]: the token is read from a masked prompt or stdin, never from argv
+ * @ref LLP 0629#authentication [implements]: the token is read from a masked prompt or stdin, never from argv
  *
  * @param {string[]} argv @param {CommandRunContext} ctx
  */

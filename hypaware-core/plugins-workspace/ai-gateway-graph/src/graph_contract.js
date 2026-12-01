@@ -122,7 +122,7 @@ export function createAiGatewayGraphContract(kit) {
     // of one repo); it falls back to the absolute path otherwise (file outside
     // the repo, unsupported host, or a session with no captured repo). A
     // bitbucket.org remote keys `bitbucket.org/workspace/repo:relpath` and
-    // converges with @hypaware/bitbucket the same way (LLP 0616#session-bridge).
+    // converges with @hypaware/bitbucket the same way (LLP 0629#session-bridge).
     // @ref LLP 0032#file-migration [implements]:
     {
       kind: 'node',

@@ -17,7 +17,7 @@ export const PROJECTOR_VERSION = 1
  * `Repo`, `Commit`, and `File` are bridge-ready: the session connector derives
  * the same keys from a bitbucket.org git remote, so both land on one node.
  *
- * @ref LLP 0616#graph [implements]: GitHub's node/edge vocabulary over host-qualified keys
+ * @ref LLP 0629#graph [implements]: GitHub's node/edge vocabulary over host-qualified keys
  * @ref LLP 0023#contract-contribution [constrained-by]: central id and provenance kit; this plugin owns only its rules
  *
  * @param {GraphKit} kit

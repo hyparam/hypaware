@@ -22,7 +22,7 @@ const PLUGIN_NAME = '@hypaware/bitbucket'
  * forge's remote recipe and its own sidecar, so the export-seam read and
  * withholding revalidation are one implementation, not two.
  *
- * @ref LLP 0616#scope [implements]: explicit activation; the shared observed-repository index supplies the inventory
+ * @ref LLP 0629#scope [implements]: explicit activation; the shared observed-repository index supplies the inventory
  * @ref LLP 0367#triggers [constrained-by]: revalidation against withholding applies to this forge unchanged
  *
  * @param {PluginActivationContext} ctx

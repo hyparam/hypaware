@@ -174,7 +174,7 @@ const BITBUCKET_SLUG = /^(?!\.+$)[A-Za-z0-9._-]+$/
  * their fallbacks) rather than a silent same-`owner/repo` collision across
  * forges.
  *
- * @ref LLP 0616#session-bridge [implements]: bitbucket.org remotes mint the reserved host-qualified keys; GitHub keys stay bare
+ * @ref LLP 0629#session-bridge [implements]: bitbucket.org remotes mint the reserved host-qualified keys; GitHub keys stay bare
  *
  * @param {unknown} remote
  * @returns {string | null}

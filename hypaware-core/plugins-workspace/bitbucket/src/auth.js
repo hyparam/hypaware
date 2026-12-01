@@ -108,7 +108,7 @@ export async function bitbucketIdentity(authorization, opts = {}) {
  * written, so a rejected token never replaces a working one; the generation
  * lets a concurrent login or logout win instead of being overwritten.
  *
- * @ref LLP 0616#authentication [implements]: verified before saving, private 0700/0600 store, superseding generation
+ * @ref LLP 0629#authentication [implements]: verified before saving, private 0700/0600 store, superseding generation
  *
  * @param {string} stateDir
  * @param {{ token: string, email?: string } & RequestOptions} opts
@@ -157,7 +157,7 @@ export function credentialSource(stateDir, config, env) {
  * environment variables are an explicit override; otherwise the stored login.
  * Read per request, so a daemon picks up a login or logout without a restart.
  *
- * @ref LLP 0616#authentication [implements]: environment overrides the stored login; no credential means no request
+ * @ref LLP 0629#authentication [implements]: environment overrides the stored login; no credential means no request
  *
  * @param {string} stateDir
  * @param {BitbucketConfig} config

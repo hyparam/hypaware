@@ -1,4 +1,4 @@
-# LLP 0616: Local Bitbucket collector and host-qualified forge keys
+# LLP 0629: Local Bitbucket collector and host-qualified forge keys
 
 **Type:** Spec
 **Status:** Draft
@@ -168,7 +168,15 @@ found" for an unknown one. Those recorded responses were then replayed through
 the real client, capture, cache, and graph: one import, an idempotent second
 tick, and the walk from a session to its pull request and review.
 
-Two things remain unobserved and need one manual run before release:
-token authentication against `api.bitbucket.org` with each credential kind
-(the browser check used a session cookie on the web host), and behavior at the
-rate limit.
+On 2026-12-01 the built commands were run against `api.bitbucket.org` with a
+scoped Atlassian API token and account email (HTTP Basic), in a sandboxed
+install: `login` verified and stored the credential, a named `backfill` of the
+private test repository imported 13 rows in 9 requests, two further `sync` runs
+appended nothing, and a session recorded on a commit of the pull request walked
+to the pull request and its approval. An unscoped Atlassian API token was
+rejected with 401, and the token used could not read a user account, which
+`status` reports without failing.
+
+Two things remain unobserved and need one manual run before release: a
+workspace, project, or repository access token sent as Bearer, and behavior at
+the rate limit.

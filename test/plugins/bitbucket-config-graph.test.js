@@ -19,7 +19,7 @@ import { discoverBundledPlugins, V1_EXCLUDED_FROM_DEFAULT } from '../../src/core
 const UUID = '11111111-1111-4111-8111-111111111111'
 const SHA = 'a'.repeat(40)
 
-// @ref LLP 0616#scope [tests]: bundled, never default-active, and inert until configured
+// @ref LLP 0629#scope [tests]: bundled, never default-active, and inert until configured
 test('Bitbucket is discoverable but capture remains an explicit plugin choice', async () => {
   const discovery = await discoverBundledPlugins()
   assert.ok(V1_EXCLUDED_FROM_DEFAULT.has('@hypaware/bitbucket'))
@@ -53,7 +53,7 @@ test('config normalizes ignore and refuses credentials, unknown keys, and unsafe
   assert.ok(!secret.ok && !JSON.stringify(secret.errors).includes('ATATT3xFfGF0'), 'a rejected credential is not echoed back')
 })
 
-// @ref LLP 0616#graph [tests]: GitHub's vocabulary over host-qualified keys, with no content column
+// @ref LLP 0629#graph [tests]: GitHub's vocabulary over host-qualified keys, with no content column
 test('the contract mints the GitHub vocabulary from structural rows', () => {
   const kit = { makeRowBuilders, nodeId }
   const contract = createBitbucketGraphContract(kit)
@@ -139,7 +139,7 @@ test('the contract mints the GitHub vocabulary from structural rows', () => {
   assert.deepEqual(project({ event_type: 'pull_request', repo: 'not a repo', number: 7 }), [], 'a malformed row mints nothing')
 })
 
-// @ref LLP 0616#scope [tests]: one observed-repository index serves both forges, each with its own sidecar and remotes
+// @ref LLP 0629#scope [tests]: one observed-repository index serves both forges, each with its own sidecar and remotes
 test('the session inventory admits only export-eligible Bitbucket remotes, beside the GitHub one', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hyp-bitbucket-observed-'))
   t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }))

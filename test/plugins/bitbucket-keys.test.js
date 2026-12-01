@@ -20,7 +20,7 @@ function req(key) {
   return key
 }
 
-// @ref LLP 0616#keys [tests]: every committed Bitbucket graph row keys on these digests
+// @ref LLP 0629#keys [tests]: every committed Bitbucket graph row keys on these digests
 test('node and edge ids pin for the Bitbucket key recipes', () => {
   const repo = nodeId('Repo', req(repoKey('Acme/Widgets')))
   const commit = nodeId('Commit', req(commitKey(SHA)))
@@ -91,7 +91,7 @@ test('only bitbucket.org remotes reduce to a repository, and never keep a creden
   ]) assert.equal(repoSlugFromRemote(remote), null, String(remote))
 })
 
-// @ref LLP 0616#session-bridge [tests]: the session connector and the collector agree on every shared key
+// @ref LLP 0629#session-bridge [tests]: the session connector and the collector agree on every shared key
 test('the session connector derives the same Repo and File keys from a Bitbucket remote', () => {
   const remotes = [
     'git@bitbucket.org:Acme/Widgets.git',

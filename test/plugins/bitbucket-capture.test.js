@@ -72,7 +72,7 @@ const pull = (id, updated, extra = {}) => ({ ...PULL, id, updated_on: updated, c
 /** @param {Record<string, any>[]} rows @param {string} type */
 const of = (rows, type) => rows.filter((r) => r.event_type === type)
 
-// @ref LLP 0616#capture [tests]: one tick captures a repository whole and projects it
+// @ref LLP 0629#capture [tests]: one tick captures a repository whole and projects it
 test('a tick captures pull requests, their sub-resources, and default-branch commits as structural rows', async (t) => {
   const f = fixture(t)
   const result = await runBitbucketCaptureTick(f.rt)
@@ -138,7 +138,7 @@ test('an updated pull request is a new snapshot, and only what is newer than its
   assert.equal(f.state.projects, 2)
 })
 
-// @ref LLP 0616#capture [tests]: keyset pages from the newest timestamp consumed; a tie run follows the continuation
+// @ref LLP 0629#capture [tests]: keyset pages from the newest timestamp consumed; a tie run follows the continuation
 test('pull requests page by keyset, and a run sharing one timestamp is neither skipped nor repeated', async (t) => {
   const tie = '2026-10-03T00:00:00.500000+00:00'
   const pulls = [
@@ -257,7 +257,7 @@ test('a vanished sub-resource is skipped, and an empty repository completes', as
   assert.equal(readCursors(f.stateDir).repos[REPO].work, undefined)
 })
 
-// @ref LLP 0616#capture [tests]: a failed append leaves the page re-listable and the cursor where it was
+// @ref LLP 0629#capture [tests]: a failed append leaves the page re-listable and the cursor where it was
 test('a failed append advances nothing, and the retry appends the page once', async (t) => {
   const f = fixture(t)
   f.state.appendFails = true
@@ -327,7 +327,7 @@ test('one unreachable repository does not stop the rest of the tick', async (t) 
   assert.equal(f.rows.length, 8)
 })
 
-// @ref LLP 0616#scope [tests]: a named backfill is authorized for its run; ignore still wins
+// @ref LLP 0629#scope [tests]: a named backfill is authorized for its run; ignore still wins
 test('backfill restarts history, resumes its own continuation, and may name a repository without session evidence', async (t) => {
   const f = fixture(t, { observed: [] })
   const named = await runBitbucketCaptureTick(f.rt, { mode: 'backfill', only: [REPO], requestLimit: 4 })

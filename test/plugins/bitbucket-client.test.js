@@ -14,7 +14,7 @@ const env = { BITBUCKET_API_TOKEN: TOKEN, BITBUCKET_EMAIL: EMAIL }
 /** @param {ReturnType<typeof fakeBitbucketApi>} api @param {NodeJS.ProcessEnv} [environment] */
 const client = (api, environment = env) => createBitbucketClient({ config, stateDir: '/nonexistent', env: environment, fetchImpl: api.fetchImpl })
 
-// @ref LLP 0616#capture [tests]: listings ask for named structural fields, and what is parsed carries no content
+// @ref LLP 0629#capture [tests]: listings ask for named structural fields, and what is parsed carries no content
 test('listings request named fields only and parse into structural records', async () => {
   const api = fakeBitbucketApi()
   const c = client(api)

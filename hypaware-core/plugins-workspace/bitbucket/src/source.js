@@ -17,7 +17,7 @@ const FIRST_DELAY_MS = 5 * 60_000
  * minutes, then each completed tick schedules the next, so ticks never overlap
  * and a daemon restart cannot postpone capture for a whole interval.
  *
- * @ref LLP 0616#capture [implements]: short first delay, completion-relative ticks, backlog cadence, cancellable stop
+ * @ref LLP 0629#capture [implements]: short first delay, completion-relative ticks, backlog cadence, cancellable stop
  *
  * @returns {Promise<StartedSource>}
  */

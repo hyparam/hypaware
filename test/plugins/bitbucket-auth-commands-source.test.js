@@ -62,7 +62,7 @@ function fixture(t, opts = {}) {
   return { rt, api, stateDir, logs, ctx, stdout: () => stdout, stderr: () => stderr }
 }
 
-// @ref LLP 0616#authentication [tests]: private store, verification before saving, environment override
+// @ref LLP 0629#authentication [tests]: private store, verification before saving, environment override
 test('a credential is verified before it is stored, and the store is private', async (t) => {
   const f = fixture(t)
   assert.equal(readBitbucketAuth(f.stateDir), null)
@@ -127,7 +127,7 @@ test('a login that another login or logout overtook does not overwrite the newer
   assert.equal(readBitbucketAuth(f.stateDir)?.status, 'logged_out')
 })
 
-// @ref LLP 0616#authentication [tests]: the token arrives on stdin or a prompt, never in argv, and never reaches output or logs
+// @ref LLP 0629#authentication [tests]: the token arrives on stdin or a prompt, never in argv, and never reaches output or logs
 test('login, status, and logout run end to end without printing or logging the token', async (t) => {
   const f = fixture(t)
   assert.equal(await runBitbucketStatus([], f.ctx()), 1)
@@ -193,7 +193,7 @@ test('sync and backfill report counts, bounded work, and failures through the ex
   assert.match(ignored.stderr(), /every named repository is excluded by ignore\[\]/)
 })
 
-// @ref LLP 0616#capture [tests]: short first delay, completion-relative ticks, backlog cadence, cancellable stop
+// @ref LLP 0629#capture [tests]: short first delay, completion-relative ticks, backlog cadence, cancellable stop
 test('the source schedules a short first tick, reports its health, and stops cleanly', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture(t, { config: { poll_interval: '1h' } })

@@ -14,7 +14,7 @@
  * key; `test/plugins/bitbucket-keys.test.js` digest-pins the outputs and
  * asserts agreement with the session side.
  *
- * @ref LLP 0616#keys [implements]: host-qualified Repo/File/PullRequest, bare Commit sha, namespaced Actor and Review
+ * @ref LLP 0629#keys [implements]: host-qualified Repo/File/PullRequest, bare Commit sha, namespaced Actor and Review
  */
 
 export const HOST = 'bitbucket.org'

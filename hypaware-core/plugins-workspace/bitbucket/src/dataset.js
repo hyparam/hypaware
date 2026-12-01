@@ -22,7 +22,7 @@ export const DATASET_NAME = 'bitbucket_events'
  * revision-bearing event ids. Titles, descriptions, comment text, and diffs
  * stay in Bitbucket and are never requested.
  *
- * @ref LLP 0616#capture [implements]: typed structural columns plus a discriminator, no content
+ * @ref LLP 0629#capture [implements]: typed structural columns plus a discriminator, no content
  * @type {ColumnSpec[]}
  */
 export const BITBUCKET_EVENTS_COLUMNS = [

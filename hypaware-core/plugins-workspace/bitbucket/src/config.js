@@ -27,7 +27,7 @@ export function parseInterval(value) {
  * Validate the `[bitbucket]` section. Pure: returns a normalized config or the
  * errors. Config carries env-var names, never a credential.
  *
- * @ref LLP 0616#scope [implements]: ignore, cadence, and credential env-var names are the whole surface
+ * @ref LLP 0629#scope [implements]: ignore, cadence, and credential env-var names are the whole surface
  *
  * @param {unknown} value
  * @returns {{ ok: true, config: BitbucketConfig } | { ok: false, errors: BitbucketConfigError[] }}

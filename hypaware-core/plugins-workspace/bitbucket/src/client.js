@@ -14,7 +14,7 @@ const ACTOR = 'uuid,nickname,type'
 const fields = (prefix, names) => names.split(',').map((name) => `${prefix}.${name}`).join(',')
 
 // Named fields only: titles, descriptions, comment text, and rendered markup
-// are never requested, so content stays in Bitbucket (LLP 0616#capture).
+// are never requested, so content stays in Bitbucket (LLP 0629#capture).
 const PULL_FIELDS = `next,${fields('values', 'id,state,draft,created_on,updated_on,comment_count')},${fields('values.author', ACTOR)},` +
   `${fields('values.participants', 'state,approved,participated_on')},${fields('values.participants.user', ACTOR)}`
 const COMMIT_FIELDS = `next,values.hash,values.date,${fields('values.author.user', ACTOR)}`
@@ -89,7 +89,7 @@ export function createBitbucketClient(opts) {
 
     // No time filter exists for commits. `exclude` asks the provider to drop
     // everything reachable from the head already captured; capture does not
-    // rely on it being honored (LLP 0616#capture).
+    // rely on it being honored (LLP 0629#capture).
     commitsPage(repo, branch, exclude, next) {
       const ex = exclude ? `&exclude=${encodeURIComponent(exclude)}` : ''
       return page(next ?? `${base(repo)}/commits/${encodeURIComponent(branch)}?pagelen=${PAGE_LEN}${ex}&fields=${encodeURIComponent(COMMIT_FIELDS)}`, commitOf)

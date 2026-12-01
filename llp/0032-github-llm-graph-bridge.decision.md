@@ -12,7 +12,7 @@ column-stream path; the row path pads with a cell reading `undefined` post
 LLP 0241, and whether the split collapses is an open question);
 [LLP 0360](./0360-github-source-is-bundled.decision.md) (the shared keys
 remain; the GitHub source now ships in this repository);
-[LLP 0616](./0616-local-bitbucket-collector.spec.md) (#github-only-v1's
+[LLP 0629](./0629-local-bitbucket-collector.spec.md) (#github-only-v1's
 reserved host-qualified keys are taken up for bitbucket.org; GitHub keys stay
 bare)
 

@@ -16,7 +16,7 @@ import { EMAIL, PR_SHA, REVIEWER_UUID, TOKEN, fakeBitbucketApi } from '../lib/bi
 import { dispatchText, githubSessionRow, makeStep, sqlCount } from '../lib/github_fixture.js'
 
 /** @param {{ harness: any, expect: any }} args */
-// @ref LLP 0616#verification [tests]: session evidence selects the repository, the real client captures it, and the graph joins session to pull request
+// @ref LLP 0629#verification [tests]: session evidence selects the repository, the real client captures it, and the graph joins session to pull request
 export async function run({ harness, expect }) {
   const obs = installObservability()
   const step = makeStep(harness)
