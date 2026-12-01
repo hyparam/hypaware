@@ -1724,7 +1724,9 @@ hyp join <url> [token] [--token-file <path>] [--bin <path>] [--no-daemon] [--for
 Validates the URL syntax and requires a nonempty token, writes a
 permission-restricted central seed layer, and installs or restarts the daemon.
 It does not authenticate with the server. Authentication and the full organization
-configuration arrive when the daemon connects. Local configuration and history remain.
+configuration arrive when the daemon connects. A join sends this machine's random ID
+and its computer name (the hostname outside macOS) as its label. Local configuration
+and history remain.
 `--no-daemon` writes only the seed. Start `hyp daemon run` under your own
 supervisor that relaunches it on exit code `75` (see [`hyp daemon run`](#hyp-daemon-run)), or install the service separately where a service manager exists. `--force` allows the existing CLI path if global
 installation fails.
@@ -2192,8 +2194,8 @@ login can enroll this host, set up sync, and install the daemon.
 - `--browser` forces browser sign-in when stdin is piped, unless an explicit
   `--token-file` is supplied.
 - `--no-browser` prints the sign-in URL instead of opening a browser.
-- `--host <label>` overrides the host label this host syncs under, which defaults to the
-  hostname.
+- `--host <label>` sets the name this host is shown under on the server, which defaults
+  to the computer name on macOS and the hostname elsewhere.
 - `--no-forward` signs in for queries only, with no organization enrollment.
 - `--no-daemon` sets up sync without installing the service.
 - `--force` allows the existing CLI path if global installation fails.

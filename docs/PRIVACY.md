@@ -101,7 +101,9 @@ still identifies a proxy attach.
 - **HypAware Cloud** (after choosing Sync to the cloud in setup,
   `hyp remote login`, or `hyp join`): recorded rows are synced to
   HypAware Cloud, including conversation content. The controls below
-  decide which rows that covers.
+  decide which rows that covers. Signing in or joining also sends this
+  machine's random ID and its computer name (the hostname outside macOS),
+  which the organization's server shows as the host's name.
 - **Read by HypAware Cloud directly**: if an organization admin connects the
   Hyperparam GitHub App, HypAware Cloud reads the organization's GitHub
   activity itself, about once an hour, for every repository the GitHub owner
