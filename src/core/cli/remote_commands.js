@@ -1136,6 +1136,16 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
         : ''
       ctx.stderr.write(`note: this replaced a ${provenance} gateway identity${from} (was gateway ${s.replaced.gateway_id})\n`)
     }
+    // Same server, different organization: the one re-login that is not
+    // idempotent, because the server mints a gateway in the new org. Earlier
+    // sessions stay behind on purpose (they may belong to the previous org),
+    // so say what moves and name the explicit replay.
+    // @ref LLP 0607#command [constrained-by]: retained history reaches a new organization only through the attended replay
+    const previousOrg = s.replaced ? bearerOrgClaim(s.replaced.jwt) : null
+    if (previousOrg !== null && previousOrg !== session.org) {
+      ctx.stderr.write(`note: this machine now sends to org '${session.org}' (it was sending to org '${previousOrg}')\n`)
+      ctx.stderr.write(`  sessions not sent yet go to org '${session.org}' too; sessions already sent stay with org '${previousOrg}'; 'hyp sync --history all' sends them if you want that\n`)
+    }
   }
 
   // Already-enrolled machine (re-login / re-seed): a prior daemon has run and is

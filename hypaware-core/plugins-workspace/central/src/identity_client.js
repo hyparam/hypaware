@@ -396,6 +396,10 @@ export class IdentityClient {
     if (!this.identity) {
       throw new Error('identity refresh failed: no current JWT to refresh')
     }
+    // A login may have replaced the identity since it was loaded. Refreshing
+    // the old one would write it back over the new one, so take the new one
+    // and leave its own refresh to the next call.
+    if (this.takeReplaced()) return
     const url = joinUrl(this.centralUrl, '/v1/identity/refresh')
     let response
     try {
@@ -434,6 +438,8 @@ export class IdentityClient {
     identity.bootstrap_token_fp = this.identity.bootstrap_token_fp
     if (this.identity.origin !== undefined) identity.origin = this.identity.origin
     signal.throwIfAborted()
+    // A login that landed while this refresh was in flight wins over it.
+    if (this.takeReplaced()) return
     this.identity = identity
     writePersistedFile(this.persistedPath, identity)
   }
@@ -461,6 +467,49 @@ export class IdentityClient {
       throw new Error('identity refresh did not produce a JWT')
     }
     return this.identity.jwt
+  }
+
+  /**
+   * Adopt the identity on disk when another process replaced it. A login on
+   * an enrolled machine writes a fresh gateway credential to the persisted
+   * file while the daemon is running; without this the daemon keeps sending
+   * under the credential it loaded at start, to whatever organization that
+   * one names, until it is restarted.
+   *
+   * This client's own writes leave memory and disk equal, so any difference
+   * is another writer. An identity minted by a different server is left
+   * alone, as `acquire()` refuses it. Never throws: an unreadable file keeps
+   * the identity in memory.
+   *
+   * @returns {boolean} true when a replacement was adopted
+   */
+  adoptReplaced() {
+    // A refresh in flight settles the question itself, before it sends.
+    return this.refreshing ? false : this.takeReplaced()
+  }
+
+  /** @returns {boolean} */
+  takeReplaced() {
+    if (this.stopped || !this.identity) return false
+    let persisted
+    try {
+      persisted = readPersistedFile(this.persistedPath)
+    } catch {
+      return false
+    }
+    if (!persisted || persisted.jwt === this.identity.jwt) return false
+    if (persisted.central_url !== undefined && !sameCentral(persisted.central_url, this.centralUrl)) return false
+    const previous = this.identity
+    this.identity = persisted
+    this.log?.info('central.identity.replaced', {
+      component: 'central',
+      status: 'ok',
+      gateway_id: persisted.gateway_id,
+      previous_gateway_id: previous.gateway_id,
+      hyp_org: decodeJwtStringClaim(persisted.jwt, 'org') ?? '',
+      previous_org: decodeJwtStringClaim(previous.jwt, 'org') ?? '',
+    })
+    return true
   }
 }
 

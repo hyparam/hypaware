@@ -159,6 +159,7 @@ export function createConfigPullLoop(args) {
   async function pull(signal) {
     const url = joinUrl(centralUrl, '/v1/config')
     const runningEtag = configControl.runningEtag()
+    identityClient.adoptReplaced?.()
 
     let response = await doFetch(url, runningEtag, signal)
     try {
