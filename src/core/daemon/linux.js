@@ -8,6 +8,7 @@ import {
   SYSTEMD_UNIT_BASE,
   defaultLogDir,
   defaultUnitDir,
+  stableNodePath,
   unitFileName,
 } from './platform.js'
 import { ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, unlinkServiceFile } from './service_ops.js'
@@ -194,7 +195,7 @@ export function planSystemdInstall(options) {
   const label = options.label ?? SYSTEMD_UNIT_BASE
   const unitDir = options.unitDir ?? defaultUnitDir(options.homeDir)
   const logDir = options.logDir ?? defaultLogDir(options.homeDir)
-  const nodePath = options.nodePath ?? process.execPath
+  const nodePath = options.nodePath ?? stableNodePath(process.execPath)
   const content = buildUnit({
     label,
     description: options.description,
@@ -389,6 +390,33 @@ export function isSystemdUnitInstalled(options) {
   const label = options.label ?? SYSTEMD_UNIT_BASE
   const unitDir = options.unitDir ?? defaultUnitDir(options.homeDir)
   return fs.existsSync(unitPathFor(unitDir, label))
+}
+
+/**
+ * The program and script a written unit starts (the first two `ExecStart`
+ * words), read back from the unit {@link buildUnit} wrote, or null when there
+ * is none or it has no `ExecStart`. Status uses it to tell a service whose
+ * node was deleted under it from one that merely stopped.
+ *
+ * @param {{ label?: string, unitDir?: string, homeDir?: string }} options
+ * @returns {{ node: string, bin: string | null } | null}
+ */
+export function readSystemdUnitProgram(options) {
+  const label = options.label ?? SYSTEMD_UNIT_BASE
+  const unitDir = options.unitDir ?? defaultUnitDir(options.homeDir)
+  let text
+  try {
+    text = fs.readFileSync(unitPathFor(unitDir, label), 'utf8')
+  } catch {
+    return null
+  }
+  const line = /^ExecStart=(.*)$/m.exec(text)
+  if (!line) return null
+  // The words quoteExecArg writes: bare, or double-quoted with \\ and \" escaped.
+  const words = [...line[1].matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)]
+    .map((m) => m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : m[2])
+  if (words.length === 0) return null
+  return { node: words[0], bin: words[1] ?? null }
 }
 
 /**

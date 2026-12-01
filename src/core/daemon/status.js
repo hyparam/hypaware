@@ -51,9 +51,11 @@ import { isLaunchdEnvSet as probeLaunchdEnvSet } from './launchd_env.js'
 import {
   isLaunchAgentInstalled,
   launchAgentStatus,
+  readLaunchAgentProgram,
 } from './macos.js'
 import {
   isSystemdUnitInstalled,
+  readSystemdUnitProgram,
   systemdUnitStatus,
 } from './linux.js'
 import {
@@ -492,12 +494,15 @@ export async function collectHypAwareStatus(opts = {}) {
     running: false,
     platform,
   }
+  /** @type {{ node: string, bin: string | null } | null} */
+  let serviceProgram = null
   try {
     const installerOpts = { homeDir, platform }
     if (platform === 'darwin') {
       const installedFn = opts.isLaunchAgentInstalled ?? isLaunchAgentInstalled
       daemon.installed = installedFn(installerOpts)
       if (daemon.installed) {
+        serviceProgram = readLaunchAgentProgram(installerOpts)
         const statusFn = opts.launchAgentStatus ?? launchAgentStatus
         const probe = await statusFn(installerOpts)
         daemon.loaded = probe.loaded
@@ -510,6 +515,7 @@ export async function collectHypAwareStatus(opts = {}) {
       const installedFn = opts.isSystemdUnitInstalled ?? isSystemdUnitInstalled
       daemon.installed = installedFn(installerOpts)
       if (daemon.installed) {
+        serviceProgram = readSystemdUnitProgram(installerOpts)
         const statusFn = opts.systemdUnitStatus ?? systemdUnitStatus
         const probe = await statusFn(installerOpts)
         daemon.loaded = probe.loaded
@@ -813,6 +819,37 @@ export async function collectHypAwareStatus(opts = {}) {
         repair: ['hyp daemon install'],
       })
     }
+  }
+
+  // A service file names its node and hyp by path. When one is gone (a
+  // `brew upgrade node` deletes the old Cellar directory, a version manager
+  // drops a version) the service manager keeps the job and every start fails,
+  // so no status or log line is ever written again (issue #3079). Restarting
+  // starts the same dead path; only a fresh install rewrites it. At most two
+  // stats, on the paths the service file already names.
+  /** @type {string | null} */
+  let programMissing = null
+  for (const programPath of serviceProgram ? [serviceProgram.node, serviceProgram.bin] : []) {
+    if (programPath === null) continue
+    try {
+      await fsp.access(programPath)
+    } catch {
+      programMissing = programPath
+      break
+    }
+  }
+  if (programMissing !== null && programMissing !== opts.binPath) {
+    // An error only when nothing is capturing, as `daemon_loaded_no_pid`
+    // reads it: a daemon still running from the old binary keeps capturing
+    // until its next start, and a probe that could not answer is no evidence
+    // of an outage.
+    const capturingNothing = daemon.error === undefined && !daemon.running
+    diagnostics.push({
+      severity: capturingNothing ? 'error' : 'warning',
+      kind: 'daemon_program_missing',
+      message: `the installed service starts '${programMissing}', which no longer exists, so ${capturingNothing ? 'the daemon cannot start' : 'its next start will fail'} (a Node upgrade or version switch removes the old path)`,
+      repair: ['hyp daemon install  # rewrites the service file with the node and hyp on this machine now'],
+    })
   }
 
   // ----- sources / sinks -----
@@ -1693,7 +1730,9 @@ export async function collectHypAwareStatus(opts = {}) {
           kind: 'capture_gap',
           message,
           repair: [
-            'hyp daemon restart  # the telemetry listener runs in the daemon',
+            programMissing !== null
+              ? 'hyp daemon install  # the service file names a program that no longer exists'
+              : 'hyp daemon restart  # the telemetry listener runs in the daemon',
             `hyp client attach ${clientName}  # rewrites the telemetry env block with the live listener port`,
             `start a fresh ${clientName} session - the settings env applies at launch`,
           ],

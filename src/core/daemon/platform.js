@@ -1,5 +1,6 @@
 // @ts-check
 
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -70,6 +71,47 @@ export function defaultPlistDir(homeDir) {
  */
 export function defaultUnitDir(homeDir) {
   return path.posix.join(homeDir ?? os.homedir(), '.config', 'systemd', 'user')
+}
+
+/**
+ * The node a service file should name: a path that survives a Homebrew
+ * upgrade when one provably runs the same binary, else `execPath` unchanged.
+ *
+ * Node reports its resolved binary, so a Homebrew node reads as
+ * `<prefix>/Cellar/<formula>/<version>/bin/node`, a directory `brew upgrade`
+ * deletes (issue #3079). Homebrew keeps two links that move to the new
+ * version: `<prefix>/opt/<formula>/bin/node` and `<prefix>/bin/node`. One is
+ * used only while it resolves to `execPath` itself, so the service still runs
+ * exactly the node that ran the install. The formula's own `opt` link comes
+ * first: it follows that formula (`node@22` stays on 22), where `bin/node`
+ * follows whichever formula is linked.
+ *
+ * Version managers (nvm, fnm, volta, asdf, mise) keep their versioned path:
+ * none keeps a link that resolves to the same file (their stable entries are
+ * shims, or links that live only as long as a shell), and `hyp status` names
+ * `hyp daemon install` when that path is gone.
+ *
+ * @ref LLP 0017#install-global-package-then-service-manager [constrained-by]: the service points at paths that survive an update, the same intent as the stable global binary
+ * @param {string} execPath
+ * @param {{ realpathSync(p: string): string }} [fsImpl]
+ * @returns {string}
+ */
+export function stableNodePath(execPath, fsImpl = fs) {
+  const cellar = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  if (!cellar) return execPath
+  const [, prefix, formula] = cellar
+  let real
+  try {
+    real = fsImpl.realpathSync(execPath)
+  } catch {
+    return execPath
+  }
+  for (const candidate of [`${prefix}/opt/${formula}/bin/node`, `${prefix}/bin/node`]) {
+    try {
+      if (fsImpl.realpathSync(candidate) === real) return candidate
+    } catch { /* no such link: try the next */ }
+  }
+  return execPath
 }
 
 /**

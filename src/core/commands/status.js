@@ -446,11 +446,14 @@ function renderStatusAttention(report, stdout) {
   if (needsAttention) {
     stdout.write('\nAttention\n')
     if (!report.daemon.running) stdout.write('  ! Daemon is not running.\n')
+    // A service file naming a program that is gone is fixed by a reinstall;
+    // a restart starts the same dead path (issue #3079).
+    const programMissing = report.diagnostics.some((d) => d.kind === 'daemon_program_missing')
     for (const c of gaps) {
       const events = c.lastEventAt === null ? 'no telemetry received yet' : `last telemetry ${formatEntrypointAge(c.lastEventAt)}`
       const activity = c.lastTranscriptActivityAt === null ? 'no transcript activity seen' : `transcripts active ${formatEntrypointAge(c.lastTranscriptActivityAt)}`
       stdout.write(`  ! ${printable(c.client)}: ${activity}; ${events}.\n`)
-      stdout.write('    Next: hyp daemon restart\n')
+      stdout.write(`    Next: ${programMissing ? 'hyp daemon install' : 'hyp daemon restart'}\n`)
     }
     for (const c of unconfirmed) {
       const reason = c.lastEventAt === null ? 'no captured row has been verified' : 'the latest check could not confirm recording'

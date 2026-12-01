@@ -9,6 +9,7 @@ import {
   defaultLogDir,
   defaultPlistDir,
   plistFileName,
+  stableNodePath,
 } from './platform.js'
 import { DAEMON_STOP_TIMEOUT_MS, ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, unlinkServiceFile } from './service_ops.js'
 import { atomicWriteFileSync } from '../util/fs_atomic.js'
@@ -207,7 +208,7 @@ export function planLaunchAgentInstall(options) {
   const label = options.label ?? LAUNCH_LABEL
   const plistDir = options.plistDir ?? defaultPlistDir(options.homeDir)
   const logDir = options.logDir ?? defaultLogDir(options.homeDir)
-  const nodePath = options.nodePath ?? process.execPath
+  const nodePath = options.nodePath ?? stableNodePath(process.execPath)
   const content = buildPlist({
     label,
     nodePath,
@@ -637,6 +638,42 @@ export function isLaunchAgentInstalled(options) {
   const label = options.label ?? LAUNCH_LABEL
   const plistDir = options.plistDir ?? defaultPlistDir(options.homeDir)
   return fs.existsSync(plistPathFor(plistDir, label))
+}
+
+/**
+ * The program and script a written LaunchAgent starts (`ProgramArguments`
+ * 0 and 1), read back from the plist {@link buildPlist} wrote, or null when
+ * there is none or it holds no such array. Status uses it to tell a service
+ * whose node was deleted under it from one that merely stopped.
+ *
+ * @param {{ label?: string, plistDir?: string, homeDir?: string }} options
+ * @returns {{ node: string, bin: string | null } | null}
+ */
+export function readLaunchAgentProgram(options) {
+  const label = options.label ?? LAUNCH_LABEL
+  const plistDir = options.plistDir ?? defaultPlistDir(options.homeDir)
+  let text
+  try {
+    text = fs.readFileSync(plistPathFor(plistDir, label), 'utf8')
+  } catch {
+    return null
+  }
+  const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)
+  if (!array) return null
+  const args = [...array[1].matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => unescapeXml(m[1]))
+  if (args.length === 0) return null
+  return { node: args[0], bin: args[1] ?? null }
+}
+
+/**
+ * The inverse of {@link escapeXml}, `&amp;` last so an escaped `&lt;` stays
+ * literal text.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function unescapeXml(value) {
+  return value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
 /**
