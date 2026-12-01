@@ -829,6 +829,8 @@ export interface CollectStatusOptions {
   launchAgentStatus?: (opts: { label?: string; launchctl?: LaunchctlAdapter; userDomain?: string; homeDir?: string; platform?: NodeJS.Platform }) => Promise<{ loaded: boolean; pid?: number; unreachable?: boolean }>
   isSystemdUnitInstalled?: (opts: { label?: string; unitDir?: string; homeDir?: string }) => boolean
   systemdUnitStatus?: (opts: { label?: string; systemctl?: SystemctlAdapter; homeDir?: string; platform?: NodeJS.Platform }) => Promise<{ loaded: boolean; pid?: number; unreachable?: boolean }>
+  /** win32 Scheduled Task probe (tests, and any caller that must not shell out). */
+  scheduledTaskStatus?: (opts: { taskName?: string; sid?: string }) => Promise<{ loaded: boolean; active?: boolean; unreachable?: boolean }>
   /** Keychain trust probe (tests, and any caller that must not shell out). */
   isCaTrusted?: (args: { certPath: string }) => Promise<boolean>
   /** Launchd user-environment probe (tests, and any caller that must not shell out). */

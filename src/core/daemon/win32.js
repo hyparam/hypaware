@@ -74,7 +74,12 @@ function ensureFs(fn, what) {
  */
 function resolveSidSync() {
   try {
-    const out = execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+    // By full path: a POSIX shell on Windows (Git Bash) puts its own `whoami`
+    // first on PATH, which rejects `/user`, and the placeholder below would
+    // then name a task that is not this user's.
+    const root = process.env.SystemRoot
+    const whoami = root ? path.join(root, 'System32', 'whoami.exe') : 'whoami'
+    const out = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
     const m = /"(S-1-[0-9-]+)"/.exec(out)
     if (m) return m[1]
   } catch { /* fall through to the placeholder */ }

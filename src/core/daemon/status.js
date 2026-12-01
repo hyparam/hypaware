@@ -56,6 +56,7 @@ import {
   isSystemdUnitInstalled,
   systemdUnitStatus,
 } from './linux.js'
+import { taskStatus } from './win32.js'
 import {
   processIsAlive,
   readPidFile,
@@ -518,6 +519,17 @@ export async function collectHypAwareStatus(opts = {}) {
           daemon.running = processIsAlive(probe.pid)
         }
       }
+    } else if (platform === 'win32') {
+      // A scheduled task has no file to stat, so one query answers both
+      // facts, and it names no pid: the pid file below supplies the process.
+      // Its own catch, because a query that cannot be spawned says nothing
+      // about the daemon and must not read as a daemon error.
+      // @ref LLP 0584#task [implements]: status reads the per-user task the win32 installer registers
+      try {
+        const probe = await (opts.scheduledTaskStatus ?? taskStatus)({})
+        daemon.installed = probe.loaded
+        daemon.loaded = probe.loaded
+      } catch { /* not installed, as far as this report can tell */ }
     }
   } catch (err) {
     daemon.error = err instanceof Error ? err.message : String(err)
@@ -751,7 +763,7 @@ export async function collectHypAwareStatus(opts = {}) {
     ? `recorded 'stopping' ${formatGapDuration(stoppingAgeMs)} ago - the stop began but never completed`
     : null
   if (daemon.installed && daemon.loaded && !daemon.running && (exitedWhileServing || stalledStop)) {
-    const artifact = platform === 'darwin' ? 'LaunchAgent' : 'user unit'
+    const artifact = platform === 'darwin' ? 'LaunchAgent' : platform === 'win32' ? 'scheduled task' : 'user unit'
     const recordedBootFailure = bootFailed
       ? 'recorded a failed boot - the daemon never finished starting'
       : null
