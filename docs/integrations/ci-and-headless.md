@@ -290,7 +290,7 @@ jobs:
           node-version: 22
       - name: Start HypAware capture
         run: |
-          npm install -g hypaware
+          npm install -g hypaware@latest
           printf '%s' "$HYP_CI_TOKEN" | hyp join https://api.hypaware.ai --no-daemon
           ( rc=75; while [ "$rc" -eq 75 ]; do hyp daemon run && rc=0 || rc=$?; done; exit "$rc" ) &
           hyp status

@@ -9,7 +9,7 @@ your team can search and query them.
 Requires Node.js 22.12 or newer on macOS, Linux or Windows.
 
 ```sh
-npm i -g hypaware
+npm i -g hypaware@latest
 hyp setup
 ```
 
