@@ -28,7 +28,7 @@ import {
   withNodeBinOnPath,
   writeSelfUpdateState,
 } from '../../src/core/update/self_update.js'
-import { DAEMON_RESTART_EXIT_CODE } from '../../src/core/daemon/runtime.js'
+import { DAEMON_RESTART_EXIT_CODE, runDaemon } from '../../src/core/daemon/runtime.js'
 import { writePidFile } from '../../src/core/daemon/pid.js'
 import { parseCommandArgv } from '../../src/core/cli/verb_codec.js'
 import { CONFIG_BASENAME, parseConfigShape } from '../../src/core/config/schema.js'
@@ -1867,6 +1867,39 @@ test('status does not offer a restart onto a held version the failed rollback le
   }
 })
 
+test('a stale daemon nothing will restart says so and owes a restart; a supervised one does not', async () => {
+  // @ref LLP 0365#restart-needs-a-supervisor [tests]: the unsupervised stale daemon is named and flagged, the supervised one is left to its own pass
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hyp-self-stale-unsupervised-'))
+  try {
+    const { packageRoot } = await fakeGlobalInstall(dir)
+    writeSelfUpdateState(dir, { running_version: '0.9.0', refusal: 'unsupervised' })
+    // Stopped: neither the version nor the refusal is anyone's any more.
+    const stopped = describeSelfUpdate({ stateRoot: dir, env: {}, packageRoot })
+    assert.equal(stopped.line, null)
+    assert.equal(stopped.restartOwed, undefined)
+
+    writePidFile(dir, { pid: process.pid, startedAt: new Date().toISOString(), runId: 'test', mode: 'foreground' })
+    const refusing = describeSelfUpdate({ stateRoot: dir, env: {}, packageRoot })
+    assert.match(String(refusing.line),
+      /1\.0\.0 is installed but the daemon is still running 0\.9\.0.*not running under a service manager; run 'hyp daemon restart'/)
+    assert.equal(refusing.restartOwed, true)
+
+    // Supervised: the daemon's own pass hands over, so this is a notice.
+    writeSelfUpdateState(dir, { refusal: undefined })
+    const supervised = describeSelfUpdate({ stateRoot: dir, env: {}, packageRoot })
+    assert.match(String(supervised.line), /still running 0\.9\.0; run 'hyp daemon restart'/)
+    assert.equal(supervised.restartOwed, undefined)
+
+    // Held on the root: the restart is the hand-over the updater refuses.
+    writeSelfUpdateState(dir, { refusal: 'unsupervised', held_version: '1.0.0' })
+    const held = describeSelfUpdate({ stateRoot: dir, env: {}, packageRoot })
+    assert.doesNotMatch(String(held.line), /daemon restart/)
+    assert.equal(held.restartOwed, undefined)
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('the restart-only lane proves the root runs before it hands the daemon over', async () => {
   // Nothing here installed what the root holds - a hand-typed
   // `npm install -g` is the likely author - so no preflight has ever run
@@ -2537,5 +2570,42 @@ test('the automatic lane refuses a project-local install instead of installing b
     assert.match(line, /1\.1\.0 available/)
   } finally {
     await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a supervised boot drops a refusal it did not make; an unsupervised boot keeps one', async () => {
+  // The refusal is read as the live daemon's. A supervised daemon running
+  // from a checkout stops at the provenance gate on every pass, so the
+  // pass-side clear never ran and it wore a previous daemon's refusal for
+  // as long as it lived. An unsupervised boot must not clear: the pre-boot
+  // lane may have recorded it a moment earlier, and the TTL keeps the
+  // daemon's own pass from recording it again for a day.
+  // @ref LLP 0365#restart-needs-a-supervisor [tests]: the boot write clears a refusal only for a supervised daemon
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'hyp-self-boot-refusal-'))
+  const hypHome = path.join(home, '.hyp')
+  const stateRoot = path.join(hypHome, 'hypaware')
+  const { XPC_SERVICE_NAME: _x, INVOCATION_ID: _i, HYP_SUPERVISED: _h, ...bare } = process.env
+  const configPath = path.join(hypHome, CONFIG_BASENAME)
+  await fsp.mkdir(hypHome, { recursive: true })
+  await fsp.writeFile(configPath, JSON.stringify({ version: 2, plugins: [] }) + '\n')
+  /** @param {NodeJS.ProcessEnv} env */
+  const bootOnce = async (env) => {
+    writeSelfUpdateState(stateRoot, { refusal: 'unsupervised' })
+    const handle = await runDaemon({
+      hypHome, configPath, env: { ...env, HOME: home, HYP_HOME: hypHome },
+      runId: 'self-update-boot-refusal-test', tickIntervalMs: 0, installSignalHandlers: false,
+    })
+    try {
+      return readSelfUpdateState(stateRoot).refusal
+    } finally {
+      await handle.stop()
+      await handle.done
+    }
+  }
+  try {
+    assert.equal(await bootOnce(bare), 'unsupervised')
+    assert.equal(await bootOnce({ ...bare, HYP_SUPERVISED: '1' }), undefined)
+  } finally {
+    await fsp.rm(home, { recursive: true, force: true })
   }
 })

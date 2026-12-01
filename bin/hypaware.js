@@ -100,6 +100,12 @@ function readConfigFlag(args) {
 // relaunches onto the new code instead of booting the old.
 // @ref LLP 0309#unstick-from-the-front [implements]: pre-boot lane; only the import-light updater loads before it runs
 if (argv[0] === 'daemon' && argv[1] === 'run') {
+  // The win32 scheduled task marks its daemon with `--supervised`, and this
+  // lane runs before the dispatch that reads the flag. Without the bridge
+  // here the pass sees no supervisor on Windows, installs nothing, and
+  // records a refusal a task-launched daemon never made.
+  // @ref LLP 0584#supervision [implements]: the task's marker reaches the pre-boot lane, not only the booted daemon
+  if (argv.includes('--supervised')) process.env.HYP_SUPERVISED = '1'
   try {
     const { runSelfUpdatePass, SELF_UPDATE_RESTART_EXIT_CODE } = await import(
       '../src/core/update/self_update.js'

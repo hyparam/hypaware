@@ -58,6 +58,7 @@ import {
   readSystemdUnitProgram,
   systemdUnitStatus,
 } from './linux.js'
+import { taskStatus } from './win32.js'
 import {
   processIsAlive,
   readPidFile,
@@ -524,6 +525,17 @@ export async function collectHypAwareStatus(opts = {}) {
           daemon.running = processIsAlive(probe.pid)
         }
       }
+    } else if (platform === 'win32') {
+      // A scheduled task has no file to stat, so one query answers both
+      // facts, and it names no pid: the pid file below supplies the process.
+      // Its own catch, because a query that cannot be spawned says nothing
+      // about the daemon and must not read as a daemon error.
+      // @ref LLP 0584#task [implements]: status reads the per-user task the win32 installer registers
+      try {
+        const probe = await (opts.scheduledTaskStatus ?? taskStatus)({})
+        daemon.installed = probe.loaded
+        daemon.loaded = probe.loaded
+      } catch { /* not installed, as far as this report can tell */ }
     }
   } catch (err) {
     daemon.error = err instanceof Error ? err.message : String(err)
@@ -757,7 +769,7 @@ export async function collectHypAwareStatus(opts = {}) {
     ? `recorded 'stopping' ${formatGapDuration(stoppingAgeMs)} ago - the stop began but never completed`
     : null
   if (daemon.installed && daemon.loaded && !daemon.running && (exitedWhileServing || stalledStop)) {
-    const artifact = platform === 'darwin' ? 'LaunchAgent' : 'user unit'
+    const artifact = platform === 'darwin' ? 'LaunchAgent' : platform === 'win32' ? 'scheduled task' : 'user unit'
     const recordedBootFailure = bootFailed
       ? 'recorded a failed boot - the daemon never finished starting'
       : null
@@ -2078,6 +2090,20 @@ export async function collectHypAwareStatus(opts = {}) {
     })
   }
 
+  // A daemon on older code than the root holds, with no service manager to
+  // relaunch it, stays that way until a person restarts it: the updater
+  // declines to. A warning, so it reaches Attention without moving `overall`.
+  // @ref LLP 0365#restart-needs-a-supervisor [implements]: the stale daemon the automatic lanes will not restart is a warning, not only a status line
+  const selfUpdate = describeSelfUpdate({ stateRoot, env })
+  if (selfUpdate.restartOwed) {
+    diagnostics.push({
+      severity: 'warning',
+      kind: 'daemon_version_stale',
+      message: `the daemon is still running ${sanitizeLabel(selfUpdate.json.running_version) ?? ''} after ${sanitizeLabel(selfUpdate.json.version) ?? ''} was installed, and nothing will restart it: it is not running under a service manager`,
+      repair: ['hyp daemon restart', 'hyp daemon install  # so later updates restart it'],
+    })
+  }
+
   // Anything that the operator would have to fix to call the install
   // "set up" should degrade overall: config errors, v1 inconsistencies,
   // and the "no config at all yet" case. `client_attach_missing` /
@@ -2137,7 +2163,7 @@ export async function collectHypAwareStatus(opts = {}) {
     cacheFlushFailures,
     cacheFlushFailuresTotal,
     proxyTrust,
-    selfUpdate: describeSelfUpdate({ stateRoot, env }),
+    selfUpdate,
     assetCoverage,
     gateways: await collectGateways(stateRoot, config),
   }

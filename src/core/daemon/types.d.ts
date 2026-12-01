@@ -278,6 +278,7 @@ export type StatusDiagnosticKind =
   | 'daemon_program_missing'
   | 'daemon_loaded_no_pid'
   | 'daemon_heartbeat_stale'
+  | 'daemon_version_stale'
   | 'daemon_exited_abnormally'
   | 'daemon_boot_failed'
   | 'client_attach_missing'
@@ -790,7 +791,7 @@ export interface HypAwareStatusReport {
    * nothing worth surfacing on the text renderer; `json` always carries
    * version, cached auto_update flag, provenance, and the last probe.
    */
-  selfUpdate: { line: string | null, json: Record<string, unknown> }
+  selfUpdate: { line: string | null, json: Record<string, unknown>, restartOwed?: boolean }
   /**
    * Informational notice naming clients whose ledger-recorded managed skills
    * or agents update-time installation does not cover (LLP 0534). Null when
@@ -829,6 +830,8 @@ export interface CollectStatusOptions {
   launchAgentStatus?: (opts: { label?: string; launchctl?: LaunchctlAdapter; userDomain?: string; homeDir?: string; platform?: NodeJS.Platform }) => Promise<{ loaded: boolean; pid?: number; unreachable?: boolean }>
   isSystemdUnitInstalled?: (opts: { label?: string; unitDir?: string; homeDir?: string }) => boolean
   systemdUnitStatus?: (opts: { label?: string; systemctl?: SystemctlAdapter; homeDir?: string; platform?: NodeJS.Platform }) => Promise<{ loaded: boolean; pid?: number; unreachable?: boolean }>
+  /** win32 Scheduled Task probe (tests, and any caller that must not shell out). */
+  scheduledTaskStatus?: (opts: { taskName?: string; sid?: string }) => Promise<{ loaded: boolean; active?: boolean; unreachable?: boolean }>
   /** Keychain trust probe (tests, and any caller that must not shell out). */
   isCaTrusted?: (args: { certPath: string }) => Promise<boolean>
   /** Launchd user-environment probe (tests, and any caller that must not shell out). */

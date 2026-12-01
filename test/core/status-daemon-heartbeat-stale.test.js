@@ -376,3 +376,33 @@ test('hyp daemon status does not read a leftover snapshot as the heartbeat of wh
   // read as a heartbeat cannot supply a climbing uptime either.
   assert.match(out, /uptime_ms:\s+60000\n/)
 })
+
+// A Windows daemon runs under a per-user Scheduled Task, which has no file to
+// stat and names no pid. Status used to probe launchd and systemd only, so a
+// task-launched daemon always read `not installed`.
+// @ref LLP 0584#task [tests]: the task is what makes a win32 daemon installed; the pid file supplies the process
+test('a win32 daemon under its scheduled task reports installed, and a failed query does not', async () => {
+  const { hypHome, stateRoot } = await makeHome()
+  writeDaemonSnapshot(stateRoot, { pid: process.pid, lastPersistAgoMs: 5_000, port: 18521, otelPort: 4319 })
+  const env = { ...process.env, HYP_HOME: hypHome, HYP_CONFIG: '' }
+
+  const installed = await collectHypAwareStatus({
+    env, platform: 'win32', scheduledTaskStatus: async () => ({ loaded: true, active: true }),
+  })
+  assert.equal(installed.daemon.installed, true)
+  assert.equal(installed.daemon.loaded, true)
+  assert.equal(installed.daemon.running, true)
+  assert.equal(installed.daemon.pid, process.pid)
+
+  const absent = await collectHypAwareStatus({
+    env, platform: 'win32', scheduledTaskStatus: async () => ({ loaded: false }),
+  })
+  assert.equal(absent.daemon.installed, false)
+  assert.equal(absent.daemon.running, true, 'a hand-run daemon is still found through its pid file')
+
+  const unspawnable = await collectHypAwareStatus({
+    env, platform: 'win32', scheduledTaskStatus: async () => { throw new Error('schtasks not found') },
+  })
+  assert.equal(unspawnable.daemon.installed, false)
+  assert.equal(unspawnable.daemon.error, undefined)
+})
