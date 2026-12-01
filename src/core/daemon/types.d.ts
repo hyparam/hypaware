@@ -275,6 +275,7 @@ export type StatusDiagnosticKind =
   | 'config_local_unreadable'
   | 'config_central_unreadable'
   | 'daemon_binary_missing'
+  | 'daemon_program_missing'
   | 'daemon_loaded_no_pid'
   | 'daemon_heartbeat_stale'
   | 'daemon_exited_abnormally'
