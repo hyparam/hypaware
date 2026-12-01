@@ -18,6 +18,8 @@ export const INVENTORY_ERROR_REPO = '(inventory)'
 export const GRAPH_ERROR_REPO = '(graph)'
 export const CURSOR_ERROR_REPO = '(cursors)'
 
+/** A failure raised before the request leaves: no credential, an unreadable store, a refused continuation URL. */
+const UNSENT = new Set(['bitbucket_auth_required', 'bitbucket_auth_store', 'bitbucket_foreign_origin'])
 /** A failure every repository of the tick would repeat, so the tick stops instead of spending its budget on it. */
 const TICK_FATAL = new Set(['bitbucket_auth_required', 'bitbucket_auth_store', 'bitbucket_rate_limited', 'bitbucket_capture_changed', 'bitbucket_cursor_write'])
 
@@ -177,6 +179,12 @@ async function capture(rt, opts, result) {
         if (opts.signal?.aborted) break
         const kind = /** @type {{ hypErrorKind?: string }} */ (err)?.hypErrorKind
         const unauthorized = /** @type {{ status?: number }} */ (err)?.status === 401
+        // These fail before anything is sent, so the request taken for it is
+        // handed back: the run reports only requests that reached Bitbucket.
+        if (kind && UNSENT.has(kind)) {
+          budget.remaining += 1
+          result.requests -= 1
+        }
         fail(rt, result, repo, err)
         if (unauthorized || (kind && TICK_FATAL.has(kind))) {
           fatal = true

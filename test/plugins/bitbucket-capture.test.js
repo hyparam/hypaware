@@ -301,7 +301,8 @@ test('a rejected credential or a missing one stops the tick at the first reposit
   const f = fixture(t, { observed: ['acme/widgets', 'acme/zeta'] })
   f.rt.env = {}
   const missing = await runBitbucketCaptureTick(f.rt)
-  assert.deepEqual([missing.visited, missing.errors.length, missing.requests], [1, 1, 1])
+  // Nothing was sent, so no request is reported.
+  assert.deepEqual([missing.visited, missing.errors.length, missing.requests], [1, 1, 0])
   assert.match(missing.errors[0].error, /hyp bitbucket login/)
   assert.equal(f.api.calls.length, 0)
   f.rt.env = { BITBUCKET_API_TOKEN: 'wrong-token' }

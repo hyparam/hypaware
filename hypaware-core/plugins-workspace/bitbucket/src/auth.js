@@ -134,9 +134,19 @@ export async function loginBitbucket(stateDir, opts) {
   return account
 }
 
-/** @param {string} stateDir */
+/**
+ * @param {string} stateDir
+ * @returns {Promise<boolean>} whether an active credential was there to remove
+ */
 export function logoutBitbucket(stateDir) {
-  return locked(stateDir, async () => write(stateDir, { generation: randomUUID(), status: 'logged_out' }))
+  return locked(stateDir, async () => {
+    // An unreadable or non-private file is replaced too, so it counts as stored.
+    let removed = true
+    try { removed = readBitbucketAuth(stateDir)?.status === 'active' } catch { /* replaced below */ }
+    // Written either way, so a login still in flight is superseded.
+    write(stateDir, { generation: randomUUID(), status: 'logged_out' })
+    return removed
+  })
 }
 
 /**

@@ -193,6 +193,35 @@ test('sync and backfill report counts, bounded work, and failures through the ex
   assert.match(ignored.stderr(), /every named repository is excluded by ignore\[\]/)
 })
 
+test('with nothing signed in, sync and backfill say so and count no request they did not send', async (t) => {
+  const none = fixture(t, { observed: [] })
+  assert.equal(await runBitbucketSync([], none.ctx()), 0, 'nothing to do exits 0, as hyp github sync does')
+  assert.match(none.stdout(), /bitbucket sync: 0 event\(s\) across 0 repo\(s\), 0 request\(s\)\n/)
+  assert.match(none.stderr(), /hyp bitbucket sync: no credential; run `hyp bitbucket login` or set BITBUCKET_API_TOKEN/)
+  assert.equal(await runBitbucketBackfill([], none.ctx()), 0)
+  assert.match(none.stderr(), /hyp bitbucket backfill: no credential; run `hyp bitbucket login`/)
+
+  const named = fixture(t)
+  assert.equal(await runBitbucketBackfill([REPO], named.ctx()), 1)
+  assert.match(named.stdout(), /bitbucket backfill: 0 event\(s\) across 1 repo\(s\), 0 request\(s\)\n/)
+  assert.match(named.stderr(), / {2}! acme\/widgets: Bitbucket: no credential/)
+  assert.equal(named.api.calls.length, 0, 'nothing reached the API')
+
+  const signedIn = fixture(t, { observed: [], env: { BITBUCKET_API_TOKEN: TOKEN } })
+  assert.equal(await runBitbucketSync([], signedIn.ctx()), 0)
+  assert.doesNotMatch(signedIn.stderr(), /no credential/)
+})
+
+test('logout with nothing stored says so instead of claiming a removal', async (t) => {
+  const f = fixture(t)
+  assert.equal(await runBitbucketLogout([], f.ctx()), 0)
+  assert.match(f.stdout(), /Bitbucket: no stored credential to remove\.\n/)
+  assert.doesNotMatch(f.stdout(), /stored credential removed/)
+  assert.equal(await logoutBitbucket(f.stateDir), false)
+  assert.equal(await runBitbucketLogin([], f.ctx(TOKEN)), 0)
+  assert.equal(await logoutBitbucket(f.stateDir), true)
+})
+
 // @ref LLP 0629#capture [tests]: short first delay, completion-relative ticks, backlog cadence, cancellable stop
 test('the source schedules a short first tick, reports its health, and stops cleanly', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })

@@ -5,7 +5,9 @@ import { repoSlug } from './keys.js'
 /** @import { BitbucketConfig, BitbucketConfigError } from '../../../../hypaware-core/plugins-workspace/bitbucket/src/types.js' */
 
 const KEYS = new Set(['ignore', 'poll_interval', 'token_env', 'email_env'])
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+// Only a Bitbucket or Atlassian variable name: any other would let config
+// send an unrelated secret (GH_TOKEN, a cloud key) to Bitbucket as the credential.
+const ENV_NAME = /^(BITBUCKET|ATLASSIAN)_[A-Z0-9_]+$/
 /**
  * Atlassian API tokens (`ATATT...`) and Bitbucket access tokens (`ATCTT...`)
  * are legal POSIX identifiers, so the name check alone would accept a pasted
@@ -80,7 +82,7 @@ export function validateBitbucketConfig(value) {
 function readEnvName(raw, key, fallback, invalid) {
   const value = raw[key] ?? fallback
   if (typeof value !== 'string' || !ENV_NAME.test(value) || CREDENTIAL.test(value)) {
-    invalid(`/${key}`, `${key} must be an environment variable NAME (e.g. "${fallback}"), not a credential`)
+    invalid(`/${key}`, `${key} must name a BITBUCKET_ or ATLASSIAN_ environment variable (e.g. "${fallback}"), not a credential`)
     return fallback
   }
   return value

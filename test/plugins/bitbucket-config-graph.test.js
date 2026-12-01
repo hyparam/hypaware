@@ -33,9 +33,9 @@ test('Bitbucket is discoverable but capture remains an explicit plugin choice', 
 })
 
 test('config normalizes ignore and refuses credentials, unknown keys, and unsafe cadences', () => {
-  const valid = validateBitbucketConfig({ ignore: ['Acme/Widgets', 'acme/widgets', 'acme/other'], poll_interval: '10m', token_env: 'BB_TOKEN', email_env: 'BB_EMAIL' })
+  const valid = validateBitbucketConfig({ ignore: ['Acme/Widgets', 'acme/widgets', 'acme/other'], poll_interval: '10m', token_env: 'BITBUCKET_CI_TOKEN', email_env: 'ATLASSIAN_EMAIL' })
   assert.ok(valid.ok)
-  assert.deepEqual(valid.config, { ignore: ['acme/other', 'acme/widgets'], poll_interval: '10m', token_env: 'BB_TOKEN', email_env: 'BB_EMAIL' })
+  assert.deepEqual(valid.config, { ignore: ['acme/other', 'acme/widgets'], poll_interval: '10m', token_env: 'BITBUCKET_CI_TOKEN', email_env: 'ATLASSIAN_EMAIL' })
   for (const value of [
     null, [], 'x',
     { token: 'secret' }, { inventory: 'all_visible' }, { repos: ['acme/widgets'] },
@@ -44,11 +44,15 @@ test('config normalizes ignore and refuses credentials, unknown keys, and unsafe
     // A pasted secret is a legal env-var name; the prefix is what refuses it.
     { token_env: 'ATATT3xFfGF0abcdefghijklmnop' }, { token_env: 'ATCTT3xFfGF0abcdefghijklmnop' }, { token_env: 'has space' }, { token_env: 7 },
     { email_env: 'dev@example.test' },
+    // Only a Bitbucket or Atlassian name: another would send that secret to Bitbucket.
+    { token_env: 'GH_TOKEN' }, { token_env: 'AWS_SECRET_ACCESS_KEY' }, { token_env: 'BB_TOKEN' }, { token_env: 'bitbucket_api_token' }, { email_env: 'EMAIL' },
   ]) {
     const result = validateBitbucketConfig(value)
     assert.equal(result.ok, false, JSON.stringify(value))
     assert.ok(!result.ok && result.errors.every((e) => e.errorKind === 'bitbucket_config_invalid'))
   }
+  const foreign = validateBitbucketConfig({ token_env: 'GH_TOKEN' })
+  assert.ok(!foreign.ok && foreign.errors.some((e) => e.pointer === '/token_env' && /BITBUCKET_ or ATLASSIAN_/.test(e.message)), 'the refusal names the key')
   const secret = validateBitbucketConfig({ token_env: 'ATATT3xFfGF0abcdefghijklmnop' })
   assert.ok(!secret.ok && !JSON.stringify(secret.errors).includes('ATATT3xFfGF0'), 'a rejected credential is not echoed back')
 })

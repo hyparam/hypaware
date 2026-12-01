@@ -9,7 +9,7 @@ import { runBitbucketCaptureTick } from './capture.js'
 import { repoSlug } from './keys.js'
 import { getBitbucketClient, requireBitbucketRuntime } from './runtime.js'
 
-/** @import { CommandRunContext } from '../../../../hypaware-core/plugins-workspace/bitbucket/src/types.js' */
+/** @import { BitbucketRuntime, CommandRunContext } from '../../../../hypaware-core/plugins-workspace/bitbucket/src/types.js' */
 
 /** @param {string[]} _argv @param {CommandRunContext} ctx */
 export async function runBitbucket(_argv, ctx) {
@@ -81,9 +81,11 @@ export async function runBitbucketLogout(argv, ctx) {
   if (argv.length) return usage(ctx, 'logout')
   const rt = requireBitbucketRuntime()
   try {
-    await logoutBitbucket(rt.stateDir)
-    rt.log.info('bitbucket.logout_completed', { operation: 'bitbucket.logout', status: 'ok' })
-    ctx.stdout.write('Bitbucket: stored credential removed. Revoke the token in Bitbucket or Atlassian account settings to end its access.\n')
+    const removed = await logoutBitbucket(rt.stateDir)
+    rt.log.info('bitbucket.logout_completed', { operation: 'bitbucket.logout', status: 'ok', removed })
+    ctx.stdout.write(removed
+      ? 'Bitbucket: stored credential removed. Revoke the token in Bitbucket or Atlassian account settings to end its access.\n'
+      : 'Bitbucket: no stored credential to remove.\n')
     if (rt.env[rt.config.token_env]?.trim()) ctx.stdout.write(`Environment override ${rt.config.token_env} remains active; unset it to stop using it.\n`)
     return 0
   } catch {
@@ -141,6 +143,15 @@ export function runBitbucketBackfill(argv, ctx) {
   return capture(ctx, 'backfill', repos)
 }
 
+/** @param {BitbucketRuntime} rt @returns {boolean} */
+function signedOut(rt) {
+  try {
+    return credentialSource(rt.stateDir, rt.config, rt.env) === 'none'
+  } catch {
+    return false
+  }
+}
+
 /** @param {CommandRunContext} ctx @param {'sync' | 'backfill'} name @param {string[] | undefined} only */
 async function capture(ctx, name, only) {
   const rt = requireBitbucketRuntime()
@@ -158,6 +169,11 @@ async function capture(ctx, name, only) {
         : 'Bounded work remains; run hyp bitbucket sync or let the daemon resume it.\n')
     }
     for (const e of result.errors) ctx.stderr.write(`  ! ${e.repo}: ${e.error}\n`)
+    // An empty run with nothing signed in says why it found nothing; the exit
+    // stays 0, as `hyp github sync` does in the same state.
+    if (result.errors.length === 0 && !result.cancelled && signedOut(rt)) {
+      ctx.stderr.write(`hyp bitbucket ${name}: no credential; run \`hyp bitbucket login\` or set ${rt.config.token_env}\n`)
+    }
     if (only?.length && result.repos === 0 && result.errors.length === 0) {
       ctx.stderr.write(`hyp bitbucket backfill: every named repository is excluded by ignore[]\n`)
       return 1
