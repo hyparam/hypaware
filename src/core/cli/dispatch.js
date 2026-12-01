@@ -458,6 +458,9 @@ async function dispatchInternal(argv, opts) {
         stderr.write(`  expected one of: ${group.children.map((c) => c.name).join(', ')}\n`)
       } else {
         stderr.write(`hyp: unknown command '${argv.join(' ')}'\n`)
+        // @ref LLP 0153#unavailable-not-unknown [constrained-by]: exact match only, so a typo still gets the generic message alone
+        const nested = findNestedCommand(registry, argv[0])
+        if (nested) stderr.write(`  did you mean 'hyp ${nested}'?\n`)
         stderr.write(`run 'hyp --help' for the list of available commands\n`)
       }
       return 2
@@ -779,6 +782,33 @@ function resolveGroupHelp(registry, argv) {
     }
   }
   return undefined
+}
+
+/**
+ * The one visible command an unknown top-level word names when its group is
+ * left off: `grep` for `query grep`. The word must equal a registered
+ * command's last token exactly, and exactly one command may end in it;
+ * `install` (several groups have one) and a misspelling both get no hint.
+ * Aliases are not in `list()`, so a compatibility spelling is never offered.
+ *
+ * Runs only after every other miss path has declined, so it costs one pass
+ * over the registry right before the process exits 2.
+ *
+ * @param {ReturnType<typeof createCommandRegistry>} registry
+ * @param {string | undefined} word
+ * @returns {string | undefined}
+ */
+function findNestedCommand(registry, word) {
+  if (typeof word !== 'string' || word.length === 0 || word.startsWith('-')) return undefined
+  const suffix = ` ${word}`
+  /** @type {string | undefined} */
+  let found
+  for (const cmd of registry.list()) {
+    if (cmd.hidden || !cmd.name.endsWith(suffix)) continue
+    if (found !== undefined) return undefined
+    found = cmd.name
+  }
+  return found
 }
 
 /** @param {unknown} stream */

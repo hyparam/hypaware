@@ -341,6 +341,30 @@ test('the incomplete-walk notice tells the caller how to retry and keeps JSON st
   assert.doesNotThrow(() => JSON.parse(rendered.stdout))
 })
 
+test('an incomplete walk with no rows says the empty answer is not a miss', () => {
+  const controls = /** @type {any} */ ({ format: 'table', json: false, maxCell: 200, maxBytes: 32768 })
+  // The server-shaped answer an unbounded `--remote` search gets when the
+  // server's deadline lands before the file holding the match.
+  const empty = queryGrepVerb.render({ hits: [], truncated: false, exhausted: false }, controls)
+  assert.match(empty.stderr ?? '', /stopped before covering every file/)
+  assert.match(empty.stderr ?? '', /no rows here is not a miss/)
+  // Rows that did come back speak for themselves, and a finished walk with
+  // none is an honest miss.
+  const partial = queryGrepVerb.render({
+    hits: [{
+      date: '2026-08-12', sessionId: 's1', agentId: null, conversationId: null,
+      partId: 'p1', messageId: 'm1', messageCreatedAt: '2026-08-12T01:00:00Z',
+      matches: [{ column: 'content_text', snippet: '...needle...' }],
+    }],
+    truncated: false,
+    exhausted: false,
+  }, controls)
+  assert.match(partial.stderr ?? '', /stopped before covering every file/)
+  assert.doesNotMatch(partial.stderr ?? '', /not a miss/)
+  const miss = queryGrepVerb.render({ hits: [], truncated: false, exhausted: true }, controls)
+  assert.doesNotMatch(miss.stderr ?? '', /not a miss|stopped before/)
+})
+
 test('a truncated AND interrupted search prints both notices, not the louder one', () => {
   // They mean different things and the skill doc teaches them as such: a
   // wider limit reaches the matches the limit cut, and nothing reaches the

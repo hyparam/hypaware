@@ -226,6 +226,14 @@ export const queryGrepVerb = {
     }
     if (r.exhausted === false) {
       stderr += 'grep: the search stopped before covering every file; results may be incomplete. Narrow with --from/--to or --session-id and retry.\n'
+      // Zero rows from a walk that stopped early is the same forgery as zero
+      // rows over zero files below: "no rows" reads as "not recorded" when
+      // the files never read may hold the match. A server deadline on an
+      // unbounded `--remote` search is the usual way here, and the server
+      // owns its walk order, so nothing says the newest day was covered.
+      if (hits.length === 0) {
+        stderr += 'grep: no rows here is not a miss - the files that were not read may hold matches\n'
+      }
     }
     // Zero hits over zero files is not the answer the summary's coverage
     // clause promises to make honest: "searched everything, found nothing"

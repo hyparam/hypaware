@@ -669,6 +669,36 @@ test('a token that is neither a command nor a group prefix still errors', async 
 
   assert.equal(code, 2)
   assert.match(stderr.text(), /hyp: unknown command 'totallybogus'/)
+  assert.doesNotMatch(stderr.text(), /did you mean/)
+})
+
+test('an unknown top-level word that is exactly one group\'s subcommand names the full command', async () => {
+  const { kernel, registry } = groupKernelAndRegistry()
+  registry.register({ name: 'other project', summary: 'test', usage: 'hyp other project', async run() { return 0 } })
+
+  /** @param {string[]} argv */
+  const miss = async (argv) => {
+    const stdout = makeBuf()
+    const stderr = makeBuf()
+    const code = await dispatch(argv, { stdout, stderr, registry, kernel })
+    assert.equal(code, 2)
+    assert.equal(stdout.text(), '')
+    return stderr.text()
+  }
+
+  assert.equal(
+    await miss(['neighbors', 'some', 'node']),
+    "hyp: unknown command 'neighbors some node'\n" +
+      "  did you mean 'hyp graph neighbors'?\n" +
+      "run 'hyp --help' for the list of available commands\n"
+  )
+  // Exact match only: a typo, a subcommand two groups share, and a hidden
+  // subcommand all keep the generic message alone.
+  for (const word of ['neighbor', 'project', 'secret']) {
+    const text = await miss([word])
+    assert.match(text, new RegExp(`^hyp: unknown command '${word}'$`, 'm'))
+    assert.doesNotMatch(text, /did you mean/)
+  }
 })
 
 test('dispatch surfaces boot-path sink materialization warnings', async () => {
