@@ -566,6 +566,40 @@ test('parseTaskAction unescapes the action and refuses a definition without exac
 test('keptTaskAction checks a quoted command by the path inside the quotes', (t) => {
   const m = appOwnedMachine(t)
   const install = { binPath: m.bin, nodePath: m.node }
-  assert.deepEqual(keptTaskAction({ command: `"${m.appExe}"` }, { bin: m.bin }, install), { command: `"${m.appExe}"` })
-  assert.equal(keptTaskAction({ command: 'HypAware.exe' }, { bin: m.bin }, install), undefined, 'a bare name is not a path we can place')
+  const entrypoint = { bin: m.bin, node: m.node }
+  assert.deepEqual(keptTaskAction({ command: `"${m.appExe}"` }, entrypoint, install), { command: `"${m.appExe}"` })
+  assert.equal(keptTaskAction({ command: 'HypAware.exe' }, entrypoint, install), undefined, 'a bare name is not a path we can place')
+})
+
+// @ref LLP 0584#kept-action [tests]: only a bundle's own folders qualify, never an ancestor a user can write to
+test('keptTaskAction keeps a program only in the bundle folder or the one above it', (t) => {
+  const m = appOwnedMachine(t)
+  const install = { binPath: m.bin, nodePath: m.node }
+  const entrypoint = { bin: m.bin, node: m.node }
+  /** @param {string} file */
+  const planted = (file) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, '')
+    return { command: file }
+  }
+
+  assert.deepEqual(keptTaskAction({ command: m.appExe }, entrypoint, install), { command: m.appExe })
+  const beside = planted(path.join(path.dirname(m.node), 'launcher.exe'))
+  assert.deepEqual(keptTaskAction(beside, entrypoint, install), beside, 'a flat bundle keeps its launcher beside the runtime')
+
+  // Two folders above the runtime is no longer the app.
+  assert.equal(keptTaskAction(planted(path.join(m.root, 'Program Files', 'planted.exe')), entrypoint, install), undefined)
+  assert.equal(keptTaskAction({ command: m.appExe }, { bin: m.bin }, install), undefined, 'no recorded runtime, no bundle to place')
+
+  // An npm global entry point: the CLI is under the profile and node is shared, so no folder is the app's.
+  const profile = path.join(m.root, 'Users', 'kenny')
+  const npmBin = path.join(profile, 'AppData', 'Roaming', 'npm', 'node_modules', 'hypaware', 'bin', 'hypaware.js')
+  const sharedNode = path.join(m.root, 'Program Files', 'nodejs', 'node.exe')
+  planted(npmBin)
+  planted(sharedNode)
+  const npm = { bin: npmBin, node: sharedNode }
+  const npmInstall = { binPath: npmBin, nodePath: sharedNode }
+  for (const folder of [profile, path.join(profile, 'AppData', 'Roaming'), path.join(profile, 'AppData', 'Roaming', 'npm'), path.dirname(sharedNode)]) {
+    assert.equal(keptTaskAction(planted(path.join(folder, 'planted.exe')), npm, npmInstall), undefined, folder)
+  }
 })

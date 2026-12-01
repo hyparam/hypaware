@@ -167,6 +167,18 @@ export function parseTaskAction(xml) {
 }
 
 /**
+ * Whether `file` lies somewhere inside `folder`.
+ *
+ * @param {string} folder
+ * @param {string} file
+ * @returns {boolean}
+ */
+function holds(folder, file) {
+  const rel = path.relative(folder, path.resolve(file))
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
+/**
  * Whether an install keeps the action the registered task already has,
  * instead of writing hyp's `wscript` launcher over it.
  *
@@ -174,10 +186,13 @@ export function parseTaskAction(xml) {
  * launcher, for machines with no script host. It is kept only when all of
  * this holds, so a stale or foreign action is never carried forward: the
  * local config names a live entry point, this install is that copy, the
- * action's program exists, and it sits in a folder that contains the entry
- * point's CLI (the app's install folder; hyp's own `wscript` in System32
- * never does). The runtime itself is excluded: an action that runs node
- * directly is the console-window shape the launcher exists to replace.
+ * entry point is a bundle (its recorded runtime's folder holds its CLI), the
+ * action's program exists, and it sits in the bundle's folder or the one
+ * above it (the app's install folder). An entry point that runs on a shared
+ * node, like an npm global install, has no such folder, so nothing under the
+ * user profile qualifies; hyp's own `wscript` in System32 never does. The
+ * runtime itself is excluded: an action that runs node directly is the
+ * console-window shape the launcher exists to replace.
  *
  * @ref LLP 0584#kept-action [implements]: only the entry point owner's own launcher survives a reinstall
  * @param {TaskAction | undefined} existing
@@ -195,12 +210,13 @@ export function keptTaskAction(existing, entrypoint, install) {
   } catch {
     return undefined
   }
-  if (sameBin(program, install.nodePath)) return undefined
-  if (entrypoint.node && sameBin(program, entrypoint.node)) return undefined
+  if (!entrypoint.node) return undefined
+  if (sameBin(program, install.nodePath) || sameBin(program, entrypoint.node)) return undefined
+  const runtime = path.dirname(path.resolve(entrypoint.node))
+  if (!holds(runtime, entrypoint.bin)) return undefined
   const folder = path.dirname(path.resolve(program))
-  if (path.dirname(folder) === folder) return undefined // a drive root contains everything
-  const rel = path.relative(folder, path.resolve(entrypoint.bin))
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return undefined
+  if (path.dirname(folder) === folder) return undefined // a drive root is nobody's install folder
+  if (path.relative(folder, runtime) !== '' && path.relative(folder, path.dirname(runtime)) !== '') return undefined
   return existing
 }
 
