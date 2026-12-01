@@ -293,6 +293,21 @@ test('a machine with no backlog renders differently from one with a backlog', as
   assert.match(busyOut.text, /^Ready to upload 10 rows \(the full history\) to hypaware\.example\.com\.\n/m)
 })
 
+test('a machine with no backlog is not asked to confirm sending nothing', async () => {
+  const hypHome = await makeHome('empty-no-prompt')
+  const { ctx, stdout } = makeCtx({
+    hypHome,
+    sinks: [fakeSink('central', { url: 'https://hypaware.example.com' }, '@hypaware/central')],
+    storage: fakeStorage({ hypHome, entries: [] }),
+  })
+
+  // No TTY and no --yes: a run that reached the prompt would refuse with 2.
+  const code = await runSync([], ctx)
+
+  assert.equal(code, 0)
+  assert.equal(stdout.text, 'Nothing pending for hypaware.example.com.\n')
+})
+
 test('a held machine with no backlog still states the deadline a yes would end', async () => {
   const hypHome = await makeHome('empty-held')
   await writeFirstSyncHoldMarker({ stateDir: stateDir(hypHome) })

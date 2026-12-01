@@ -878,10 +878,11 @@ hyp fix --kind usage-review
 hyp sync [instance] [--history <client|all>] [--yes] [--dry-run]
 ```
 
-Prints a destination and exclusion plan, confirms it, then forces the selected
-sink or every configured sink to export. `--dry-run` sends nothing. On a newly
-enrolled host, a confirmed all-destination sync (a typed `y` or `--yes`)
-releases the first-sync review hold early. A single-instance sync can't
+Prints a destination and exclusion plan, then forces the selected sink or
+every configured sink to export. `--dry-run` sends nothing. It asks for
+confirmation only on a newly enrolled host whose first-sync review hold is
+still open: there a confirmed all-destination sync (a typed `y` or `--yes`)
+releases the hold early. A single-instance sync can't
 release that hold.
 
 An early release replaces the hold with a receipt,
