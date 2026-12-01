@@ -203,6 +203,40 @@ test('schema evolution is a no-op when columns are unchanged - only one schema p
   }
 })
 
+// The jam this guards against: a batch spooled by a writer older than a column
+// reaches a table that already has it. Refusing it stalls every batch queued
+// behind it, since the flush drains in order. See LLP 0631.
+test('a batch from a writer older than a nullable column appends, reading null there', async () => {
+  const dir = await makeTmpDir('older-writer')
+  try {
+    await appendRowsToTable(dir, V2_COLUMNS, [
+      { conversation_id: 'c1', client_name: 'claude', date: '2026-06-16', message: 'new', agent_id: 'agent-7' },
+    ], { declaration: DECLARATION })
+
+    await appendRowsToTable(dir, V1_COLUMNS, [
+      { conversation_id: 'c2', client_name: 'claude', date: '2026-06-16', message: 'old' },
+    ], { declaration: DECLARATION })
+
+    assert.equal(await tableHasColumn(dir, 'agent_id'), true, 'the table keeps the column')
+    assert.equal(await tableSchemaCount(dir), 1, 'no schema commit for an omitted column')
+
+    const rows = await readRowsFromTable(dir)
+    const byId = new Map(rows.map(r => [r.conversation_id, r]))
+    assert.equal(rows.length, 2)
+    assert.equal(byId.get('c1')?.agent_id, 'agent-7')
+    assert.equal(byId.get('c2')?.agent_id ?? null, null, 'the older writer reads null')
+    assert.equal(byId.get('c2')?.message, 'old')
+
+    // The newer writer still appends afterwards, under the same schema.
+    await appendRowsToTable(dir, V2_COLUMNS, [
+      { conversation_id: 'c3', client_name: 'claude', date: '2026-06-16', message: 'newer', agent_id: 'agent-8' },
+    ], { declaration: DECLARATION })
+    assert.equal((await readRowsFromTable(dir)).length, 3)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('breaking changes still reject after the table exists (no in-place evolution for them)', async () => {
   const dir = await makeTmpDir('breaking')
   try {

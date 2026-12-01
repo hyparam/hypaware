@@ -213,7 +213,7 @@ test('mergeFieldIdsFromTable rejects new required columns', () => {
   )
 })
 
-test('mergeFieldIdsFromTable rejects column removal', () => {
+test('mergeFieldIdsFromTable keeps a nullable column the writer omits', () => {
   /** @type {Schema} */
   const existing = {
     type: 'struct',
@@ -223,12 +223,29 @@ test('mergeFieldIdsFromTable rejects column removal', () => {
       { id: 2, name: 'b', required: false, type: 'long' },
     ],
   }
+  const merged = mergeFieldIdsFromTable(
+    [{ name: 'a', type: 'STRING', nullable: true }],
+    existing
+  )
+  assert.deepEqual(merged.fields, existing.fields)
+})
+
+test('mergeFieldIdsFromTable rejects removal of a required column', () => {
+  /** @type {Schema} */
+  const existing = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [
+      { id: 1, name: 'a', required: false, type: 'string' },
+      { id: 2, name: 'b', required: true, type: 'long' },
+    ],
+  }
   assert.throws(
     () => mergeFieldIdsFromTable(
       [{ name: 'a', type: 'STRING', nullable: true }],
       existing
     ),
-    /column "b" cannot be dropped/
+    /required column "b" cannot be dropped/
   )
 })
 
