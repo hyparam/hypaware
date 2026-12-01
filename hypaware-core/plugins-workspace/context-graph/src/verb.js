@@ -89,7 +89,7 @@ export const graphNeighborsVerb = {
       edge_type: { type: 'array', items: { type: 'string' }, description: 'Restrict traversal to these edge types.' },
       direction: { type: 'string', enum: ['out', 'in', 'both'], description: 'Edge direction to follow (default both).', default: 'both' },
       limit: { type: 'integer', description: 'Max neighbors to return (default 100).', default: 100, minimum: 1 },
-      // @ref LLP 0105#override [implements]: same informed-consent override as `hyp query sql`
+      // @ref LLP 0105#override [implements]: same informed-consent override as `hyp sql`
       'include-local-only': {
         type: 'boolean',
         default: false,

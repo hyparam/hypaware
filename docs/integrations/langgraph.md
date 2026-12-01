@@ -123,7 +123,7 @@ Run a small application turn, inspect `capture.status()` and check HypAware:
 
 ```sh
 hyp status
-hyp query sql "select session_id, conversation_id, model, role, content_text from ai_gateway_messages where client_name = 'langgraph' limit 20" --refresh always
+hyp sql "select session_id, conversation_id, model, role, content_text from ai_gateway_messages where client_name = 'langgraph' limit 20" --refresh always
 ```
 
 The source initially reports `waiting_for_application`. The callback's `queued`
@@ -184,7 +184,7 @@ events are drained and the session is queryable locally. Substitute your actual
 session ID in both queries below. On the remote host:
 
 ```sh
-hyp query sql "select session_id, count(*) as rows from ai_gateway_messages where client_name = 'langgraph' and session_id = 'your-verification-session-id' group by session_id" --refresh always
+hyp sql "select session_id, count(*) as rows from ai_gateway_messages where client_name = 'langgraph' and session_id = 'your-verification-session-id' group by session_id" --refresh always
 hyp sync --yes
 ```
 
@@ -193,7 +193,7 @@ discover your configured query target and query the same session on the server:
 
 ```sh
 hyp remote list
-hyp query sql "select session_id, count(*) as rows from ai_gateway_messages where client_name = 'langgraph' and session_id = 'your-verification-session-id' group by session_id" --remote <target>
+hyp sql "select session_id, count(*) as rows from ai_gateway_messages where client_name = 'langgraph' and session_id = 'your-verification-session-id' group by session_id" --remote <target>
 ```
 
 Replace `<target>` with a name from `hyp remote list`. Matching remote rows

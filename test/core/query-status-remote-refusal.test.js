@@ -52,7 +52,7 @@ test('query status refuses --remote instead of reporting the local cache', async
   assert.match(stderr.value, /--remote is not supported/)
   assert.match(stderr.value, /local cache/)
   // The refusal names the move that answers the question the caller asked.
-  assert.match(stderr.value, /hyp query sql/)
+  assert.match(stderr.value, /hyp sql/)
 })
 
 test('query status refuses the --remote=<target> spelling too', async () => {

@@ -5,7 +5,7 @@
 
 /**
  * The caller-supplied search parameters, identical on every serving
- * surface: `hyp query grep` locally, the `grep_search` MCP tool, and the
+ * surface: `hyp grep` locally, the `grep_search` MCP tool, and the
  * same tool spoken to a server through `--remote`. Server-side wrappers
  * extend this with their own routing fields (`org`); those never ride
  * the wire from a client.

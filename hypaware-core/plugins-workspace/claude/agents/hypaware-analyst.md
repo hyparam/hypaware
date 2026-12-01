@@ -16,10 +16,10 @@ You run `hyp query` commands. These rules are non-negotiable.
 - **Preserve the assigned source.** Use no `--remote` for local scope, or the assigned `--remote <target>` for team queries and schema reads. Never substitute local data for a failed remote. Local `status` does not describe remote coverage.
 - **Use `--format json`** for anything you will parse. `--format markdown` only when you literally need a table for the lead.
 - **Inline output is context-budgeted, not row-capped.** String cells truncate to ~200 chars (`…(+N)` markers) and rows are dropped past a ~32KB row-data budget, with a `notice: showing X of Y rows …` line on stderr. Prefer aggregates that fit the budget; when your slice genuinely needs a large result, spill it with `--output <file>` and post-process the file with Read/Grep instead of parsing stdout.
-- **Narrow aggressively in SQL.** Add `WHERE` clauses on `date`, `gateway_id`, `session_id`, `user_id`, `message_created_at`, etc., until the slice matches what you are assigned (use `session_id` to scope to one session: `conversation_id` is null for Claude). Filtering inside the SELECT is the only narrowing mechanism: `hyp query sql` does not take dataset-shaped flags like `--date` or `--gateway-id`.
+- **Narrow aggressively in SQL.** Add `WHERE` clauses on `date`, `gateway_id`, `session_id`, `user_id`, `message_created_at`, etc., until the slice matches what you are assigned (use `session_id` to scope to one session: `conversation_id` is null for Claude). Filtering inside the SELECT is the only narrowing mechanism: `hyp sql` does not take dataset-shaped flags like `--date` or `--gateway-id`.
 - **Unfamiliar table?** Run `hyp query schema <table>` once, then query. Works for every dataset listed by `hyp query status`.
 - **`--config <path>`** only when told the service uses a non-default config. Otherwise rely on what `hyp status` would discover.
-- **Read-only SQL only.** SQL must be a single `SELECT`. The available `hyp query` subcommands are `schema`, `status`, `sql`, `refresh`, `maintain`: you are restricted to `schema`, `status`, and `sql`. Never run `refresh` or `maintain`, and never shell out to side effects.
+- **Read-only SQL only.** SQL must be a single `SELECT`. You are restricted to `hyp sql`, `hyp query schema`, and `hyp query status`. Never run `hyp query refresh` or `hyp query maintain`, and never shell out to side effects.
 
 ## Datasets you can query
 

@@ -74,7 +74,7 @@ accepts team keys or UUIDs. An empty array disables capture.
 ```sh
 hyp linear backfill
 hyp linear sync
-hyp query sql "select event_type, identifier, repo, pr_number from linear_events"
+hyp sql "select event_type, identifier, repo, pr_number from linear_events"
 ```
 
 Backfill starts a fresh import of the configured teams, including archived

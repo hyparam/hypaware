@@ -84,7 +84,7 @@ export async function dryRunActivate(manifest, rootDir, opts = {}) {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-doctor-'))
   try {
     // Empty verb registry (no core verbs), so the kernel-projected
-    // `query sql` command never counts as a contribution of the plugin
+    // `sql` command never counts as a contribution of the plugin
     // under test. The plugin's own `ctx.verbs.register` still projects its
     // commands into this registry, so a plugin that contributes a verb is
     // diagnosed exactly like one that contributes a command.

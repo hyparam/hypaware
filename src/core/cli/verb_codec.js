@@ -487,7 +487,7 @@ function bindPositionals(inputSchema, props, positionals, params) {
       if (pi < positionals.length) {
         // A greedy array positional collects each remaining token as an
         // item (`hyp backfill claude codex`); a greedy string positional
-        // re-joins them (`hyp query sql select * from logs`).
+        // re-joins them (`hyp sql select * from logs`).
         if (prop.type === 'array') {
           /** @type {unknown[]} */
           const out = []

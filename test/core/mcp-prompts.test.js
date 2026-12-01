@@ -188,7 +188,7 @@ test('check_team_history names the visible search tools, or hyp query over stdio
   assert.ok(both.ok)
   assert.ok(both.result.messages[0].content.text.includes('Use graph_neighbors, query_sql, session_evidence.'))
   const none = renderPrompt('check_team_history', { task: 't' }, new Set(), 'stdio')
-  assert.ok(none.ok && none.result.messages[0].content.text.includes('Use hyp query'))
+  assert.ok(none.ok && none.result.messages[0].content.text.includes('Use hyp sql, hyp grep'))
   const remoteNone = renderPrompt('check_team_history', { task: 't' }, new Set(), 'http')
   assert.ok(remoteNone.ok)
   assert.doesNotMatch(remoteNone.result.messages[0].content.text, /hyp /)

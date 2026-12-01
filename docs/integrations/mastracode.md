@@ -139,7 +139,7 @@ is `mastracode-` followed by the Mastra Code thread id. List the ids HypAware
 has recorded with:
 
 ```sh
-hyp query sql "select distinct session_id from ai_gateway_messages where client_name = 'mastracode'"
+hyp sql "select distinct session_id from ai_gateway_messages where client_name = 'mastracode'"
 hyp session ignore mastracode-<thread-id>
 ```
 

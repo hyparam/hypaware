@@ -17,6 +17,7 @@
 **Extended-by:** LLP 0612 (#tree: `client claude-account ...` and `client claude-desktop ...` are removed with the managed-profile route)
 **Extended-by:** LLP 0613 (#tree, #aliases: `plugin new|doctor` are canonical again; `dev plugin new|doctor` become aliases and the `dev` group leaves help)
 **Extended-by:** LLP 0614 (#tree: recommendations get their own `recommendation` group; `report` keeps the report commands)
+**Extended-by:** LLP 0628 (#tree, #aliases: `grep` and `sql` become top-level journeys; `query grep` and `query sql` become their aliases)
 
 ## Context {#context}
 

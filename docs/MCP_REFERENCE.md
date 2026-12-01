@@ -13,6 +13,32 @@ Every tool below has a CLI command that does the same thing. Each tool's `tools/
 
 Registered by core and the bundled plugins. `hyp mcp serve` lists each one whose plugin is active.
 
+### `grep_search`
+
+**Search session text**
+
+Grep stored ai_gateway_messages for a case-insensitive substring or regex, served from direct scans of the local cache. It covers only these columns: content_text, tool_name, session_id, conversation_id, agent_id, model, cwd, git_branch, git_remote. Every other column, including system prompts (system_text), tool definitions (tools), attributes, and raw frames, is NOT searched. Zero hits is not evidence the text is absent from those columns: read them with query_sql instead.
+
+| | |
+| --- | --- |
+| Title | Search session text |
+| Auth class | `read`: listed to any caller the host admits |
+| Hints | `readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false` |
+| Exposure | `cli+mcp`: a CLI command and an MCP tool on every transport |
+| CLI equivalent | `hyp grep <query>` |
+| Registered by | `@hypaware/grep` |
+
+| Argument | Type | Required | Default | CLI | Description |
+| --- | --- | --- | --- | --- | --- |
+| `query` | string | yes |  | `<query>` | Substring to find (case-insensitive), or a regex pattern with regex: true |
+| `regex` | boolean | no |  | `--regex` | Treat query as a regular expression (compiled case-insensitive). Servers restrict regex mode to the operator; local search does not. |
+| `session_id` | string | no |  | `--session-id` | Only messages of this session |
+| `chain_id` | string | no |  | `--chain-id` | Only this chain (matches agent_id or conversation_id) |
+| `from` | string | no |  | `--from` | Earliest day, YYYY-MM-DD. Hits come newest first; to page back to older hits, set "to" to an earlier day. |
+| `to` | string | no |  | `--to` | Latest day, YYYY-MM-DD |
+| `limit` | integer, 1 to 1000 | no | `50` | `--limit` | Max hits (default 50, max 1000) |
+| `include-local-only` | boolean | no |  | `--include-local-only` | Include local-only rows even when this context is synced. If this session is itself captured, their content enters the transcript and can be forwarded. Local search only; a server enforces its own visibility |
+
 ### `graph_neighbors`
 
 **Find related sessions**
@@ -38,32 +64,6 @@ Walk the activity graph from a node out to N hops
 | `limit` | integer, at least 1 | no | `100` | `--limit` | Max neighbors to return (default 100). |
 | `include-local-only` | boolean | no | `false` | `--include-local-only` | Include local-only graph content even when this context is synced. If this session is itself captured, that content enters the transcript and can be forwarded. |
 
-### `grep_search`
-
-**Search session text**
-
-Grep stored ai_gateway_messages for a case-insensitive substring or regex, served from direct scans of the local cache. It covers only these columns: content_text, tool_name, session_id, conversation_id, agent_id, model, cwd, git_branch, git_remote. Every other column, including system prompts (system_text), tool definitions (tools), attributes, and raw frames, is NOT searched. Zero hits is not evidence the text is absent from those columns: read them with query_sql instead.
-
-| | |
-| --- | --- |
-| Title | Search session text |
-| Auth class | `read`: listed to any caller the host admits |
-| Hints | `readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false` |
-| Exposure | `cli+mcp`: a CLI command and an MCP tool on every transport |
-| CLI equivalent | `hyp query grep <query>` |
-| Registered by | `@hypaware/grep` |
-
-| Argument | Type | Required | Default | CLI | Description |
-| --- | --- | --- | --- | --- | --- |
-| `query` | string | yes |  | `<query>` | Substring to find (case-insensitive), or a regex pattern with regex: true |
-| `regex` | boolean | no |  | `--regex` | Treat query as a regular expression (compiled case-insensitive). Servers restrict regex mode to the operator; local search does not. |
-| `session_id` | string | no |  | `--session-id` | Only messages of this session |
-| `chain_id` | string | no |  | `--chain-id` | Only this chain (matches agent_id or conversation_id) |
-| `from` | string | no |  | `--from` | Earliest day, YYYY-MM-DD. Hits come newest first; to page back to older hits, set "to" to an earlier day. |
-| `to` | string | no |  | `--to` | Latest day, YYYY-MM-DD |
-| `limit` | integer, 1 to 1000 | no | `50` | `--limit` | Max hits (default 50, max 1000) |
-| `include-local-only` | boolean | no |  | `--include-local-only` | Include local-only rows even when this context is synced. If this session is itself captured, their content enters the transcript and can be forwarded. Local search only; a server enforces its own visibility |
-
 ### `query_sql`
 
 **Run a SQL query**
@@ -76,7 +76,7 @@ Run a SQL query against registered datasets
 | Auth class | `read`: listed to any caller the host admits |
 | Hints | `readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false` |
 | Exposure | `cli+mcp`: a CLI command and an MCP tool on every transport |
-| CLI equivalent | `hyp query sql <sql>` |
+| CLI equivalent | `hyp sql <sql>` |
 | Registered by | core |
 
 | Argument | Type | Required | Default | CLI | Description |

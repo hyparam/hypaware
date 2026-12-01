@@ -505,7 +505,7 @@ const PICKER_DISPLAY_ORDER = [
  * per finale action that ran (daemon target, attaches, skills/agents
  * counts), used by the wizard orchestrator.
  *
- * No "next: hyp query sql ..." hint: it named the `logs` dataset, which
+ * No "next: hyp sql ..." hint: it named the `logs` dataset, which
  * only exists when `@hypaware/otel` is configured, so most installs ended
  * on a command that failed. The wizard now runs real queries instead
  * (LLP 0135 #first-look).

@@ -93,7 +93,7 @@ current query policy. HTTP success or an earlier saved stamp alone cannot pass.
 To inspect that check, substitute the returned opaque ID:
 
 ```sh
-hyp query sql "select request_id, message_index, part_index, role, content_text, model
+hyp sql "select request_id, message_index, part_index, role, content_text, model
   from ai_gateway_messages where request_id = 'paste-the-request-id'
   order by message_index, part_index" --refresh never --format json
 ```

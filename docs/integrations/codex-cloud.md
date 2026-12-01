@@ -112,7 +112,7 @@ options. Scheduled runs also honor the hosted plugin's `backfill.window_days`
 when configured. Repeat imports deduplicate against recorded part IDs.
 
 ```sh
-hyp query sql "select count(*) from ai_gateway_messages where entrypoint = 'codex-cloud'"
+hyp sql "select count(*) from ai_gateway_messages where entrypoint = 'codex-cloud'"
 hyp codex-cloud disconnect
 ```
 

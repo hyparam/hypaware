@@ -1069,7 +1069,7 @@ async function readFlushFailedAt(tablePath) {
  * cache holds thousands of entries, so the unscoped form costs a readdir of
  * every dataset's files. That is the right price for a background sweep
  * (`flushAll`, storage bootstrap) which has to reach every table anyway,
- * and the wrong one for a per-query caller: `hyp query grep` settles one
+ * and the wrong one for a per-query caller: `hyp grep` settles one
  * dataset's spool and would otherwise readdir the traces, logs and metrics
  * trees on every search to find it.
  *

@@ -57,7 +57,7 @@ Complete a short Antigravity turn containing a distinctive phrase, then search
 for it:
 
 ```sh
-hyp query grep 'your distinctive phrase'
+hyp grep 'your distinctive phrase'
 ```
 
 Allow up to a poll interval for capture plus cache visibility. An attach marker

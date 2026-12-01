@@ -125,7 +125,7 @@ export async function activate(ctx) {
 
 /**
  * Register a kernel query dataset for each configured `query_sources`
- * entry, so `hyp query sql` can read parquet / Iceberg data back from
+ * entry, so `hyp sql` can read parquet / Iceberg data back from
  * S3. No-op when the plugin config carries no `query_sources`. Invalid
  * `query_sources` config fails activation. A misconfigured read target
  * should surface at boot, not at query time.

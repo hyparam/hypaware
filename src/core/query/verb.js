@@ -12,7 +12,7 @@ import { executeQuerySql } from './sql.js'
 /**
  * The intrinsic `query_sql` verb. SQL/dataset query is **intrinsic** (LLP
  * 0003), so core contributes this verb for free on every host with a
- * registered dataset; it projects the `query sql` CLI command and the
+ * registered dataset; it projects the `sql` CLI command and the
  * `query_sql` MCP tool from one declaration. Read-class: reachable by a
  * query-scoped credential.
  *
@@ -20,7 +20,11 @@ import { executeQuerySql } from './sql.js'
  * @ref LLP 0034#maps-onto-the-intrinsicplugin-boundary-llp-0003 [implements]: SQL surface is intrinsic → core's own verb, a tool on every host
  */
 export const querySqlVerb = {
-  name: 'query sql',
+  name: 'sql',
+  // @ref LLP 0628#decision [implements]: the short spelling is canonical and the nested one is its alias
+  aliases: ['query sql'],
+  category: 'explore-share',
+  audience: 'everyday',
   tool: 'query_sql',
   title: 'Run a SQL query',
   summary: 'Run a SQL query against registered datasets',

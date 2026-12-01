@@ -247,7 +247,7 @@ test('the shipped verb set is advertised exactly as the plain property read did'
     inputSchema: toJsonSchema(verb.inputSchema),
     annotations: { title: verb.title ?? verb.tool, readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   }))
-  assert.deepEqual(tools.map((/** @type {any} */ t) => t.name), ['graph_neighbors', 'grep_search', 'query_sql'])
+  assert.deepEqual(tools.map((/** @type {any} */ t) => t.name), ['grep_search', 'graph_neighbors', 'query_sql'])
   assert.equal(JSON.stringify(tools), JSON.stringify(expected))
 })
 

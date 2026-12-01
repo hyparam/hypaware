@@ -622,7 +622,7 @@ function appliesToAnyDataFile(deleteEntry, dataFileMap, metadata) {
  * FAILS propagates, for the same reason: unreadable table metadata means an
  * unknown row set, and a reader that swallows it reports "no matches" over a
  * partition it never read. `dataSourceForTable` lets that error out, so
- * `hyp query sql` fails loudly; grep search must not answer zero where SQL
+ * `hyp sql` fails loudly; grep search must not answer zero where SQL
  * raises.
  *
  * `opts.newestBy` names an identity-partition column and keeps only the

@@ -458,6 +458,9 @@ async function dispatchInternal(argv, opts) {
         stderr.write(`  expected one of: ${group.children.map((c) => c.name).join(', ')}\n`)
       } else {
         stderr.write(`hyp: unknown command '${argv.join(' ')}'\n`)
+        // @ref LLP 0153#unavailable-not-unknown [constrained-by]: exact match only, so a typo still gets the generic message alone
+        const nested = findNestedCommand(registry, argv[0])
+        if (nested) stderr.write(`  did you mean 'hyp ${nested}'?\n`)
         stderr.write(`run 'hyp --help' for the list of available commands\n`)
       }
       return 2
@@ -779,6 +782,33 @@ function resolveGroupHelp(registry, argv) {
     }
   }
   return undefined
+}
+
+/**
+ * The one visible command an unknown top-level word names when its group is
+ * left off: `schema` for `query schema`. The word must equal a registered
+ * command's last token exactly, and exactly one command may end in it;
+ * `install` (several groups have one) and a misspelling both get no hint.
+ * Aliases are not in `list()`, so a compatibility spelling is never offered.
+ *
+ * Runs only after every other miss path has declined, so it costs one pass
+ * over the registry right before the process exits 2.
+ *
+ * @param {ReturnType<typeof createCommandRegistry>} registry
+ * @param {string | undefined} word
+ * @returns {string | undefined}
+ */
+function findNestedCommand(registry, word) {
+  if (typeof word !== 'string' || word.length === 0 || word.startsWith('-')) return undefined
+  const suffix = ` ${word}`
+  /** @type {string | undefined} */
+  let found
+  for (const cmd of registry.list()) {
+    if (cmd.hidden || !cmd.name.endsWith(suffix)) continue
+    if (found !== undefined) return undefined
+    found = cmd.name
+  }
+  return found
 }
 
 /** @param {unknown} stream */
@@ -1126,7 +1156,7 @@ function renderHelp({ stdout, registry, pluginCommands = [] }) {
   stdout.write('\n')
   // @ref LLP 0248#decision [implements]: everyday journeys get descriptions; operations stay direct in one compact list
   renderJourneyHelpSection(stdout, 'Getting started:', rows, 'getting-started', ['setup', 'status'])
-  renderJourneyHelpSection(stdout, 'Explore and share:', rows, 'explore-share', ['ask', 'usage', 'query', 'report', 'recommendation', 'fix'])
+  renderJourneyHelpSection(stdout, 'Explore and share:', rows, 'explore-share', ['ask', 'usage', 'grep', 'sql', 'query', 'report', 'recommendation', 'fix'])
   renderJourneyHelpSection(stdout, 'Control capture and movement:', rows, 'capture-movement', [
     'client', 'skills', 'backfill', 'privacy', 'purge', 'session', 'join', 'leave', 'sync',
   ])
@@ -1163,7 +1193,13 @@ function renderJourneyHelpSection(stdout, title, rows, category, preferred) {
   stdout.write(`${title}\n`)
   const width = Math.max(8, ...names.map((name) => name.length))
   for (const name of names) {
-    stdout.write(`  ${name.padEnd(width)}  ${rows.get(name)?.summary ?? ''}\n`)
+    // A verb's summary is also its MCP tool description, so it can run to a
+    // paragraph (`grep` states its column coverage there). The front door
+    // shows its first sentence; `hyp <command> --help` prints all of it.
+    // @ref LLP 0628#consequences [implements]: a promoted verb's top-level row is its summary's first sentence
+    const summary = rows.get(name)?.summary ?? ''
+    const end = summary.indexOf('. ')
+    stdout.write(`  ${name.padEnd(width)}  ${end === -1 ? summary : summary.slice(0, end)}\n`)
   }
   stdout.write('\n')
 }

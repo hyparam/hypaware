@@ -33,7 +33,7 @@ That is what lets you walk from an agent's activity into the code-review reality
 ```bash
 # Sessions whose HEAD commit is referenced by a PR (AI work that reached code review).
 # No --refresh with --remote: the server owns its freshness.
-hyp query sql "select distinct s.natural_key session
+hyp sql "select distinct s.natural_key session
   from edge a join node s on a.src_id = s.node_id
   join edge r on r.dst_id = a.dst_id and r.edge_type = 'references'
   where a.edge_type = 'at'" --remote HYP_CENTRAL

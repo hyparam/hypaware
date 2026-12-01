@@ -32,22 +32,22 @@ const UNKNOWN_SHORT_FLAG = '-Z'
  * opts in through `strictShortFlags` (LLP 0293), because each verb binds a
  * greedy positional whose legitimate values can start with a single dash:
  *
- * - `query sql`, whose SQL carries tokens like `-1`.
- * - `query grep`, whose search pattern is text to look for, not a flag. A
+ * - `sql`, whose SQL carries tokens like `-1`.
+ * - `grep`, whose search pattern is text to look for, not a flag. A
  *   recorded transcript is mostly command lines, so `-Z` is an ordinary thing
  *   to search FOR, and refusing it would make the obvious way to find a short
  *   flag in your own history exit 2.
  *
  * This buys the single-dash case only. The verb codec reads every `--` token
- * as a flag and has no end-of-flags escape, so `hyp query grep -- --force` and
- * `hyp query grep --force` both still exit 2, exactly as `hyp query sql`
+ * as a flag and has no end-of-flags escape, so `hyp grep -- --force` and
+ * `hyp grep --force` both still exit 2, exactly as `hyp sql`
  * does for the same argv. That is the codec's shape, not this set's: `rg`'s
  * `rg -- -Z` has no equivalent here, and giving verbs one is a change to
  * `parseCommandArgv`, not a line in this file.
  *
  * Anything else added here is a design change, not a test fixup.
  */
-const SHORT_FLAG_LENIENT = new Set(['query sql', 'query grep'])
+const SHORT_FLAG_LENIENT = new Set(['sql', 'grep'])
 const HYP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hyp-arg-validation-'))
 
 function makeBuf() {
@@ -138,13 +138,13 @@ for (const name of COMMANDS.filter((cmd) => !SHORT_FLAG_LENIENT.has(cmd))) {
 
 // Drive the command, not the codec. Calling `argvToParams()` without
 // `strictShortFlags` only re-proves that the lenient reading is lenient: it
-// would still pass if `query sql`'s own call site started opting in, which is
+// would still pass if `sql`'s own call site started opting in, which is
 // the regression `SHORT_FLAG_LENIENT` takes this command out of the
 // parameterized case to allow. Running the invocation the exemption exists for
 // is what makes tightening that call site fail here.
 test('the verb family stays lenient, so a greedy SQL positional still carries -1', async () => {
   const { code, stdout, stderr } = await run(['query', 'sql', 'select', '-1', 'as', 'n', '--format', 'json'])
-  assert.equal(code, 0, `hyp query sql refused a dash-leading SQL token\nstdout: ${stdout}\nstderr: ${stderr}`)
+  assert.equal(code, 0, `hyp sql refused a dash-leading SQL token\nstdout: ${stdout}\nstderr: ${stderr}`)
   assert.deepEqual(JSON.parse(stdout), [{ n: -1 }])
 })
 

@@ -205,7 +205,7 @@ test('a throw from the post-boot sink warning path still reclaims the boot temp 
 
     // A sink naming a plugin `plugins[]` does not enable is the shortest route
     // into the warning pass: it cannot materialize, and the `config` boot
-    // profile `hyp query sql` boots activates plugins, so the pass is not
+    // profile `hyp sql` boots activates plugins, so the pass is not
     // skipped.
     await fs.writeFile(
       path.join(hypHome, 'hypaware-config.json'),

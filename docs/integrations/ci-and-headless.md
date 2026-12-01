@@ -408,7 +408,7 @@ Then log in and query:
 
 ```sh
 hyp remote login hypaware --token-file "$HYP_HOME/.service-token"
-hyp query sql "select count(*) from ai_gateway_messages" --remote hypaware
+hyp sql "select count(*) from ai_gateway_messages" --remote hypaware
 ```
 
 The login stores the token, with the short-lived session it exchanges it for, in

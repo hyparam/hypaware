@@ -89,7 +89,7 @@ record private workloads: it deliberately retains the synthetic message body.
    batch. Restart again after committing the cache and deliver duplicate batches
    concurrently, retrying a refused busy request.
 8. Stop the collector, inspect the cache and trace schema, and query the real
-   `traces` and `ai_gateway_messages` tables via `hyp query sql`. Assert captured
+   `traces` and `ai_gateway_messages` tables via `hyp sql`. Assert captured
    content, usage exactly once per response, tool correlation, agent ancestry,
    errors, project context, definitions of an uncalled tool, and no duplicates.
    Assert the receiver telemetry reports the duplicate path was exercised.
@@ -105,7 +105,7 @@ client settings, and normal recordings are untouched.
 To inspect the experiment cache, use the printed directory:
 
 ```sh
-HYP_HOME='<artifact-directory>/home/.hyp' node bin/hypaware.js query sql \
+HYP_HOME='<artifact-directory>/home/.hyp' node bin/hypaware.js sql \
   "select session_id, conversation_id, model, tool_name, cwd, git_branch, tools from ai_gateway_messages" \
   --refresh always --format json --max-cell 0 --max-bytes 0
 ```

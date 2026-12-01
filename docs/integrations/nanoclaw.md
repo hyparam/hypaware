@@ -75,7 +75,7 @@ Complete a Claude turn in NanoClaw and allow the next five-minute sweep to run:
 
 ```sh
 hyp status
-hyp query sql "select session_id, model, role, content_text from ai_gateway_messages where client_name = 'nanoclaw' limit 20" --refresh always
+hyp sql "select session_id, model, role, content_text from ai_gateway_messages where client_name = 'nanoclaw' limit 20" --refresh always
 ```
 
 Source diagnostics report the last scan, groups, files read or unchanged,

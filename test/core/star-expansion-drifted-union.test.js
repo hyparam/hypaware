@@ -94,7 +94,7 @@ async function withFixture(shape, body) {
 }
 
 /**
- * Run a SELECT the way `hyp query sql` does, ordered by `id` so partition
+ * Run a SELECT the way `hyp sql` does, ordered by `id` so partition
  * scan order cannot make an assertion flap.
  *
  * @param {ScannableDataSource} source

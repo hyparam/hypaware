@@ -79,7 +79,7 @@ Complete a short Droid turn containing a distinctive phrase, then search for
 it:
 
 ```sh
-hyp query grep 'your distinctive phrase'
+hyp grep 'your distinctive phrase'
 ```
 
 Allow time for capture and cache visibility to settle. If a notification was

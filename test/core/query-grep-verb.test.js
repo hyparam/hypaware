@@ -91,7 +91,8 @@ async function makeCtx(batches) {
 
 test('the tool schema is wire-compatible with the server grep_search', () => {
   assert.equal(queryGrepVerb.tool, 'grep_search')
-  assert.equal(queryGrepVerb.name, 'query grep')
+  assert.equal(queryGrepVerb.name, 'grep')
+  assert.deepEqual(queryGrepVerb.aliases, ['query grep'])
   assert.equal(queryGrepVerb.authClass, 'read')
   const props = queryGrepVerb.inputSchema.properties ?? {}
   assert.deepEqual(
@@ -130,7 +131,7 @@ test('the codec maps dashed flags onto the snake_case wire names', () => {
   })
 })
 
-test('hyp query grep finds a row and renders locators plus snippet', async () => {
+test('hyp grep finds a row and renders locators plus snippet', async () => {
   const { ctx, out, err } = await makeCtx([
     [mkRow({ content_text: 'alpha needle one' })],
     [mkRow({ date: '2026-08-12', session_id: 's2', content_text: 'the needle two' })],
@@ -341,6 +342,30 @@ test('the incomplete-walk notice tells the caller how to retry and keeps JSON st
   assert.doesNotThrow(() => JSON.parse(rendered.stdout))
 })
 
+test('an incomplete walk with no rows says the empty answer is not a miss', () => {
+  const controls = /** @type {any} */ ({ format: 'table', json: false, maxCell: 200, maxBytes: 32768 })
+  // The server-shaped answer an unbounded `--remote` search gets when the
+  // server's deadline lands before the file holding the match.
+  const empty = queryGrepVerb.render({ hits: [], truncated: false, exhausted: false }, controls)
+  assert.match(empty.stderr ?? '', /stopped before covering every file/)
+  assert.match(empty.stderr ?? '', /no rows here is not a miss/)
+  // Rows that did come back speak for themselves, and a finished walk with
+  // none is an honest miss.
+  const partial = queryGrepVerb.render({
+    hits: [{
+      date: '2026-08-12', sessionId: 's1', agentId: null, conversationId: null,
+      partId: 'p1', messageId: 'm1', messageCreatedAt: '2026-08-12T01:00:00Z',
+      matches: [{ column: 'content_text', snippet: '...needle...' }],
+    }],
+    truncated: false,
+    exhausted: false,
+  }, controls)
+  assert.match(partial.stderr ?? '', /stopped before covering every file/)
+  assert.doesNotMatch(partial.stderr ?? '', /not a miss/)
+  const miss = queryGrepVerb.render({ hits: [], truncated: false, exhausted: true }, controls)
+  assert.doesNotMatch(miss.stderr ?? '', /not a miss|stopped before/)
+})
+
 test('a truncated AND interrupted search prints both notices, not the louder one', () => {
   // They mean different things and the skill doc teaches them as such: a
   // wider limit reaches the matches the limit cut, and nothing reaches the
@@ -398,7 +423,7 @@ test('a malformed --from is refused rather than answering zero hits', async () =
   // is answered by a retry loop that can never succeed.
   assert.equal(code, 2)
   assert.match(err.join(''), /--from expects a day as YYYY-MM-DD \(got 2026-8-1\)/)
-  assert.match(err.join(''), /^usage: hyp query grep/m, 'a usage refusal prints the usage line')
+  assert.match(err.join(''), /^usage: hyp grep/m, 'a usage refusal prints the usage line')
   assert.equal(out.join(''), '')
 })
 
@@ -515,7 +540,7 @@ test('--remote calls the server grep_search with the wire params and renders its
 })
 
 /**
- * Run `hyp query grep needle --remote prod` against `stubServer` and keep
+ * Run `hyp grep needle --remote prod` against `stubServer` and keep
  * what reached each stream.
  *
  * @param {string[]} extra

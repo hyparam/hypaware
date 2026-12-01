@@ -19,7 +19,7 @@ existing entries. Set `root` to your NanoClaw installation directory:
 
 Run `hyp config validate`, then `hyp daemon restart`. Recovery runs every five
 minutes. For an immediate import use `hyp backfill nanoclaw --since 2026-10-01`.
-Query with `hyp query sql "select * from ai_gateway_messages where client_name = 'nanoclaw' limit 20"`.
+Query with `hyp sql "select * from ai_gateway_messages where client_name = 'nanoclaw' limit 20"`.
 
 This adapter reads NanoClaw v2's local `data/v2.db` group catalog and native
 Claude transcripts, including rotated transcripts and subagents. It does not

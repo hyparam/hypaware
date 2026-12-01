@@ -95,7 +95,7 @@ export async function activate(ctx) {
     'Projection is idempotent, so re-running it is safe.',
     '',
     'Two ways to read it, and they answer different questions:',
-    '  hyp query sql "... from node/edge ..."   counts, rankings, group-by',
+    '  hyp sql "... from node/edge ..."   counts, rankings, group-by',
     '  hyp query graph <node>                   what connects to X, N hops',
     '',
     '`node` and `edge` are ordinary query datasets, so everything in',

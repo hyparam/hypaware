@@ -407,7 +407,7 @@ test('a queryable S3 source with no declared schema is not described as having z
   assert.equal(described.stdout, [
     'dataset: events',
     'columns: none declared (the source schema is not inspected here; SQL resolves its columns when a query runs)',
-    "  to see them: hyp query sql 'select * from \"events\" limit 1' (this reads the source)",
+    "  to see them: hyp sql 'select * from \"events\" limit 1' (this reads the source)",
     '',
   ].join('\n'))
   assert.equal(described.description, 'Column schema for the events dataset: none declared (the source schema is not inspected here; SQL resolves its columns when a query runs)')
@@ -440,7 +440,7 @@ test('the suggested query runs as printed for names that are not bare SQL identi
   // A stand-in `hyp` that prints the SQL argument it was handed, so the shell
   // parses the printed line exactly as a user's would.
   const bin = temporaryDirectory('hyp-schema-hint-')
-  await fs.writeFile(path.join(bin, 'hyp'), '#!/bin/sh\nprintf %s "$3"\n', { mode: 0o755 })
+  await fs.writeFile(path.join(bin, 'hyp'), '#!/bin/sh\nprintf %s "$2"\n', { mode: 0o755 })
   for (const name of ['sales-events', 'select', 'with space', "o'brien", 'a"b']) {
     const dataset = buildS3QueryDataset({
       source: { name, format: 'parquet', prefix: 'exports/events' },

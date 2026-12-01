@@ -23,7 +23,7 @@ import { isQueryCommand } from '../product_telemetry/contract.js'
  * registry: `registerCoreCommands` pre-projects it so `hyp --help` renders
  * before boot, and the verb registry then skips its own projection because
  * the name is already taken. A per-registry ledger calls that pre-boot
- * command somebody else's and leaves `hyp query sql` routed at the verb a
+ * command somebody else's and leaves `hyp sql` routed at the verb a
  * host just displaced.
  *
  * The mark is a property rather than a `WeakSet` membership because the

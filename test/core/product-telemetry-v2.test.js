@@ -86,7 +86,7 @@ const QUERY = { datasets: ['logs'], location: 'local', rows: 3, surface: 'cli' }
 /** @param {NodeJS.ProcessEnv} env @param {Record<string, any>} [note] @param {number} [code] */
 function invoke(env, note = { query: QUERY }, code = 0) {
   return withProductInvocation(['query', 'sql'], env, async () => {
-    noteInvocation({ command: 'query sql', kind: 'execution', ...note })
+    noteInvocation({ command: 'sql', kind: 'execution', ...note })
     return code
   })
 }
@@ -216,7 +216,7 @@ test('query fields stay inside their vocabularies', () => {
 test('v1 batches never carry a v2 field, event or code', () => {
   const now = Date.now()
   const records = /** @type {Record<string, any>[]} */ ([
-    productEvent('cli.invocation', { command: 'query sql', invocation_kind: 'execution', outcome: 'failure', exit_class: 'nonzero', duration_ms: 1, query: QUERY }, now),
+    productEvent('cli.invocation', { command: 'sql', invocation_kind: 'execution', outcome: 'failure', exit_class: 'nonzero', duration_ms: 1, query: QUERY }, now),
     productEvent('mcp.tool_call', { tool: 'query_sql', outcome: 'success', duration_ms: 1, query: QUERY }, now),
     productEvent('coded.failure', { component: 'cli', operation: 'start', error_code: 'budget_exceeded', occurrence_count: 1 }, now)
   ])
@@ -350,7 +350,7 @@ test('no recorder exists while product telemetry is off', async (t) => {
 
 test('the MCP server reports each tools/call once without changing the reply', async () => {
   const verbs = [
-    { name: 'query sql', tool: 'query_sql', summary: 's', authClass: 'read', inputSchema: { type: 'object', properties: { sql: { type: 'string' } } },
+    { name: 'sql', tool: 'query_sql', summary: 's', authClass: 'read', inputSchema: { type: 'object', properties: { sql: { type: 'string' } } },
       operation: async () => ({ rows: [{ n: 1 }], datasets: ['logs'] }), render: () => ({ stdout: '' }) },
     { name: 'boom', tool: 'boom', summary: 's', authClass: 'read', inputSchema: { type: 'object', properties: {} },
       operation: async () => { throw Object.assign(new Error('x'), { code: 'ENOSPC' }) }, render: () => ({ stdout: '' }) },

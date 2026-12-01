@@ -82,7 +82,7 @@ After completing a distinctive chat turn, allow the next minute's sweep to run:
 
 ```sh
 hyp status
-hyp query sql "select session_id, model, role, content_text from ai_gateway_messages where client_name = 'copilot' limit 20" --refresh always
+hyp sql "select session_id, model, role, content_text from ai_gateway_messages where client_name = 'copilot' limit 20" --refresh always
 ```
 
 Source status reports the last scan and counts of stores, selected, read,

@@ -307,9 +307,9 @@ const MAX_UNITS_PER_CELL = 8
 
 /**
  * Build the query runner from a command context. Runs the same executor,
- * refresh mode and caller cwd `hyp query sql` uses, so the overview shows
+ * refresh mode and caller cwd `hyp sql` uses, so the overview shows
  * exactly what the user would see typing either query themselves - and
- * reports the same two things `hyp query sql` reports alongside the rows.
+ * reports the same two things `hyp sql` reports alongside the rows.
  *
  * `onNotice` receives those reports, tagged so each caller can decide:
  *
@@ -1040,7 +1040,7 @@ function shortRepo(repoRoot) {
 
 /**
  * A section title, optionally over the exact command that produced it.
- * The statement is indented as one runnable `hyp query sql "..."`: a
+ * The statement is indented as one runnable `hyp sql "..."`: a
  * shell keeps embedded newlines inside the quotes, so the printed form
  * pastes and runs unchanged.
  *
@@ -1056,7 +1056,7 @@ function renderHeading(title, sql, color, showSql, columns) {
   const heading = wrapText(title, columns).join('\n')
   if (!showSql) return `${heading}\n\n`
   const indented = sql.split('\n').map((line, i) => (i === 0 ? line : `  ${line}`)).join('\n')
-  return `${heading}\n${paint(`  hyp query sql "${indented}"`, ANSI.dim, color)}\n\n`
+  return `${heading}\n${paint(`  hyp sql "${indented}"`, ANSI.dim, color)}\n\n`
 }
 
 /**

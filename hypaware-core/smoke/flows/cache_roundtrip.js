@@ -19,7 +19,7 @@ import { loadManifests } from '../../../src/core/manifest.js'
  * Phase 4 smoke. Stands up the intrinsic Iceberg cache, registers a
  * synthetic `dummy_rows` dataset from a test fixture plugin, writes
  * 100 rows through `ctx.storage.appendRows`, then runs
- * `hyp query sql "select count(*) from dummy_rows" --refresh always
+ * `hyp sql "select count(*) from dummy_rows" --refresh always
  * --format json` through the dispatcher.
  *
  * Asserts the §Phase 4 contract:

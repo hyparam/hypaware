@@ -85,7 +85,7 @@ export function registerCoreCommands(registry) {
     registry.registerGroup(group)
   }
   // Project the intrinsic core verbs (query_sql) as CLI commands here too,
-  // so `hyp --help` (rendered before the kernel boots) lists `query sql`.
+  // so `hyp --help` (rendered before the kernel boots) lists `sql`.
   // The kernel verb registry re-projects them idempotently during boot and
   // owns the MCP tool surface (LLP 0034 §verbs).
   for (const verb of CORE_VERBS) {
@@ -181,8 +181,11 @@ function buildCoreCommands(registry) {
       category: 'explore-share',
       audience: 'everyday',
       summary: 'Explore recorded datasets',
+      // @ref LLP 0628#consequences [implements]: group help is where a reader is pointed across to the promoted commands
       help:
-        'Query-executing subcommands (e.g. sql) accept kernel control flags:\n' +
+        "To search message text or run SQL, see 'hyp grep' and 'hyp sql'. Their\n" +
+        "former spellings, 'hyp query grep' and 'hyp query sql', still run them.\n\n" +
+        'Query-executing commands (grep, sql, query graph) accept kernel control flags:\n' +
         '  --format <fmt>    --output <file>    --max-cell <n>    --max-bytes <n>\n' +
         '  --remote [target] run against a remote MCP target instead of the local\n' +
         '                    cache (bare --remote uses query.default_remote, else the\n' +

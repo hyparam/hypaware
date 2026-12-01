@@ -80,7 +80,7 @@ export async function runMcp(argv, ctx) {
   function configForOwner(owner) {
     // `undefined` means core registered this verb (`registerCoreVerbs` runs
     // outside any activation, so it is ownerless): `query_sql` keeps the whole
-    // config, as `hyp query sql` does. It is authoritative here, not a missing
+    // config, as `hyp sql` does. It is authoritative here, not a missing
     // answer, because the host captured `owner` at the resolution instant
     // before a single plugin property ran, so it can never be an owner a
     // mid-dispatch `unregister` erased from the ledger.

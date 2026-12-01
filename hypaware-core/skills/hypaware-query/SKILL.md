@@ -10,8 +10,8 @@ HypAware supports three ways to query recorded activity. Choose the narrowest on
 
 | Query type | Use it for | Command |
 | --- | --- | --- |
-| **Search (`grep`)** | Mentions of an error, file, PR, or topic | `hyp query grep "<text>" --from YYYY-MM-DD --to YYYY-MM-DD --limit 20 --format json` |
-| **SQL (`sql`)** | Filter messages, read conversations, count events, and measure usage | `hyp query sql "<SELECT>" --format json` |
+| **Search (`grep`)** | Mentions of an error, file, PR, or topic | `hyp grep "<text>" --from YYYY-MM-DD --to YYYY-MM-DD --limit 20 --format json` |
+| **SQL (`sql`)** | Filter messages, read conversations, count events, and measure usage | `hyp sql "<SELECT>" --format json` |
 | **Graph (`graph`)** | Relationships among sessions, repositories, people, skills, and programs | `hyp query graph <ToolName> --type Tool --direction in --json` |
 
 Grep finds case-insensitive substrings in message text and identifying fields, not `tool_args`, `attributes`, or `raw_frame`; use SQL for those. Read [search.md](search.md) for other fields, filters, and coverage notices. Start SQL with `ai_gateway_messages` for conversations and tool calls/results. Before graph queries, read [graph.md](graph.md) for local projection and traversal. Links are leads, not proof; never hand-edit the derived graph.
@@ -48,7 +48,7 @@ Common fields:
 Example, replacing the dates and session with the requested scope:
 
 ```bash
-hyp query sql "SELECT message_created_at, role, part_type, content_text FROM ai_gateway_messages WHERE date >= '2026-10-20' AND date <= '2026-10-21' AND session_id = '<session-id>' ORDER BY message_created_at LIMIT 30" --format json
+hyp sql "SELECT message_created_at, role, part_type, content_text FROM ai_gateway_messages WHERE date >= '2026-10-20' AND date <= '2026-10-21' AND session_id = '<session-id>' ORDER BY message_created_at LIMIT 30" --format json
 ```
 
 Before using columns outside this reference, inspect each dataset's schema. Reuse it within the investigation. For remote queries inspect the remote schema:

@@ -13,13 +13,13 @@ a gascity supervisor into the `gascity_messages` dataset.
 Count attached rows:
 
 ```bash
-hyp query sql "select count(*) from gascity_messages"
+hyp sql "select count(*) from gascity_messages"
 ```
 
 Recent frames for a city:
 
 ```bash
-hyp query sql "select event_time, event_kind, provider_session_id, content_text \
+hyp sql "select event_time, event_kind, provider_session_id, content_text \
   from gascity_messages where city = 'hyptown' order by event_time desc limit 50"
 ```
 

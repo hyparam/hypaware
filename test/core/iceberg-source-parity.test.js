@@ -165,7 +165,7 @@ async function makeParquetSource() {
 
 /**
  * The Iceberg cache backend over the same rows, through the same
- * `dataSourceForTable` seam `hyp query sql` reaches.
+ * `dataSourceForTable` seam `hyp sql` reaches.
  *
  * @param {string} tablePath
  * @returns {Promise<ScannableDataSource>}
