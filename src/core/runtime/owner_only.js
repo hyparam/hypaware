@@ -153,7 +153,11 @@ let cachedSid
  * @param {typeof execFileAsync} run
  */
 function currentUserSid(run) {
-  cachedSid ??= run('whoami', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
+  // By full path: a POSIX shell on Windows (Git Bash) puts its own `whoami`
+  // first on PATH, which rejects `/user`, and the root would stay untightened.
+  const root = process.env.SystemRoot
+  const whoami = root ? path.join(root, 'System32', 'whoami.exe') : 'whoami'
+  cachedSid ??= run(whoami, ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
     .then(({ stdout }) => /"(S-1-[0-9-]+)"\s*$/.exec(String(stdout).trim())?.[1])
     .catch(() => undefined)
   return cachedSid
