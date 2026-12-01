@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { flushStream } from '../../src/core/cli/flush-streams.js'
+import { exitWhenIdle, flushStream } from '../../src/core/cli/flush-streams.js'
 
 /** A minimal Writable-shaped stub exposing only what flushStream touches. */
 function fakeStream({ writableLength, mode }) {
@@ -56,4 +56,29 @@ test('does not double-resolve when both error and write callback fire', async ()
   // microtask queue drains; a double-resolve on a Promise is a no-op but we
   // assert the awaited value settled exactly once observationally.
   assert.equal(resolveCount, 1)
+})
+
+test('exitWhenIdle sets the exit code and does not exit while the loop can still empty', async () => {
+  /** @type {number[]} */
+  const exits = []
+  const proc = { exitCode: /** @type {number | undefined} */ (undefined), exit: (/** @type {number} */ code) => { exits.push(code) } }
+  const timer = exitWhenIdle(3, { proc, graceMs: 10_000 })
+  try {
+    assert.equal(proc.exitCode, 3)
+    assert.deepEqual(exits, [])
+    // Unref'd: the fallback must not be what keeps the process alive.
+    assert.equal(timer.hasRef(), false)
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+test('exitWhenIdle forces the exit with the same code once the grace runs out', async () => {
+  /** @type {number[]} */
+  const exits = []
+  const proc = { exitCode: /** @type {number | undefined} */ (undefined), exit: (/** @type {number} */ code) => { exits.push(code) } }
+  exitWhenIdle(7, { proc, graceMs: 5 })
+  // A referenced timer stands in for the handle a command left open.
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.deepEqual(exits, [7])
 })
