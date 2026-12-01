@@ -30,7 +30,7 @@ test('parse errors surface the squirreling message verbatim, unwrapped', async (
 
 test('non-SELECT statements surface the parser message without extra framing', async () => {
   const message = await runExpectError('INSERT INTO t VALUES (1)')
-  assert.match(message, /Expected SELECT but found "INSERT"/)
+  assert.match(message, /INSERT statements are not supported/)
   assert.doesNotMatch(message, /single read-only SELECT/)
 })
 
