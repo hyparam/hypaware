@@ -5,7 +5,7 @@
 **Systems:** Query, Cache, CLI, MCP
 **Author:** Brendan / Claude
 **Date:** 2026-08-18
-**Extended-by:** LLP 0265 (implementation plan; its #sequencing resolves the #open item), LLP 0302 (#visibility-predicate, #purge-by-position, #build-site: where the shipped mechanism differs from #visibility and #lifecycle)
+**Extended-by:** LLP 0265 (implementation plan; its #sequencing resolves the #open item), LLP 0302 (#visibility-predicate, #purge-by-position, #build-site: where the shipped mechanism differs from #visibility and #lifecycle), LLP 0628 (#verb: the CLI spelling becomes `hyp grep`, with `hyp query grep` as its alias)
 **Related:** LLP 0003, LLP 0013, LLP 0034, LLP 0104, LLP 0105, LLP 0209, LLP 0222; hypaware-server LLP 0127, LLP 0128, LLP 0130, LLP 0136, LLP 0157, LLP 0158 (out of tree, design authority for the mechanism)
 **Extended-by:** [LLP 0413](./0413-local-grep-direct-scans.rfc.md) (local scan-only plugin ownership; shared server contracts retained)
 

@@ -40,7 +40,7 @@ This reference identifies each plugin-owned family:
   `@hypaware/opencode`, `@hypaware/pi`, `@hypaware/droid`, `@hypaware/grok`,
   `@hypaware/cursor`, `@hypaware/copilot`, `@hypaware/nanoclaw`,
   `@hypaware/langgraph`, or `@hypaware/antigravity` (also Antigravity Desktop).
-- `query grep`: `@hypaware/grep`.
+- `grep`: `@hypaware/grep`.
 - `github ...`: `@hypaware/github`.
 - `ollama ...`: `@hypaware/ollama`.
 - `codex ...`: `@hypaware/codex`.
@@ -246,11 +246,13 @@ The exit status does not show whether the client finished the view.
 ## Query recorded data
 
 ```text
+hyp sql <sql>
+hyp grep <pattern>
 hyp query <subcommand> [args...]
 ```
 
-Use `hyp query --help` to list the query subcommands available in the current
-configuration:
+`hyp sql` and `hyp grep` are top-level commands. Use `hyp query --help` to list
+the query subcommands available in the current configuration:
 
 ```sh
 hyp query --help
@@ -283,10 +285,10 @@ hyp query overview --days 30
 The command is read-only and local-only. It returns `1` if no AI traffic
 dataset is registered.
 
-### `hyp query sql`
+### `hyp sql`
 
 ```text
-hyp query sql <sql> [--include-local-only] [--format <fmt>] [--output <file>] [--max-cell <n>] [--max-bytes <n>] [--remote <target> [--org <label|*>]]
+hyp sql <sql> [--include-local-only] [--format <fmt>] [--output <file>] [--max-cell <n>] [--max-bytes <n>] [--remote <target> [--org <label|*>]]
 ```
 
 Runs one read-only `SELECT` statement against registered datasets. Local
@@ -296,7 +298,7 @@ from callers that can sync. A bare `--remote` selects the default target;
 and `markdown`.
 
 ```sh
-hyp query sql "select count(*) as rows from ai_gateway_messages"
+hyp sql "select count(*) as rows from ai_gateway_messages"
 ```
 
 A malformed flag or a missing statement returns a usage error. The statement
@@ -307,10 +309,10 @@ the identity endpoint reports as revoked or expired returns `2`; a failure at
 the remote itself returns `1`, whether a transport error, an error the remote
 reports, a credential it rejects, or an `--org` refusal.
 
-### `hyp query grep`
+### `hyp grep`
 
 ```text
-hyp query grep <pattern> [--regex] [--session-id <id>] [--chain-id <id>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--limit <n>] [--include-local-only] [--format <fmt>] [--output <file>] [--max-cell <n>] [--max-bytes <n>] [--remote <target> [--org <label|*>]]
+hyp grep <pattern> [--regex] [--session-id <id>] [--chain-id <id>] [--from <YYYY-MM-DD>] [--to <YYYY-MM-DD>] [--limit <n>] [--include-local-only] [--format <fmt>] [--output <file>] [--max-cell <n>] [--max-bytes <n>] [--remote <target> [--org <label|*>]]
 ```
 
 Provided by `@hypaware/grep`, which standard capture setups enable. An explicit
@@ -323,14 +325,14 @@ Searches recorded `ai_gateway_messages` text without SQL. The pattern is a
 case-insensitive substring by default, or a regular expression with `--regex`.
 Hits arrive newest first, one row per matched column, each carrying
 `session_id`, `message_id`, and `part_id` locators you can pivot into
-`hyp query sql`. The default limit is `50` and the ceiling is `1000`. A larger
+`hyp sql`. The default limit is `50` and the ceiling is `1000`. A larger
 value is a usage error naming the maximum, not a quiet 1000, and so is a value
 the flag cannot use at all (`0`, negative, fractional) rather than a quiet 50.
 
 Only these columns are searched: `content_text`, `tool_name`, `session_id`,
 `conversation_id`, `agent_id`, `model`, `cwd`, `git_branch`, `git_remote`. Zero
 hits is not evidence the text is absent from `system_text`, `tools`,
-`tool_args`, `attributes`, or `raw_frame`; read those with `hyp query sql`.
+`tool_args`, `attributes`, or `raw_frame`; read those with `hyp sql`.
 
 Local search scans the cache directly without building or reading indexes.
 Narrow the date range on large histories to reduce scan work. A remote target
@@ -341,7 +343,7 @@ which enforces its own visibility: `--regex` is operator-only there, and
 `--include-local-only` is rejected.
 
 ```sh
-hyp query grep "connection refused" --from 2026-08-01 --format json
+hyp grep "connection refused" --from 2026-08-01 --format json
 ```
 
 An unknown flag returns a usage error, and so does any `--from`/`--to` that
@@ -368,11 +370,11 @@ names a query that shows them.
 
 Without `--remote` it reads this machine's registry. With `--remote` it reads
 the remote's schema for that dataset instead, resolving the target the same
-way `hyp query sql` does: a bare `--remote` selects the default target,
+way `hyp sql` does: a bare `--remote` selects the default target,
 `--remote TARGET` selects a named target, and `--org` (only with `--remote`)
 selects an organization. A failed remote lookup never falls back to the local
 registry: it prints nothing on stdout and exits with the same codes as a
-`hyp query sql --remote` failure.
+`hyp sql --remote` failure.
 
 Formats are `table` (the default), `json`, `jsonl`, and `markdown`; `--json`
 is shorthand for `--format json`. `--output` writes the rows to a file and
@@ -2580,6 +2582,8 @@ remain compatibility aliases and use the same runners:
 | `hyp policy ...`, `hyp ignore`, `hyp unignore` | `hyp privacy ...` |
 | `hyp privacy purge` | `hyp purge` |
 | `hyp report fix` | `hyp fix` |
+| `hyp query grep` | `hyp grep` |
+| `hyp query sql` | `hyp sql` |
 | `hyp report recommend` | `hyp recommendation publish` |
 | `hyp report mark` | `hyp recommendation mark` |
 | `hyp report list --recommendations`, `hyp report list --status ...` | `hyp recommendation list` |

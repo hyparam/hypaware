@@ -521,7 +521,7 @@ test('top-level help renders journey sections and a compact operations list', as
   const additional = out.indexOf('Additional commands:')
   assert.ok(gettingStarted < explore && explore < control && control < additional)
   assert.match(out, /Getting started:\n  setup\s+.*\n  status\s+/)
-  assert.match(out, /Explore and share:\n  ask\s+.*\n  usage\s+.*\n  query\s+.*\n  report\s+.*\n  recommendation\s+.*\n  fix\s+/)
+  assert.match(out, /Explore and share:\n  ask\s+.*\n  usage\s+.*\n  sql\s+.*\n  query\s+.*\n  report\s+.*\n  recommendation\s+.*\n  fix\s+/)
   assert.match(out, /Control capture and movement:\n  client\s+.*\n  skills\s+.*\n  backfill\s+.*\n  privacy\s+.*\n  purge\s+.*\n  session\s+.*\n  join\s+.*\n  leave\s+.*\n  sync\s+/)
   // `graph` is plugin-contributed (`@hypaware/context-graph`) and only
   // appears once the plugin is config-active; this dispatch has no config,
@@ -555,8 +555,52 @@ test('group --help lists subcommands with their registry summaries', async () =>
   assert.match(out, /^hyp query - Explore recorded datasets/)
   assert.match(out, /usage: hyp query <subcommand> \[args\.\.\.\]/)
   assert.match(out, /^ {2}schema\s+Print the schema for a dataset/m)
-  assert.match(out, /^ {2}sql\s+Run a SQL query against registered datasets/m)
+  // @ref LLP 0628#consequences [tests]: the promoted commands leave the subcommand table and the group help points across
+  assert.doesNotMatch(out, /^ {2}(sql|grep)\s/m)
+  assert.match(out, /see 'hyp grep' and 'hyp sql'/)
+  assert.match(out, /'hyp query grep' and 'hyp query sql', still run them/)
   assert.doesNotMatch(out, /^ {2}(maintain|refresh|status)\s/m)
+})
+
+// @ref LLP 0628#consequences [tests]: a journey row is the first sentence of a summary that is also an MCP description
+test('a top-level journey row prints the first sentence of a multi-sentence summary', async () => {
+  const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-help-row-'))
+  const { kernel, registry } = coreKernelAndRegistry()
+  registry.register({
+    name: 'searchy',
+    category: 'explore-share',
+    summary: 'Search v1.2 text, fast. It covers only some columns. Zero hits is not evidence.',
+    usage: 'hyp searchy <text>',
+    async run() { return 0 },
+  })
+  const stdout = makeBuf()
+  const code = await dispatch(['--help'], {
+    stdout, stderr: makeBuf(), registry, kernel, env: { ...process.env, HYP_HOME: hypHome },
+  })
+  assert.equal(code, 0)
+  assert.match(stdout.text(), /^ {2}searchy\s+Search v1\.2 text, fast$/m)
+  assert.match(stdout.text(), /^ {2}sql\s+Run a SQL query against registered datasets$/m)
+})
+
+// @ref LLP 0628#decision [tests]: one registration and runner behind the short spelling and its nested alias
+test('sql is a top-level command and query sql is its alias', async () => {
+  const { kernel, registry } = coreKernelAndRegistry()
+  assert.equal(registry.get('sql')?.name, 'sql')
+  assert.equal(registry.get('query sql'), registry.get('sql'))
+  assert.equal(registry.list().some((c) => c.name === 'query sql'), false)
+
+  for (const argv of [['sql', '--help'], ['query', 'sql', '--help']]) {
+    const stdout = makeBuf()
+    const stderr = makeBuf()
+    assert.equal(await dispatch(argv, { stdout, stderr, registry, kernel }), 0)
+    assert.match(stdout.text(), /^hyp sql - Run a SQL query against registered datasets\n\nusage: hyp sql <sql> /)
+  }
+
+  // The did-you-mean hint has nothing to say about a word that now runs:
+  // a bare `hyp sql` is the command's own usage refusal.
+  const stderr = makeBuf()
+  assert.equal(await dispatch(['sql'], { stdout: makeBuf(), stderr, registry, kernel }), 2)
+  assert.doesNotMatch(stderr.text(), /unknown command|did you mean/)
 })
 
 test('backfill is canonical and removed history commands do not resolve', async () => {
@@ -657,7 +701,7 @@ test('bare group command with an unknown subcommand reports the registry childre
 
   assert.equal(code, 2)
   assert.match(stderr.text(), /hyp query: unknown subcommand 'bogus'/)
-  assert.match(stderr.text(), /expected one of: overview, schema, sql/)
+  assert.match(stderr.text(), /expected one of: overview, schema$/m)
 })
 
 test('a token that is neither a command nor a group prefix still errors', async () => {

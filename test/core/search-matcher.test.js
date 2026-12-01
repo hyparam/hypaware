@@ -4,7 +4,7 @@
 // compile, the per-cell `test`, the `locate` offsets a snippet window is
 // cut from, and the whole-row predicate every scan path shares. The
 // client and the server run the identical matcher, so what counts as a
-// hit cannot differ between `hyp query grep` and `hyp query grep
+// hit cannot differ between `hyp grep` and `hyp grep
 // --remote`.
 
 import test from 'node:test'

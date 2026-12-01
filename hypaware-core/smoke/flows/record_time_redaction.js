@@ -17,7 +17,7 @@ import { SECRET_MASK } from '../../../src/core/secret_rules.js'
  * Boots `runDaemon` with `@hypaware/ai-gateway` and `@hypaware/claude`
  * against an in-process Anthropic-shaped echo upstream, then drives one
  * exchange whose prompt carries a GitHub token and whose reply carries
- * an OpenAI key. After shutdown, a local `hyp query sql` over
+ * an OpenAI key. After shutdown, a local `hyp sql` over
  * `ai_gateway_messages` must return the rows with both values masked:
  * nothing configured an export, so the only place the mask can come
  * from is the cache write. The `cache.append` span for the dataset

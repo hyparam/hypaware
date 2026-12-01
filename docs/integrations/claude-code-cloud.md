@@ -113,8 +113,8 @@ After doing some work in the cloud session, ask Claude to run:
 pgrep -fa "daemon run" | grep -v pgrep
 tail -3 ~/.hyp/cloud-daemon.log
 tail -2 ~/.hyp/hypaware/plugins/@hypaware/claude/session-context.jsonl
-hyp query sql "select event_name, count(*) n from claude_telemetry_events group by event_name"
-hyp query sql "select session_id, role, count(*) n from ai_gateway_messages group by session_id, role"
+hyp sql "select event_name, count(*) n from claude_telemetry_events group by event_name"
+hyp sql "select session_id, role, count(*) n from ai_gateway_messages group by session_id, role"
 ```
 
 Check that one actual daemon is running. The relaunch shell may also appear

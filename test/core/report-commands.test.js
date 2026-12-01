@@ -1017,7 +1017,7 @@ test('fix <id> resolves the id, checks the page exists, and starts the client he
   assert.match(launches[0].prompt, new RegExp('^Run `hyp recommendation get ' + REC + '` and read its output\\.'))
   assert.match(launches[0].prompt, /"Batch the retries"/)
   assert.match(launches[0].prompt, /usage-review\/2026-W29, "Weekly"/)
-  assert.doesNotMatch(launches[0].prompt, /hyp query sql/, 'no basis, so no re-run hint')
+  assert.doesNotMatch(launches[0].prompt, /hyp sql/, 'no basis, so no re-run hint')
   assert.match(out.join(''), /Starting Claude Code on "Batch the retries"/)
 })
 
@@ -1031,7 +1031,7 @@ test('fix writes nothing to disk and carries the target flags into the read comm
   assert.equal(await runReportFix([REC, '--org', 'acme', '--remote', 'prod'], ctx, deps), 0)
   assert.deepEqual(await fs.readdir(hypHome), [])
   assert.match(launches[0].prompt, new RegExp('^Run `hyp recommendation get ' + REC + ' --org acme --remote prod` and read its output\\.'))
-  assert.match(launches[0].prompt, /Re-run the queries with `hyp query sql --remote prod --org acme`/)
+  assert.match(launches[0].prompt, /Re-run the queries with `hyp sql --remote prod --org acme`/)
 })
 
 // A bare run carries no `--remote` into readCommand (targetFlags only echoes
@@ -1042,7 +1042,7 @@ test('fix with no --remote names the resolved default target in the re-run hint,
   const { ctx } = ctxWith()
   const { deps, launches } = fixDeps()
   assert.equal(await runReportFix([REC], ctx, deps), 0)
-  assert.match(launches[0].prompt, /Re-run the queries with `hyp query sql --remote prod`/)
+  assert.match(launches[0].prompt, /Re-run the queries with `hyp sql --remote prod`/)
   assert.doesNotMatch(launches[0].prompt, /<target>/)
 })
 
@@ -1054,14 +1054,14 @@ test('fix on a recommendation with evidence and no basis shows the client no <ta
   stubFixServer(t, { cited: { evidence: CITED.evidence } })
   const { deps, launches } = fixDeps()
   assert.equal(await runReportFix([REC], ctxWith().ctx, deps), 0)
-  assert.doesNotMatch(launches[0].prompt, /hyp query sql/, 'no basis, so no re-run hint in the prompt')
+  assert.doesNotMatch(launches[0].prompt, /hyp sql/, 'no basis, so no re-run hint in the prompt')
   assert.doesNotMatch(launches[0].prompt, /<target>/)
   // The read the prompt names, made the way the client makes it.
   const { ctx, out } = ctxWith()
   assert.equal(await runReportGet([REC], ctx), 0)
   const printed = out.join('')
   assert.doesNotMatch(printed, /<target>/)
-  assert.match(printed, /look it up with `hyp query sql --remote prod` against `ai_gateway_messages`/)
+  assert.match(printed, /look it up with `hyp sql --remote prod` against `ai_gateway_messages`/)
 })
 
 // The appendix carries the org scope the same way the prompt does, so the
@@ -1072,8 +1072,8 @@ test('the citations tail names the resolved remote and the org scope, shell-quot
   assert.equal(await runReportGet([REC, '--org', 'acme corp', '--remote', 'prod'], ctx), 0)
   const printed = out.join('')
   assert.doesNotMatch(printed, /<target>/)
-  assert.match(printed, /look it up with `hyp query sql --remote prod --org 'acme corp'` against/)
-  assert.match(printed, /Re-run them with `hyp query sql --remote prod --org 'acme corp'`, keeping the report's date filters\./)
+  assert.match(printed, /look it up with `hyp sql --remote prod --org 'acme corp'` against/)
+  assert.match(printed, /Re-run them with `hyp sql --remote prod --org 'acme corp'`, keeping the report's date filters\./)
 })
 
 /**
@@ -1107,20 +1107,20 @@ function shellSplit(s) {
 }
 
 /**
- * Every `hyp query sql` hint in a piece of emitted text, as its flag words.
+ * Every `hyp sql` hint in a piece of emitted text, as its flag words.
  *
  * @param {string} text
  * @returns {string[][]}
  */
 function queryHints(text) {
-  return [...text.matchAll(/`hyp query sql ([^`]*)`/g)].map((m) => shellSplit(m[1]))
+  return [...text.matchAll(/`hyp sql ([^`]*)`/g)].map((m) => shellSplit(m[1]))
 }
 
 // `--org=` is the admin single-org form the reports plane takes and the query
-// plane has no form for, so a hint naming it is a command `hyp query sql`
+// plane has no form for, so a hint naming it is a command `hyp sql`
 // rejects. Both routes to the hint are checked, and as argv rather than text:
 // a naive split reads the emitted `''` as a two-character org and passes.
-test('the admin single-org form yields a query hint hyp query sql accepts, by either route', async (t) => {
+test('the admin single-org form yields a query hint hyp sql accepts, by either route', async (t) => {
   const { calls } = stubFixServer(t, { cited: true })
   const { ctx } = ctxWith()
   const { deps, launches } = fixDeps()
@@ -1134,7 +1134,7 @@ test('the admin single-org form yields a query hint hyp query sql accepts, by ei
   const hints = [...queryHints(launches[0].prompt), ...queryHints(out.join(''))]
   assert.equal(hints.length, 3)
   for (const argv of hints) {
-    assert.equal(parseControlFlags(argv).ok, true, `hyp query sql refuses '${argv.join(' ')}'`)
+    assert.equal(parseControlFlags(argv).ok, true, `hyp sql refuses '${argv.join(' ')}'`)
     assert.deepEqual(argv, ['--remote', 'prod'])
   }
 })
@@ -1145,7 +1145,7 @@ test('fix keeps an --org * scope in the re-run hint', async (t) => {
   stubFixServer(t, { cited: true })
   const { deps, launches } = fixDeps()
   assert.equal(await runReportFix([REC, '--org', '*', '--remote', 'prod'], ctxWith().ctx, deps), 0)
-  assert.match(launches[0].prompt, /Re-run the queries with `hyp query sql --remote prod --org '\*'`/)
+  assert.match(launches[0].prompt, /Re-run the queries with `hyp sql --remote prod --org '\*'`/)
 })
 
 test('fix falls back to the HTML page when the report has no Markdown one', async (t) => {

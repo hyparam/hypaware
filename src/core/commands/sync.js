@@ -617,7 +617,7 @@ async function runHistorySync({ source, handles, destinations, stateDir, deadlin
     }
     ctx.stdout.write(
       '  --history matches the client_name on the rows, which is not always the\n' +
-      '  client id: run `hyp query sql "select distinct client_name from ai_gateway_messages"`\n' +
+      '  client id: run `hyp sql "select distinct client_name from ai_gateway_messages"`\n' +
       '  to see the names this machine actually recorded.\n'
     )
     return 0

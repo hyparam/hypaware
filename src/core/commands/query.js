@@ -127,7 +127,7 @@ export async function runQueryStatus(argv, ctx) {
       "hyp cache status: --remote is not supported - status reports this machine's local cache (the server owns its own)\n"
     )
     ctx.stderr.write(
-      "  to see what a remote host holds, probe it: hyp query sql 'select 1 from <dataset> limit 1' --remote <target>\n"
+      "  to see what a remote host holds, probe it: hyp sql 'select 1 from <dataset> limit 1' --remote <target>\n"
     )
     return 2
   }
@@ -361,7 +361,7 @@ export async function runQueryOverview(argv, ctx) {
   // `minimum: 1` on the schema does the range check, with the codec's
   // standard wording ("--days expects a positive integer (got 0)").
   const days = p.days
-  // Same reporting as `hyp query sql`: a withheld-row count is required
+  // Same reporting as `hyp sql`: a withheld-row count is required
   // disclosure (LLP 0105), a freshness line is advisory. Both to stderr
   // so stdout stays the block (and stays valid JSON under --json).
   const runner = overviewRunnerFromCtx(

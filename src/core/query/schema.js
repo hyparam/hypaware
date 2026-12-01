@@ -50,7 +50,7 @@ export function renderSchema(name, schema) {
     // SQL identifier (`sales-events`, `select`), so it is double-quoted, and
     // the statement is single-quoted for the shell it will be pasted into.
     const sql = `select * from "${name.replaceAll('"', '""')}" limit 1`
-    lines.push(`  to see them: hyp query sql '${sql.replaceAll("'", "'\\''")}' (this reads the source)`)
+    lines.push(`  to see them: hyp sql '${sql.replaceAll("'", "'\\''")}' (this reads the source)`)
     return lines.join('\n') + '\n'
   }
   lines.push(`columns: ${schema.columns.length}`)

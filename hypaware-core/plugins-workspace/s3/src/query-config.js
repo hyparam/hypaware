@@ -5,7 +5,7 @@
  * plugin config. Each entry declares one queryable S3-backed dataset
  * (`format: 'parquet' | 'iceberg'`) that the plugin registers with the
  * kernel query registry during activation, making it readable via
- * `hyp query sql`.
+ * `hyp sql`.
  *
  * Deliberately dependency-free (no observability import) so it stays
  * callable from unit tests and the smoke harness.

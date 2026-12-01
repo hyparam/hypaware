@@ -173,7 +173,7 @@ export function renderResult(result, format) {
 /**
  * JSON replacer that serializes the values Iceberg returns but
  * `JSON.stringify` cannot handle natively (BigInt → string, Date → ISO
- * timestamp). Exported so the `hyp query sql` command emits exactly
+ * timestamp). Exported so the `hyp sql` command emits exactly
  * the same JSON as the smoke test asserts against.
  *
  * @param {unknown} _key
@@ -255,7 +255,7 @@ function inferColumns(rows) {
  * Every string column of every dataset is captured verbatim: `content_text`
  * is prose a model or a user wrote, and a log body, an HTTP header value or
  * a filename is whatever the observed process emitted. So an `ESC` reaches
- * a cell with no parser or regex involved, and `hyp query sql` writes the
+ * a cell with no parser or regex involved, and `hyp sql` writes the
  * rendered table straight to `process.stdout`, which (unlike stderr at
  * `dispatch`) wraps nothing. A row could otherwise hide itself, overwrite
  * the row above it, or reorder what the operator reads.
@@ -302,7 +302,7 @@ function mdEscape(value) {
 /**
  * Decide what a SQL query emits for a completed result, without doing any
  * IO. So the spill-vs-inline behavior is unit-testable. The caller (the
- * `query sql` verb's `render`, or `hyp mcp`) performs the actual writes.
+ * `sql` verb's `render`, or `hyp mcp`) performs the actual writes.
  *
  * - Spill mode (`output` set): the full, un-capped result is rendered for
  *   the file (lossless), and stdout gets only a compact receipt.

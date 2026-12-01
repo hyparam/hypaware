@@ -407,7 +407,7 @@ test('a queryable S3 source with no declared schema is not described as having z
   assert.equal(described.stdout, [
     'dataset: events',
     'columns: none declared (the source schema is not inspected here; SQL resolves its columns when a query runs)',
-    "  to see them: hyp query sql 'select * from \"events\" limit 1' (this reads the source)",
+    "  to see them: hyp sql 'select * from \"events\" limit 1' (this reads the source)",
     '',
   ].join('\n'))
   assert.equal(described.description, 'Column schema for the events dataset: none declared (the source schema is not inspected here; SQL resolves its columns when a query runs)')

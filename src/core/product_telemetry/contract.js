@@ -116,10 +116,8 @@ export const COMMANDS = Object.freeze([
   'query',
   // @ref LLP 0609#telemetry [implements]: the shortened canonical name replaces `query graph neighbors` in the finite vocabulary
   'query graph',
-  'query grep',
   'query overview',
   'query schema',
-  'query sql',
   'query vector',
   'recommendation',
   'recommendation delete',
@@ -138,6 +136,9 @@ export const COMMANDS = Object.freeze([
   'report',
   'report delete',
   'fix',
+  // @ref LLP 0628#telemetry [implements]: the top-level names replace `query grep` and `query sql` in the finite vocabulary
+  'grep',
+  'sql',
   'report generate',
   'report get',
   'report list',
@@ -255,7 +256,7 @@ export const AGENT_SHELL_MARKERS = Object.freeze([
   'CURSOR_AGENT',
   'GROK_SESSION_ID'
 ])
-const QUERY_COMMANDS = new Set(COMMANDS.filter((c) => c.startsWith('query ')))
+const QUERY_COMMANDS = new Set(COMMANDS.filter((c) => c.startsWith('query ') || c === 'grep' || c === 'sql'))
 /** @param {string} command */
 export const isQueryCommand = (command) => QUERY_COMMANDS.has(command)
 

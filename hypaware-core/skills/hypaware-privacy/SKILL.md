@@ -120,11 +120,11 @@ suspicious folder names, high row counts, or sessions with a title:
 ```bash
 # mktemp creates a private directory; keep review files inside it.
 review_dir="$(mktemp -d)"
-hyp query sql "SELECT cwd, repo_root, COUNT(*) AS rows, MAX(date) AS last_seen \
+hyp sql "SELECT cwd, repo_root, COUNT(*) AS rows, MAX(date) AS last_seen \
 FROM ai_gateway_messages WHERE cwd IS NOT NULL \
 GROUP BY cwd, repo_root ORDER BY last_seen DESC" --format markdown
 
-hyp query sql "SELECT session_id, client_name, cwd, repo_root, COUNT(*) AS rows, \
+hyp sql "SELECT session_id, client_name, cwd, repo_root, COUNT(*) AS rows, \
 MIN(message_created_at) AS first_seen, MAX(message_created_at) AS last_seen \
 FROM ai_gateway_messages \
 GROUP BY session_id, client_name, cwd, repo_root \
@@ -159,7 +159,7 @@ missing text, and truncation are gaps, not evidence of safety.
 
 ```bash
 # One batch for one verified id; increase OFFSET by the rows read until done.
-hyp query sql "SELECT session_id, cwd, message_created_at, message_index, \
+hyp sql "SELECT session_id, cwd, message_created_at, message_index, \
 part_index, part_id, role, part_type, content_text FROM ai_gateway_messages \
 WHERE session_id = '<session-id>' \
 ORDER BY message_created_at, message_index, part_index, part_id \

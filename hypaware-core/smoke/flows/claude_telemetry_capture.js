@@ -24,7 +24,7 @@ import { claudeBodySpoolDir } from '../../plugins-workspace/claude/src/telemetry
  * `api_request`, `assistant_response`, the two body events pointing at
  * spooled body files, plus the behavioral events - `tool_decision`,
  * `permission_mode_changed`, `tool_result`, and the hook pair). Then
- * asserts, through `hyp query sql`:
+ * asserts, through `hyp sql`:
  *
  *  - the rows landed in `ai_gateway_messages` with native uuid identity,
  *    the prompt and response text, the model, the usage the
@@ -54,7 +54,7 @@ import { claudeBodySpoolDir } from '../../plugins-workspace/claude/src/telemetry
  * @param {{ harness: any, expect: any }} args
  * @ref LLP 0257#testing [tests]: the primary seam is a hermetic smoke, content
  *   in at the HTTP endpoint, body fixtures in the spool, rows out of
- *   `hyp query sql`
+ *   `hyp sql`
  */
 export async function run({ harness, expect }) {
   const obs = installObservability()

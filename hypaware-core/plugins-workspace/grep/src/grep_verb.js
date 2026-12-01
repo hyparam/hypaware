@@ -22,7 +22,7 @@ const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 1000
 
 /**
- * The `hyp query grep` verb (LLP 0264 #verb): one declaration projects the
+ * The `hyp grep` verb (LLP 0264 #verb): one declaration projects the
  * CLI command and the `grep_search` MCP tool, and because the tool name and
  * `inputSchema` match the server's own `grep_search`, `--remote <target>`
  * reaches the server's archive-backed search with no server-side feature
@@ -42,7 +42,9 @@ const MAX_LIMIT = 1000
  * @ref LLP 0413#plugin [implements]: plugin-owned verb with the unchanged grep_search wire contract
  */
 export const queryGrepVerb = {
-  name: 'query grep',
+  name: 'grep',
+  // @ref LLP 0628#decision [implements]: the short spelling is canonical and the nested one is its alias
+  aliases: ['query grep'],
   plugin: '@hypaware/grep',
   category: 'explore-share',
   audience: 'everyday',
@@ -154,7 +156,7 @@ export const queryGrepVerb = {
         includeLocalOnly: params['include-local-only'] === true,
       })
     } catch (err) {
-      // `hyp query grep '(' --regex` is a typo, not a failed search, and it
+      // `hyp grep '(' --regex` is a typo, not a failed search, and it
       // reached the caller as exit 1 because the refusal is raised three
       // modules down in the shared matcher. Translating at this boundary is
       // what keeps that module free of the CLI: the matcher names the kind,
@@ -338,7 +340,7 @@ async function buildLocalBackend(ctx) {
  * must not be able to forge one.
  *
  * Refused as a `VerbUsageError`, so the caller gets exit 2 and the usage
- * line rather than exit 1: `hyp query grep x --from 2026-8-1` is a typo, and
+ * line rather than exit 1: `hyp grep x --from 2026-8-1` is a typo, and
  * a script that retries on 1 (the cache was busy) and reports on 2 (the
  * command was wrong) must be able to tell them apart. The rule cannot move
  * into the schema, whose vocabulary has no string-shape word.
@@ -411,7 +413,7 @@ function highlightSnippets(table, flattened, maxCell, query, regex) {
 /**
  * Flatten hits to one row per matched column for the shared formatter.
  * Locators ride every row so a reader can pivot any line straight into
- * `hyp query sql` (`part_id`) or `hyp query grep --session-id`.
+ * `hyp sql` (`part_id`) or `hyp grep --session-id`.
  *
  * The snippet is last on purpose: it is the one unbounded cell (up to the
  * `--max-cell` budget), and `renderTable` pads a column to its widest

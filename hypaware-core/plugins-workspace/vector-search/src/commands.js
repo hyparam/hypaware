@@ -11,7 +11,7 @@ import { collectIndexStatus } from './status.js'
  * @import { QueryFormat } from '../../../../src/core/query/types.js'
  */
 
-// Mirrors the `hyp query sql` inline-output defaults so vector results
+// Mirrors the `hyp sql` inline-output defaults so vector results
 // are bounded the same way SQL results are.
 const DEFAULT_MAX_CELL = 200
 const DEFAULT_MAX_BYTES = 32_768

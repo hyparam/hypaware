@@ -17,7 +17,7 @@ Use the graph to find relevant sessions, then read their messages. A Session nod
 
 ```bash
 hyp query graph <ToolName> --type Tool --direction in --json
-hyp query sql "SELECT message_index, tool_name, tool_args FROM ai_gateway_messages
+hyp sql "SELECT message_index, tool_name, tool_args FROM ai_gateway_messages
   WHERE session_id='<uuid>' AND part_type='tool_call'" --format json
 ```
 

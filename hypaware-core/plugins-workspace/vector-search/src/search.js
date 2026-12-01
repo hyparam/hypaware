@@ -22,7 +22,7 @@ const DEFAULT_TOP_K = 10
  * name) so auto-refresh re-embeds instead of hard-failing on shards it
  * just declared fresh.
  *
- * Two refresh modes, mirroring `hyp query sql --refresh`:
+ * Two refresh modes, mirroring `hyp sql --refresh`:
  *
  *  - `auto` (default): missing/stale shards rebuild first. `onProgress`
  *    receives an upfront row estimate and one line per shard so an

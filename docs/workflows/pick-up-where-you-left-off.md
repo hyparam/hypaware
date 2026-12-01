@@ -43,6 +43,6 @@ what was still open.
 
 ## Related
 
-- [Find a conversation](../QUERYING.md#find-a-conversation) with `hyp query grep`.
+- [Find a conversation](../QUERYING.md#find-a-conversation) with `hyp grep`.
 - [Explain why a change was built](explain-why-a-change-was-built.md), to get
   the reasoning out of the session as well as the session itself.

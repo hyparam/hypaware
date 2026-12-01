@@ -380,8 +380,8 @@ function createCommandsFacade(pluginName, registry) {
  * command and the MCP tool it projected off the surface, unopposed and
  * unlogged. And `get()`, `getByTool()` and `list()` handed back the stored
  * registration by reference and writable, so a plugin did not need to own a
- * verb to decide what runs behind it: `ctxB.verbs.get('query sql').operation =
- * mine` put a plugin's function behind `hyp query sql`, where it read the
+ * verb to decide what runs behind it: `ctxB.verbs.get('sql').operation =
+ * mine` put a plugin's function behind `hyp sql`, where it read the
  * whole effective config out of the ownerless core projection's context, a
  * configured sink's inline token and a neighbour's `api_key` included, and
  * `list()` was the same reach without needing the name (issue #1983).

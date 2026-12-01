@@ -386,7 +386,7 @@ function commandAlreadyRegistered(registry, name) {
  * always is, because `registerCoreCommands` pre-projects every core verb
  * into the same command registry so `hyp --help` renders before the kernel
  * boots. A ledger of "names *this* registry projected" is empty for exactly
- * the core verbs a host wants to displace, so it would leave `hyp query sql`
+ * the core verbs a host wants to displace, so it would leave `hyp sql`
  * running the verb the host just took the tool slot from.
  *
  * The second is *whose* it is, which the mark cannot say: it is an

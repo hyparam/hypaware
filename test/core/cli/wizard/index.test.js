@@ -1465,9 +1465,9 @@ test('runInitWizard: a non-interactive run prints the run summary with the writt
   })
   await runInitWizard(opts)
   assert.match(stdout.text(), /✓ Wrote \/tmp\/x\/config\.json/)
-  // The old `next: hyp query sql 'select count(*) from logs'` hint named a
+  // The old `next: hyp sql 'select count(*) from logs'` hint named a
   // dataset most installs do not register (LLP 0135 #first-look).
-  assert.ok(!stdout.text().includes('next: hyp query sql'))
+  assert.ok(!stdout.text().includes('next: hyp sql'))
 })
 
 test('runInitWizard: a dry run saves no config and its summary says so', async () => {

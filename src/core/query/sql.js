@@ -398,7 +398,7 @@ function isThenable(value) {
 
 /**
  * Run a read-only SELECT against the kernel's dataset registry. The
- * caller (the `hyp query sql` command or a future server endpoint)
+ * caller (the `hyp sql` command or a future server endpoint)
  * supplies the registry and storage; this function never reads from
  * disk directly; every byte of cache IO goes through the storage
  * service so spans and metrics are attributed correctly.

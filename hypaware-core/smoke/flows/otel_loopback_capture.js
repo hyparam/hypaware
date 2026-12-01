@@ -20,7 +20,7 @@ import { dispatch } from '../../../src/core/cli/dispatch.js'
  *   - **External OTLP acceptance.** The smoke posts one OTLP/JSON
  *     payload per signal (logs, traces, metrics) at the daemon's
  *     `@hypaware/otel` listener, tagging each row with `dev_run_id`.
- *     `hyp query sql` then reads each dataset back through the
+ *     `hyp sql` then reads each dataset back through the
  *     dispatcher.
  *
  *   - **Daemon self-telemetry loopback.** With `HYP_DEV_TELEMETRY=1`
@@ -283,7 +283,7 @@ async function postOtlp(url, payload) {
 }
 
 /**
- * Count rows in `dataset` filtered by `dev_run_id` via `hyp query sql`.
+ * Count rows in `dataset` filtered by `dev_run_id` via `hyp sql`.
  *
  * @param {NodeJS.ProcessEnv} env
  * @param {string} dataset
@@ -299,7 +299,7 @@ async function queryCount(env, dataset, jsonColumn, runId) {
     { stdout: stdoutBuf, stderr: stderrBuf, env },
   )
   if (code !== 0) {
-    throw new Error(`hyp query sql exited ${code} for ${dataset}: ${stderrBuf.text()}`)
+    throw new Error(`hyp sql exited ${code} for ${dataset}: ${stderrBuf.text()}`)
   }
   const parsed = JSON.parse(stdoutBuf.text())
   const n = parsed?.[0]?.n

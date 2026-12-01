@@ -786,7 +786,7 @@ function resolveGroupHelp(registry, argv) {
 
 /**
  * The one visible command an unknown top-level word names when its group is
- * left off: `grep` for `query grep`. The word must equal a registered
+ * left off: `schema` for `query schema`. The word must equal a registered
  * command's last token exactly, and exactly one command may end in it;
  * `install` (several groups have one) and a misspelling both get no hint.
  * Aliases are not in `list()`, so a compatibility spelling is never offered.
@@ -1156,7 +1156,7 @@ function renderHelp({ stdout, registry, pluginCommands = [] }) {
   stdout.write('\n')
   // @ref LLP 0248#decision [implements]: everyday journeys get descriptions; operations stay direct in one compact list
   renderJourneyHelpSection(stdout, 'Getting started:', rows, 'getting-started', ['setup', 'status'])
-  renderJourneyHelpSection(stdout, 'Explore and share:', rows, 'explore-share', ['ask', 'usage', 'query', 'report', 'recommendation', 'fix'])
+  renderJourneyHelpSection(stdout, 'Explore and share:', rows, 'explore-share', ['ask', 'usage', 'grep', 'sql', 'query', 'report', 'recommendation', 'fix'])
   renderJourneyHelpSection(stdout, 'Control capture and movement:', rows, 'capture-movement', [
     'client', 'skills', 'backfill', 'privacy', 'purge', 'session', 'join', 'leave', 'sync',
   ])
@@ -1193,7 +1193,13 @@ function renderJourneyHelpSection(stdout, title, rows, category, preferred) {
   stdout.write(`${title}\n`)
   const width = Math.max(8, ...names.map((name) => name.length))
   for (const name of names) {
-    stdout.write(`  ${name.padEnd(width)}  ${rows.get(name)?.summary ?? ''}\n`)
+    // A verb's summary is also its MCP tool description, so it can run to a
+    // paragraph (`grep` states its column coverage there). The front door
+    // shows its first sentence; `hyp <command> --help` prints all of it.
+    // @ref LLP 0628#consequences [implements]: a promoted verb's top-level row is its summary's first sentence
+    const summary = rows.get(name)?.summary ?? ''
+    const end = summary.indexOf('. ')
+    stdout.write(`  ${name.padEnd(width)}  ${end === -1 ? summary : summary.slice(0, end)}\n`)
   }
   stdout.write('\n')
 }

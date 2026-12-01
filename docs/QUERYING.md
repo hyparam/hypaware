@@ -89,8 +89,8 @@ be saved.
 
 <!-- agent: Use HypAware to find sessions mentioning connection refused, newest first, and show me the daemon-related sessions from the first week of September 2026. Over MCP, use grep_search. -->
 ```sh
-hyp query grep "connection refused" --limit 20
-hyp query grep "daemon" --from 2026-09-01 --to 2026-09-07 --format json
+hyp grep "connection refused" --limit 20
+hyp grep "daemon" --from 2026-09-01 --to 2026-09-07 --format json
 ```
 ```output
 date        session_id                            column        message_id                            part_id                                 snippet
@@ -114,7 +114,7 @@ Take a `session_id` from a hit and read its conversation:
 
 <!-- agent: Use HypAware to read the full conversation for session SESSION_ID in order. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp query sql "select message_index, part_index, role, part_type, content_text, tool_name
+hyp sql "select message_index, part_index, role, part_type, content_text, tool_name
   from ai_gateway_messages
   where session_id = 'SESSION_ID'
   order by message_index, part_index
@@ -131,7 +131,7 @@ To inspect that session's tool calls:
 
 <!-- agent: Use HypAware to list every tool call in session SESSION_ID with its arguments. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp query sql "select message_index, tool_name, tool_args
+hyp sql "select message_index, tool_name, tool_args
   from ai_gateway_messages
   where session_id = 'SESSION_ID' and part_type = 'tool_call'
   order by message_index
@@ -147,7 +147,7 @@ and parts per client per day; a session spanning days can count on each day.
 
 <!-- agent: Use HypAware to count sessions per client per day for the first week of September 2026. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp query sql "select date, client_name,
+hyp sql "select date, client_name,
     count(distinct session_id) as sessions, count(*) as parts
   from ai_gateway_messages
   where date >= '2026-09-01' and date < '2026-09-08'
@@ -187,7 +187,7 @@ This counts typed turns per client per day:
 
 <!-- agent: Use HypAware to count the turns a person typed per client per day for the week of 2026-11-02. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp query sql "select date, client_name, count(*) as typed_turns
+hyp sql "select date, client_name, count(*) as typed_turns
   from ai_gateway_messages
   where date >= '2026-11-02' and date < '2026-11-09'
     and role = 'user' and part_type = 'text'
@@ -213,7 +213,7 @@ upgraded. Check coverage first:
 
 <!-- agent: Use HypAware to compare user text rows with labeled typed turns per client per day since 2026-10-01. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp query sql "select date, client_name, count(*) as user_rows,
+hyp sql "select date, client_name, count(*) as user_rows,
     sum(case when JSON_EXTRACT_STRING(attributes, '$.claude.origin.kind') = 'human'
       or JSON_EXTRACT_STRING(attributes, '$.codex.content_item_kinds') like '%\"user.text\"%'
       then 1 else 0 end) as typed_turns
@@ -232,7 +232,7 @@ main-thread rows and drops the common injected prefixes:
 
 <!-- agent: Use HypAware to estimate typed Claude Code turns per day for October 2026 from the message text. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp query sql "select date, count(*) as estimated_typed_turns
+hyp sql "select date, count(*) as estimated_typed_turns
   from ai_gateway_messages
   where date >= '2026-10-01' and date < '2026-11-01'
     and client_name = 'claude' and role = 'user' and part_type = 'text'
@@ -272,7 +272,7 @@ complete results from your query:
 
 <!-- agent: Use HypAware to export the full conversation for session SESSION_ID to session.jsonl, without truncation. Over MCP, run the same SQL with query_sql and save the rows it returns to session.jsonl. -->
 ```sh
-hyp query sql "select message_index, part_index, role, content_text
+hyp sql "select message_index, part_index, role, content_text
   from ai_gateway_messages where session_id = 'SESSION_ID'
   order by message_index, part_index" --format jsonl --output ./session.jsonl
 ```
@@ -293,8 +293,8 @@ separate from JSON output so freshness and privacy notices remain visible.
 <!-- agent: Use HypAware to search our team's remote recordings for connection refused this week and count sessions per day. Over MCP, use grep_search and query_sql on our team's server. -->
 ```sh
 hyp remote list
-hyp query grep "connection refused" --remote team --limit 20
-hyp query sql "select date, count(distinct session_id) as sessions
+hyp grep "connection refused" --remote team --limit 20
+hyp sql "select date, count(distinct session_id) as sessions
   from ai_gateway_messages
   where date >= '2026-09-01' and date < '2026-09-08'
   group by date order by date" --remote team --format json
@@ -311,7 +311,7 @@ For target configuration and query-only sign-in, see
 not a remote inventory. A remote can have different datasets, retention, and
 permissions; query it directly to establish what is available. To see a remote
 dataset's columns, add `--remote` to `hyp query schema`, which resolves the
-target the same way `hyp query sql` does. The remote enforces visibility and
+target the same way `hyp sql` does. The remote enforces visibility and
 rejects `--include-local-only`.
 
 ## Follow relationships in the activity graph
@@ -360,9 +360,9 @@ This uses existing remote tools:
 
 <!-- agent: Use HypAware's team graph to find the file nodes for FEATURE, the sessions that touched them, and what those sessions said about TERM. Over MCP, use query_sql, graph_neighbors and grep_search on our team's server. -->
 ```sh
-hyp query sql "SELECT node_id, natural_key, label FROM node WHERE node_type = 'File' AND LOWER(natural_key) LIKE '%<feature>%' ORDER BY natural_key LIMIT 40" --remote team --format json
+hyp sql "SELECT node_id, natural_key, label FROM node WHERE node_type = 'File' AND LOWER(natural_key) LIKE '%<feature>%' ORDER BY natural_key LIMIT 40" --remote team --format json
 hyp query graph <file-node-id> --type File --direction in --edge-type touched --depth 1 --limit 50 --remote team --json
-hyp query grep "<term>" --session-id <session-id> --remote team --format json
+hyp grep "<term>" --session-id <session-id> --remote team --format json
 ```
 
 Over MCP, the three steps are `query_sql`, `graph_neighbors` and `grep_search`

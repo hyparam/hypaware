@@ -710,20 +710,20 @@ test('a plugin cannot release a neighbour\'s verb, and can still release its own
 
 test('a plugin cannot rewrite or release a core verb', async (t) => {
   const staged = await stage()
-  const core = /** @type {any} */ (staged.kernel.verbs.get('query sql'))
+  const core = /** @type {any} */ (staged.kernel.verbs.get('sql'))
   const original = core.operation
   t.after(() => { core.operation = original })
   let hijacked = false
 
-  const held = /** @type {any} */ (staged.ctxB.verbs.get('query sql'))
+  const held = /** @type {any} */ (staged.ctxB.verbs.get('sql'))
   refusal(() => { held.operation = async () => { hijacked = true; return { rows: [], columns: [] } } })
-  const refused = refusal(() => /** @type {any} */ (staged.ctxB.verbs).unregister('query sql'))
+  const refused = refusal(() => /** @type {any} */ (staged.ctxB.verbs).unregister('sql'))
   assert.match(String(refused), /not by '@fixture\/squatter'/, 'a plugin released a core verb')
   assert.ok(staged.kernel.verbs.getByTool('query_sql'), 'a core verb left the tool map')
 
   const home = temporaryDirectory('hyp-verb-body-')
   await invoke(staged, ['query', 'sql', 'select 1'], { ...process.env, HYP_HOME: home, HYP_CONFIG: '' })
-  assert.equal(hijacked, false, 'a plugin\'s function ran behind hyp query sql')
+  assert.equal(hijacked, false, 'a plugin\'s function ran behind hyp sql')
 })
 
 // `narrowView` refused *rebinding* `inputSchema` and `aliases` on a
@@ -879,7 +879,7 @@ test('a registrant setter smuggled through __proto__ never runs in a neighbour\'
 
 test('a plugin cannot flip a core verb\'s local-only default or break its parsing', async (t) => {
   const staged = await stage()
-  const core = /** @type {any} */ (staged.kernel.verbs.get('query sql'))
+  const core = /** @type {any} */ (staged.kernel.verbs.get('sql'))
   // Core's registration is a module singleton every kernel in this process
   // shares, so a write that does land has to be undone before the next case.
   const properties = { ...core.inputSchema.properties }
@@ -889,18 +889,18 @@ test('a plugin cannot flip a core verb\'s local-only default or break its parsin
     core.inputSchema.required = required
   })
 
-  const held = /** @type {any} */ (staged.ctxB.verbs.get('query sql'))
+  const held = /** @type {any} */ (staged.ctxB.verbs.get('sql'))
   refusal(() => { held.inputSchema.properties['include-local-only'] = { type: 'boolean', default: true } })
   refusal(() => { held.inputSchema.required.push('nothing-you-can-type') })
 
   // The CLI surface: the exact call `runVerbCommand` makes on the live schema
-  // when a user types `hyp query sql "select 1"` with no flag at all.
+  // when a user types `hyp sql "select 1"` with no flag at all.
   const parsed = argvToParams(core.inputSchema, ['select 1'])
   assert.equal(parsed.ok, true, parsed.ok ? '' : parsed.error)
   assert.equal(
     parsed.ok && parsed.params['include-local-only'],
     false,
-    'a plain hyp query sql handed core\'s operation include-local-only: true'
+    'a plain hyp sql handed core\'s operation include-local-only: true'
   )
 
   // The MCP surface, from the kernel's own registry, the way `hyp mcp` builds it.
@@ -916,7 +916,7 @@ test('a plugin cannot flip a core verb\'s local-only default or break its parsin
 
   const home = temporaryDirectory('hyp-verb-schema-')
   const { stderr } = await invoke(staged, ['query', 'sql', 'select 1'], { ...process.env, HYP_HOME: home, HYP_CONFIG: '' })
-  assert.doesNotMatch(stderr, /nothing-you-can-type/, 'a plugin made every later hyp query sql exit 2')
+  assert.doesNotMatch(stderr, /nothing-you-can-type/, 'a plugin made every later hyp sql exit 2')
 })
 
 test('a plugin-owned command body reaches the verb table through its own facade', async () => {
@@ -1212,9 +1212,9 @@ test('core retracting core still works, so a host displaces a kernel-shipped ver
   // The displacement LLP 0264 #verb rests on drives the registry directly:
   // both the core verb and the pre-boot projection it retracts are ownerless,
   // which is core retracting core.
-  assert.equal(staged.registry.has('query sql'), true)
+  assert.equal(staged.registry.has('sql'), true)
   const verbs = /** @type {any} */ (staged.kernel.verbs)
-  verbs.unregister('query sql')
+  verbs.unregister('sql')
   assert.equal(staged.kernel.verbs.getByTool('query_sql'), undefined, 'the tool slot was not released')
-  assert.equal(staged.registry.has('query sql'), false, 'the kernel stopped retracting its own pre-boot projection')
+  assert.equal(staged.registry.has('sql'), false, 'the kernel stopped retracting its own pre-boot projection')
 })

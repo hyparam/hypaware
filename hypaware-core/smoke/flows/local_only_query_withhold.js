@@ -30,7 +30,7 @@ const COLUMNS = [
 /**
  * Hermetic leak-closure smoke for the LLP 0105 query-seam visibility filter
  * (enrollment-privacy-review task T4), modeled on
- * `local_only_export_withhold.js` but driving the REAL `hyp query sql` CLI
+ * `local_only_export_withhold.js` but driving the REAL `hyp sql` CLI
  * (the same verb the MCP tool projects) with different caller working
  * directories.
  *
@@ -167,7 +167,7 @@ export async function run({ harness, expect }) {
   // ----- smoke_step: query_synced_context (the leak is closed) -----
   await step('query_synced_context', async () => {
     const r = await cli(['query', 'sql', SQL, '--json'], cleanCwd)
-    expect.that('synced: hyp query sql exited 0', r.code, (v) => v === 0)
+    expect.that('synced: hyp sql exited 0', r.code, (v) => v === 0)
     /** @type {any[]} */
     const rows = JSON.parse(r.stdout)
     expect.that('synced: only the 2 clean rows are visible', rows.length, (v) => v === 2)
@@ -196,7 +196,7 @@ export async function run({ harness, expect }) {
   // ----- smoke_step: query_count (the numRows fast path cannot leak a count) -----
   await step('query_count', async () => {
     const r = await cli(['query', 'sql', `SELECT COUNT(*) AS n FROM ${DATASET}`, '--json'], cleanCwd)
-    expect.that('count: hyp query sql exited 0', r.code, (v) => v === 0)
+    expect.that('count: hyp sql exited 0', r.code, (v) => v === 0)
     const rows = JSON.parse(r.stdout)
     expect.that('count: COUNT(*) sees only the visible rows', Number(rows[0]?.n), (v) => v === 2)
   })
@@ -204,7 +204,7 @@ export async function run({ harness, expect }) {
   // ----- smoke_step: query_private_context (a local-only caller loses nothing) -----
   await step('query_private_context', async () => {
     const r = await cli(['query', 'sql', SQL, '--json'], excludedCwd)
-    expect.that('private: hyp query sql exited 0', r.code, (v) => v === 0)
+    expect.that('private: hyp sql exited 0', r.code, (v) => v === 0)
     /** @type {any[]} */
     const rows = JSON.parse(r.stdout)
     expect.that('private: all 4 rows are visible from the local-only cwd', rows.length, (v) => v === 4)
@@ -218,7 +218,7 @@ export async function run({ harness, expect }) {
   // ----- smoke_step: query_override (informed consent restores the rows) -----
   await step('query_override', async () => {
     const r = await cli(['query', 'sql', SQL, '--include-local-only', '--json'], cleanCwd)
-    expect.that('override: hyp query sql exited 0', r.code, (v) => v === 0)
+    expect.that('override: hyp sql exited 0', r.code, (v) => v === 0)
     /** @type {any[]} */
     const rows = JSON.parse(r.stdout)
     expect.that('override: --include-local-only restores all 4 rows', rows.length, (v) => v === 4)

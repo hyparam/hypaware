@@ -255,8 +255,8 @@ export async function executeGrepSearch(args) {
         // file runs to `target_file_bytes` (128 MiB by default) and the
         // projection's bulk column is `content_text`, so materializing it
         // whole decodes hundreds of MB of JS strings before a single row
-        // is tested: `hyp query grep` could then exhaust the heap where
-        // `hyp query sql` over the same partition does not, because the
+        // is tested: `hyp grep` could then exhaust the heap where
+        // `hyp sql` over the same partition does not, because the
         // SQL seam streams (`scanRowsFromTable`). The abort checks below
         // could not fire during that decode either, so the deadline did
         // not bound the step that dominates the wall clock.

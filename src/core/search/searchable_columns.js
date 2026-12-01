@@ -4,7 +4,7 @@
  * The columns grep search covers, shared by local direct scans and the
  * server's cache scans and archive indexes. A column outside the set is
  * neither indexed nor tested against any scanned row.
- * Everything else stays reachable through SQL (`hyp query sql`, and the
+ * Everything else stays reachable through SQL (`hyp sql`, and the
  * server's `POST /v1/query`).
  *
  * Insertion order is meaningful: matched columns are reported in this

@@ -125,7 +125,7 @@ which is `crush-` followed by the Crush session id. List the ids HypAware has
 recorded with:
 
 ```sh
-hyp query sql "select distinct session_id from ai_gateway_messages where client_name = 'crush'"
+hyp sql "select distinct session_id from ai_gateway_messages where client_name = 'crush'"
 hyp session ignore crush-<session-id>
 ```
 

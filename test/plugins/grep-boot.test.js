@@ -26,7 +26,9 @@ test('grep follows config activation and leaves a server host its own tool regis
     const verb = boot.runtime.verbs.getByTool('grep_search')
     if (enabled) {
       assert.equal(verb?.plugin, '@hypaware/grep')
-      assert.ok(boot.runtime.commands.get('query grep'))
+      // @ref LLP 0628#decision [tests]: `grep` is the registered command and `query grep` resolves to it
+      assert.equal(boot.runtime.commands.get('grep')?.name, 'grep')
+      assert.equal(boot.runtime.commands.get('query grep'), boot.runtime.commands.get('grep'))
       assert.ok(verb)
       const result = /** @type {GrepSearchResult} */ (await verb.operation({ query: 'needle' }, /** @type {any} */ ({
         storage: boot.runtime.storage,
@@ -35,6 +37,7 @@ test('grep follows config activation and leaves a server host its own tool regis
       assert.equal(result.exhausted, true)
     } else {
       assert.equal(verb, undefined)
+      assert.equal(boot.runtime.commands.get('grep'), undefined)
       assert.equal(boot.runtime.commands.get('query grep'), undefined)
       const serverSearch = async () => ({ hits: [], truncated: false, exhausted: true })
       boot.runtime.verbs.register({

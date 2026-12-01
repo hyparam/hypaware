@@ -136,24 +136,24 @@ test('unregister retracts a core verb command projected before the kernel booted
   // `hyp --help` renders without booting, then boot builds the runtime
   // over that same command registry, so the verb registry skips its own
   // projection. Retraction still has to release the CLI name, or a host
-  // that displaces the verb keeps answering `hyp query sql` with the
+  // that displaces the verb keeps answering `hyp sql` with the
   // kernel implementation it just took the tool slot from.
   const registry = createCommandRegistry()
   registerCoreCommands(registry)
   const runtime = createKernelRuntime({ commandRegistry: registry })
-  assert.ok(registry.get('query sql'))
+  assert.ok(registry.get('sql'))
   assert.ok(runtime.verbs.getByTool('query_sql'))
 
   // Reached exactly the way a host reaches it: `VerbRegistry.unregister`
   // is optional in the published contract, so the caller feature-detects
   // rather than assumes. The assertions below still prove the call ran.
   assert.equal(typeof runtime.verbs.unregister, 'function')
-  runtime.verbs.unregister?.('query sql')
+  runtime.verbs.unregister?.('sql')
 
   assert.equal(runtime.verbs.getByTool('query_sql'), undefined)
-  assert.equal(registry.get('query sql'), undefined)
-  assert.equal(registry.has('query sql'), false)
-  // `hyp query sql` no longer routes at the retracted command: the bare
+  assert.equal(registry.get('sql'), undefined)
+  assert.equal(registry.has('sql'), false)
+  // `hyp sql` no longer routes at the retracted command: the bare
   // group command is the longest registered prefix left.
   assert.equal(registry.match(['query', 'sql'])?.command.name, 'query')
 })

@@ -91,7 +91,7 @@ missing Git, absent remote, detached HEAD, and credential stripping.
 
 Both adapters supplied full offered tool definitions, including an `unused`
 tool that was never executed. `system_text` was also preserved. Normal session
-rows are queryable with `hyp query sql`; report changes remain deferred.
+rows are queryable with `hyp sql`; report changes remain deferred.
 
 Deterministic tests cover repeated input history, identical answers from distinct
 model calls, deeper graph parent mapping, multi-part response usage, partial
@@ -105,7 +105,7 @@ Completed-event transport recovery is tested; recovery of a killed application's
 unfinished work is not. See the README for bounds and the CPU/memory review.
 
 Validation: `node scripts/langgraph-poc/run.mjs --live` and the final fixture
-smoke passed, including `hyp query sql` readback of both tables. All 10 new
+smoke passed, including `hyp sql` readback of both tables. All 10 new
 deterministic tests passed. Final `npm test`: 8,122 passed, 4 skipped, no failures.
 CPU/memory review found no unbounded retained state in this bounded harness;
 spool scans and synchronous producer writes remain prototype limitations.

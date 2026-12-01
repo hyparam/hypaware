@@ -263,7 +263,7 @@ whose machines to read:
 
 1. List the machines and their owners. The recorded user id is unreliable, so go by home
    directory:
-   `hyp query sql "SELECT gateway_id, regexp_extract(MIN(cwd), '^/(Users|home)/[^/]+') AS home FROM ai_gateway_messages WHERE date >= '<from>' AND conversation_source IN ('claude_code','claude','claude-desktop','codex') GROUP BY gateway_id" --remote <target>`
+   `hyp sql "SELECT gateway_id, regexp_extract(MIN(cwd), '^/(Users|home)/[^/]+') AS home FROM ai_gateway_messages WHERE date >= '<from>' AND conversation_source IN ('claude_code','claude','claude-desktop','codex') GROUP BY gateway_id" --remote <target>`
 2. Run `node scripts/digest.mjs --remote <target> --gateways <gw-a,gw-b> --from … --to … --out …`.
    Add `--owner <github-org>` for your own org so `gh` can fill in PR titles. The person's
    GitHub login is inferred from the PRs their sessions opened and printed to stderr. Check it:

@@ -91,7 +91,8 @@ async function makeCtx(batches) {
 
 test('the tool schema is wire-compatible with the server grep_search', () => {
   assert.equal(queryGrepVerb.tool, 'grep_search')
-  assert.equal(queryGrepVerb.name, 'query grep')
+  assert.equal(queryGrepVerb.name, 'grep')
+  assert.deepEqual(queryGrepVerb.aliases, ['query grep'])
   assert.equal(queryGrepVerb.authClass, 'read')
   const props = queryGrepVerb.inputSchema.properties ?? {}
   assert.deepEqual(
@@ -130,7 +131,7 @@ test('the codec maps dashed flags onto the snake_case wire names', () => {
   })
 })
 
-test('hyp query grep finds a row and renders locators plus snippet', async () => {
+test('hyp grep finds a row and renders locators plus snippet', async () => {
   const { ctx, out, err } = await makeCtx([
     [mkRow({ content_text: 'alpha needle one' })],
     [mkRow({ date: '2026-08-12', session_id: 's2', content_text: 'the needle two' })],
@@ -422,7 +423,7 @@ test('a malformed --from is refused rather than answering zero hits', async () =
   // is answered by a retry loop that can never succeed.
   assert.equal(code, 2)
   assert.match(err.join(''), /--from expects a day as YYYY-MM-DD \(got 2026-8-1\)/)
-  assert.match(err.join(''), /^usage: hyp query grep/m, 'a usage refusal prints the usage line')
+  assert.match(err.join(''), /^usage: hyp grep/m, 'a usage refusal prints the usage line')
   assert.equal(out.join(''), '')
 })
 
@@ -539,7 +540,7 @@ test('--remote calls the server grep_search with the wire params and renders its
 })
 
 /**
- * Run `hyp query grep needle --remote prod` against `stubServer` and keep
+ * Run `hyp grep needle --remote prod` against `stubServer` and keep
  * what reached each stream.
  *
  * @param {string[]} extra

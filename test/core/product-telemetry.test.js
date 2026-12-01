@@ -58,7 +58,7 @@ function batch(now = NOW) {
         productEvent(
           'cli.invocation',
           {
-            command: 'query sql',
+            command: 'sql',
             invocation_kind: 'execution',
             outcome: 'success',
             exit_class: 'zero',
@@ -1347,10 +1347,10 @@ test('the first successful query is a milestone once per consent generation', as
   const root = productRoot(env)
   writePolicy(root, 'local')
   await invoke(env, 'query schema')
-  await invoke(env, 'query sql', 1)
+  await invoke(env, 'sql', 1)
   assert.deepEqual(queuedMilestones(root), [], 'schema reads and failed queries are not a first query')
-  await invoke(env, 'query sql')
-  await invoke(env, 'query grep')
+  await invoke(env, 'sql')
+  await invoke(env, 'grep')
   assert.deepEqual(queuedMilestones(root), ['first_query'])
   writePolicy(root, 'local')
   await invoke(env, 'query overview')
@@ -1367,7 +1367,7 @@ test('the daemon reports first capture once rows are written, keeping the CLI ma
   const env = { HYP_HOME: home }
   const root = productRoot(env)
   writePolicy(root, 'local')
-  await invoke(env, 'query sql')
+  await invoke(env, 'sql')
   t.mock.timers.enable({ apis: ['setInterval'] })
   let now = NOW
   const client = createProductClient({ env, role: 'daemon', now: () => now })

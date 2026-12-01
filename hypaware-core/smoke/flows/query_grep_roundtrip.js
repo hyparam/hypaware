@@ -157,7 +157,7 @@ export async function run({ harness, expect }) {
   // ----- smoke_step: grep_scan_tier (correct before any index exists) -----
   await step('grep_scan_tier', async () => {
     const r = await cli(['query', 'grep', needle, '--format', 'json'], cleanCwd)
-    expect.that('scan: hyp query grep exited 0', r.code, (v) => v === 0)
+    expect.that('scan: hyp grep exited 0', r.code, (v) => v === 0)
     /** @type {any[]} */
     const rows = JSON.parse(r.stdout)
     const sessions = rows.map((row) => row.session_id)
@@ -212,7 +212,7 @@ export async function run({ harness, expect }) {
   // ----- smoke_step: grep_after_compaction (same answer, still scanned) -----
   await step('grep_after_compaction', async () => {
     const r = await cli(['query', 'grep', needle, '--format', 'json'], cleanCwd)
-    expect.that('compacted: hyp query grep exited 0', r.code, (v) => v === 0)
+    expect.that('compacted: hyp grep exited 0', r.code, (v) => v === 0)
     /** @type {any[]} */
     const rows = JSON.parse(r.stdout)
     expect.that('compacted: the two visible sessions still hit, purged still absent',

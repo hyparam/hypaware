@@ -1294,7 +1294,7 @@ export async function runReportFix(argv, ctx, deps = {}) {
     'Implement the justified change in this repository, verify it the way this repository verifies changes, ' +
     'and summarise what you changed. If it does not apply to this repository, say why instead of forcing it.' +
     (recommendation.basis.length > 0
-      ? ` Re-run the queries with \`hyp query sql ${queryFlags}\` to check the server finding; local queries check only this machine's recordings.`
+      ? ` Re-run the queries with \`hyp sql ${queryFlags}\` to check the server finding; local queries check only this machine's recordings.`
       : '') +
     ` When the change is landed, run \`${markCommand} applied --reason "<one line>" --link <PR url>${markFlags}\`; ` +
     `if the recommendation should not be done, run \`${markCommand} dismissed --reason "<why>"${markFlags}\`.`
@@ -1463,7 +1463,7 @@ function targetFlags(params) {
 }
 
 /**
- * The flags a `hyp query sql` re-run needs to reach the population this report
+ * The flags a `hyp sql` re-run needs to reach the population this report
  * was measured over, as pasteable words. Unlike `targetFlags()` this names the
  * *resolved* target, not the typed one, because a bare run resolved its target
  * from config and echoing what was typed would name no remote at all.
@@ -1477,7 +1477,7 @@ function targetFlags(params) {
  * The org gate is emptiness, not presence, unlike `applyOrgParam()`'s: `--org=`
  * is the admin single-org form on the reports plane, but the query plane has no
  * such form (`parseControlFlags` refuses an empty org), so a hint naming it is
- * a command `hyp query sql` rejects. Dropping it scopes nothing away: an
+ * a command `hyp sql` rejects. Dropping it scopes nothing away: an
  * omitted `--org` says there what the empty form says on the reports plane, no
  * org named, so the server serves the bearer its own scope.
  *
@@ -1592,7 +1592,7 @@ function recordAppendix(recommendation, ext, queryFlags) {
   const lines = ['', '---', '']
   if (evidence.length > 0 || basis.length > 0) lines.push('## Citations from the report record', '')
   if (evidence.length > 0) {
-    lines.push('### Evidence', '', `The turns this page cites as \`evidence:N\`, by N. Each is a recorded message; look it up with \`hyp query sql ${queryFlags}\` against \`ai_gateway_messages\` by \`session_id\` and \`message_id\` for server evidence.`, '')
+    lines.push('### Evidence', '', `The turns this page cites as \`evidence:N\`, by N. Each is a recorded message; look it up with \`hyp sql ${queryFlags}\` against \`ai_gateway_messages\` by \`session_id\` and \`message_id\` for server evidence.`, '')
     evidence.forEach((e, i) => {
       const where = [`session ${e.sessionId}`, e.chainId ? `chain ${e.chainId}` : '', `message ${e.messageId}`, e.toolCallId ? `tool call ${e.toolCallId}` : '', e.day].filter(Boolean).join(', ')
       lines.push(`${i + 1}. ${e.note} (${where})`)
@@ -1600,7 +1600,7 @@ function recordAppendix(recommendation, ext, queryFlags) {
     lines.push('')
   }
   if (basis.length > 0) {
-    lines.push('### Basis', '', `The queries the report ran to reach this recommendation, verbatim. Re-run them with \`hyp query sql ${queryFlags}\`, keeping the report's date filters. Local queries see only this machine's recordings and do not reproduce the server population.`, '')
+    lines.push('### Basis', '', `The queries the report ran to reach this recommendation, verbatim. Re-run them with \`hyp sql ${queryFlags}\`, keeping the report's date filters. Local queries see only this machine's recordings and do not reproduce the server population.`, '')
     for (const q of basis) {
       if (q.agent) lines.push(`Run by ${q.agent}:`, '')
       // A fence longer than any backtick run in the query, so a query that

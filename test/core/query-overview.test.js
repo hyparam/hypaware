@@ -116,7 +116,7 @@ const RAW_ROWS = [
 
 /**
  * A command context whose query registry serves rows as the gateway
- * dataset, so the aggregates come from the same executor `hyp query sql`
+ * dataset, so the aggregates come from the same executor `hyp sql`
  * uses rather than from a stub.
  *
  * @param {{ rows?: Record<string, any>[], dataset?: string }} [opts]
@@ -260,7 +260,7 @@ test('renderOverview: SQL is hidden behind --sql, and pointed at when hidden', (
   const withSql = renderOverview({ providerRows: PROVIDER_ROWS, dailyRows: DAILY_ROWS, sql, showSql: true })
   // Printed as one runnable command: a shell keeps the newlines inside the
   // quotes, so the block pastes back unchanged.
-  assert.ok(withSql.includes('hyp query sql "select provider, model,'))
+  assert.ok(withSql.includes('hyp sql "select provider, model,'))
   assert.ok(withSql.includes(sql.daily.split('\n')[0]))
   // The printed statements carry the same window the numbers came from.
   assert.ok(withSql.includes("where date >= '2026-07-23'"))
@@ -726,7 +726,7 @@ test('overviewRunnerFromCtx: aggregates through the real query seam', async () =
 
 test('overviewRunnerFromCtx: a withheld row is reported, once, not once per section', async () => {
   // A directory marked `local-only` holds the rows; the caller sits outside
-  // it. The rows are recorded and locally readable, so `hyp query sql` would
+  // it. The rows are recorded and locally readable, so `hyp sql` would
   // report the withholding rather than perform it silently - and so must
   // this block, which is otherwise a place five queries could each swallow
   // the same disclosure or repeat it five times.
@@ -888,7 +888,7 @@ test('hyp query overview --sql: prints the statement above each table', async ()
   const code = await runQueryOverview(['--sql'], ctx)
   assert.equal(code, 0)
   const text = stdout.text()
-  assert.match(text, /hyp query sql "select provider, model,/)
+  assert.match(text, /hyp sql "select provider, model,/)
   assert.match(text, /json_extract\(attributes,'\$\.usage\.output_tokens'\)/)
   assert.ok(!text.includes('The SQL behind these'))
 })

@@ -47,7 +47,7 @@ const storage = /** @type {any} */ ({
 
 /**
  * A registry over one real parquet partition, so the query runs the same
- * pushdown-then-scan path `hyp query sql` runs, not a hand-rolled source that
+ * pushdown-then-scan path `hyp sql` runs, not a hand-rolled source that
  * would filter in the engine only.
  *
  * @param {{ schema?: DatasetSchema, name?: string }} [options]

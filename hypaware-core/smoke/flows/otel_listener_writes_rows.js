@@ -117,7 +117,7 @@ export async function run({ harness, expect }) {
   // before kernel shutdown.
   await postResponse.text()
 
-  // Run `hyp query sql` against the `logs` dataset to count the row
+  // Run `hyp sql` against the `logs` dataset to count the row
   // we just POSTed in. `--refresh always` mirrors the bead's SQL, even
   // though the otel dataset's `refreshPartition` is a no-op (data
   // landed in the cache via `storage.appendRows` during the receive).

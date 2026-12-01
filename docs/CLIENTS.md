@@ -87,7 +87,7 @@ hyp status
 Attach is safe to repeat and preserves unrelated client settings. Start a new
 client process so it reads the updated configuration, complete a short turn,
 then check `hyp query overview` or search for a distinctive phrase with
-`hyp query grep`. Capture and cache visibility can take time to settle.
+`hyp grep`. Capture and cache visibility can take time to settle.
 For Ollama, starting a new process alone does not route it through capture:
 use the [printed CLI host or SDK constructor](integrations/ollama.md#route-a-cli-or-sdk-client).
 
