@@ -36,6 +36,7 @@ import {
 } from '../remote/credentials.js'
 import { NO_FETCH_MESSAGE, describeRefreshError, exchangeServiceToken, expiryTimestamp } from '../remote/identity_client.js'
 import { hasServiceTokenPrefix, isServiceTokenShape } from '../remote/service_token.js'
+import { machineIdPath, machineName, readOrCreateMachineId } from '../remote/machine_identity.js'
 import { Attr, getLogger } from '../observability/index.js'
 import { readCentralEnrollment, seedLoginGateway } from '../remote/gateway_seed.js'
 import { enrollCentralSink } from '../commands/central.js'
@@ -922,6 +923,9 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
       // The host label is advisory (server-side dedup + admin attribution,
       // LLP 0061 D6): the machine hostname unless overridden with --host.
       host: host ?? os.hostname(),
+      // @ref LLP 0630#wire [implements]: a server that knows the id matches on it and shows the name; --host still names the machine
+      machineId: readOrCreateMachineId(machineIdPath(stateDir)),
+      machineName: host ?? machineName(),
       noBrowser,
       compact,
       print: (line) => ctx.stderr.write(`${line}\n`),

@@ -6,6 +6,7 @@
 **Author:** Kenny / Claude
 **Date:** 2026-07-01
 **Related:** LLP 0033, LLP 0065, LLP 0058, LLP 0031
+**Extended-by:** LLP 0630 (#wire, #name: a machine id and the computer name ride beside D6's host label)
 
 > The server side of login-minted gateway enrollment already shipped:
 > hypaware-server now provisions a gateway on a successful human login and returns

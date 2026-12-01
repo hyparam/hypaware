@@ -111,13 +111,24 @@ export function describeRefreshError(err, target) {
  * Exchange an authorization code for a session (the `authorization_code`
  * grant). Presents the held PKCE verifier. `host` is the advisory machine
  * label the server folds into its login-gateway dedup key (LLP 0061 D6);
- * it is omitted from the body when empty.
+ * it is omitted from the body when empty. `machineId` is what a server that
+ * knows it matches on instead, and `machineName` is the label it then shows;
+ * `host` still goes out unchanged, for a server that predates the id and to
+ * let a newer one find the gateway this machine enrolled before it had one.
  *
- * @param {{ identityBase: string, code: string, codeVerifier: string, host?: string, fetchImpl?: typeof fetch }} args
+ * @ref LLP 0630#wire [implements]: the id and the name ride beside `host`, never in place of it
+ * @param {{ identityBase: string, code: string, codeVerifier: string, host?: string, machineId?: string, machineName?: string, fetchImpl?: typeof fetch }} args
  * @returns {Promise<OidcSession>}
  */
-export async function exchangeCode({ identityBase, code, codeVerifier, host, fetchImpl }) {
-  const body = { grant_type: 'authorization_code', code, code_verifier: codeVerifier, ...(host ? { host } : {}) }
+export async function exchangeCode({ identityBase, code, codeVerifier, host, machineId, machineName, fetchImpl }) {
+  const body = {
+    grant_type: 'authorization_code',
+    code,
+    code_verifier: codeVerifier,
+    ...(host ? { host } : {}),
+    ...(machineId ? { machine_id: machineId } : {}),
+    ...(machineName ? { machine_name: machineName } : {}),
+  }
   const json = await postToken({ identityBase, body, fetchImpl, operation: 'remote.exchange_code' })
   /** @type {OidcSession} */
   const session = {
