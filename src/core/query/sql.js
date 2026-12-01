@@ -21,7 +21,7 @@ import {
  * @import { ExtendedQueryStorageService } from '../../../src/core/cache/types.js'
  * @import { ExecuteSqlOptions, ExecuteSqlResult, LocalOnlyVisibilityReport, RefreshMode } from '../../../src/core/query/types.js'
  * @import { UsagePolicyResolver } from '../../../src/core/usage-policy/types.js'
- * @import { AsyncBatch, AsyncDataSource, ColumnResult, ColumnVector, PrepareScan } from 'squirreling'
+ * @import { AsyncBatch, AsyncDataSource, ColumnResult, ColumnVector, PrepareScan, Statement } from 'squirreling'
  */
 
 /**
@@ -500,8 +500,18 @@ export async function* streamQuerySql(args) {
 
         // squirreling only parses read-only SELECTs, so its own error message
         // already points at the real problem (syntax error, unknown function,
-        // non-SELECT statement). Surface it verbatim rather than wrapping it.
-        const statement = parseSql({ query: trimmed })
+        // non-SELECT statement). Surface it rather than wrapping it, with an
+        // excerpt so a character offset into a long one-line query is readable.
+        /** @type {Statement} */
+        let statement
+        try {
+          statement = parseSql({ query: trimmed })
+        } catch (err) {
+          if (err instanceof Error && 'positionStart' in err && typeof err.positionStart === 'number') {
+            err.message += ` (near: ${sqlExcerpt(trimmed, err.positionStart)})`
+          }
+          throw err
+        }
 
         const tableNames = uniqueStrings(extractTables(statement))
         span.setAttribute('table_count', tableNames.length)
@@ -973,6 +983,23 @@ function appendRefreshFailureReason(messages, reason) {
 function formatAgeMinutes(ageMs) {
   const minutes = Math.max(0, Math.floor(ageMs / 60_000))
   return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+}
+
+/**
+ * A short window of the query around a parse error position, on one line,
+ * with `>>` marking the error position.
+ *
+ * @param {string} query
+ * @param {number} position
+ * @returns {string}
+ */
+export function sqlExcerpt(query, position) {
+  const radius = 30
+  const start = Math.max(0, position - radius)
+  const end = Math.min(query.length, position + radius)
+  const before = (start > 0 ? '...' : '') + query.slice(start, position)
+  const after = query.slice(position, end) + (end < query.length ? '...' : '')
+  return (before + ' >> ' + after).replace(/\s+/g, ' ').trim()
 }
 
 /**
