@@ -235,3 +235,28 @@ test('a refresh does not write the old identity back over a newer login', async 
   assert.equal(calls.refresh, 0)
   assert.equal(JSON.parse(fs.readFileSync(persistedPath, 'utf8')).gateway_id, 'gw-b')
 })
+
+test('a login that lands while a refresh is in flight wins over the refresh', async () => {
+  // The refresh request is already out when the login rewrites the file; the
+  // refreshed old credential must not be written back over the new one.
+  const persistedPath = tmpIdentityPath()
+  writeLoginSeed({ ...seedArgs(persistedPath), expiresAt: NOW_SEC + 2 * DAY })
+  let refreshes = 0
+  /** @type {typeof fetch} */
+  const fetchFn = async (url) => {
+    if (String(url).endsWith('/v1/identity/refresh')) {
+      refreshes += 1
+      writeLoginSeed({ ...seedArgs(persistedPath), jwt: fakeJwt('gw-b'), gatewayId: 'gw-b', expiresAt: NOW_SEC + 40 * DAY })
+      return new Response(JSON.stringify({ jwt: fakeJwt('gw-login-refreshed'), expires_at: NOW_SEC + 60 * DAY }),
+        { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('{"error":"not_found"}', { status: 404 })
+  }
+  const client = new IdentityClient({ centralUrl: 'https://central-a.example', persistedPath, fetchFn, now })
+  await client.acquire()
+
+  client.now = () => (NOW_SEC + 2 * DAY - 60) * 1000
+  assert.equal(await client.getCurrentJwt(), fakeJwt('gw-b'))
+  assert.equal(refreshes, 1)
+  assert.equal(JSON.parse(fs.readFileSync(persistedPath, 'utf8')).gateway_id, 'gw-b')
+})

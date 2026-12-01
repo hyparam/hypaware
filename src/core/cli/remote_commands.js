@@ -1144,7 +1144,7 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
     const previousOrg = s.replaced ? bearerOrgClaim(s.replaced.jwt) : null
     if (previousOrg !== null && previousOrg !== session.org) {
       ctx.stderr.write(`note: this machine now sends to org '${session.org}' (it was sending to org '${previousOrg}')\n`)
-      ctx.stderr.write("  sessions recorded before this stay on this machine; 'hyp sync --history all' sends them if you want that\n")
+      ctx.stderr.write(`  sessions not sent yet go to org '${session.org}' too; sessions already sent stay with org '${previousOrg}'; 'hyp sync --history all' sends them if you want that\n`)
     }
   }
 

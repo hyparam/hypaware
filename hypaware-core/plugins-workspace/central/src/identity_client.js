@@ -438,6 +438,8 @@ export class IdentityClient {
     identity.bootstrap_token_fp = this.identity.bootstrap_token_fp
     if (this.identity.origin !== undefined) identity.origin = this.identity.origin
     signal.throwIfAborted()
+    // A login that landed while this refresh was in flight wins over it.
+    if (this.takeReplaced()) return
     this.identity = identity
     writePersistedFile(this.persistedPath, identity)
   }
