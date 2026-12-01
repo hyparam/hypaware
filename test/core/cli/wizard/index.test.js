@@ -1268,7 +1268,7 @@ test('runInitWizard: the durable CLI is settled before the fork and its answer r
   const result = await runInitWizard(opts)
   assert.equal(result.exitCode, 0)
   assert.deepEqual(calls, ['gate', 'fork', 'join', 'pick', 'syncScope', 'folderAsk', 'configure', 'finale'])
-  assert.deepEqual(npm.calls[0], ['install', '-g', 'hypaware'])
+  assert.deepEqual(npm.calls[0], ['install', '-g', 'hypaware@latest'])
   // The settled path follows the host's npm global layout: <prefix>/bin/<name>
   // on POSIX, <prefix>\<name>.cmd on Windows.
   const settledBin = process.platform === 'win32'
