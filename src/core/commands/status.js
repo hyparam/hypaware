@@ -251,7 +251,7 @@ export function renderClientStatusText(rows, stdout) {
         ? (row.mode ? `attached (${row.mode})` : 'attached')
         : 'not attached'
       : 'attach n/a'
-    stdout.write(`  ${row.name}: ${row.recording ? 'recording' : 'not recording'}, ${attach}, ${row.provenance}\n`)
+    stdout.write(`  ${row.name}: ${row.recording ? 'recording' : 'not recording'}, ${attach}${row.provenance === 'central' ? ', managed' : ''}\n`)
     if (row.configured && !row.recording) stdout.write(`    to record it again: ${recordClientCommand(row.name)}\n`)
     if (row.telemetry_endpoint || row.listener_endpoint) {
       const clientEndpoint = row.telemetry_endpoint ?? 'unknown client endpoint'
@@ -1349,13 +1349,12 @@ export function renderStatusText({ report, clientNames, datasets, cacheRoot, std
   if (report.layered && (report.layered.drops.length > 0 || report.layered.centralQueryIgnored)) {
     section('local config (not applied)')
     for (const d of report.layered.drops) {
-      const why = d.detail
-        ? `${d.reason.replace(/_/g, ' ')}: ${d.detail.replace(/_/g, ' ')}`
-        : d.reason.replace(/_/g, ' ')
+      const reason = d.reason === 'collides_with_central' ? 'managed by your team' : d.reason.replace(/_/g, ' ')
+      const why = d.detail ? `${reason}: ${d.detail.replace(/_/g, ' ')}` : reason
       stdout.write(`    - ${d.section}.${d.key}  (${why})\n`)
     }
     if (report.layered.centralQueryIgnored) {
-      stdout.write('    - central query block ignored (query is local-only)\n')
+      stdout.write('    - query settings from your team ignored (query is local-only)\n')
     }
   }
 
@@ -1548,21 +1547,19 @@ function centralSharingUnknown(report) {
 }
 
 /**
- * Per-entry layer provenance tag for `hyp status` text. Empty on a host
- * that never joined (no central layer → the V1 surface is unchanged);
- * otherwise `[central · locked]` for entries the central layer owns and
- * `[local]` for the user's additive entries. Used for plugin, source,
+ * Per-entry layer provenance tag for `hyp status` text: `[managed]` for
+ * entries the org's central layer owns, and nothing for the user's own
+ * entries (or on a host that never joined). Used for plugin, source,
  * sink, and client lines. Sources and clients inherit their owning
  * plugin's layer.
  *
  * @param {HypAwareStatusReport['layered']} layered
  * @param {boolean} isCentral
  * @returns {string}
- * @ref LLP 0031#status-provenance [implements]: every active plugin/source/sink/client line tagged central·locked or local
+ * @ref LLP 0031#status-provenance [implements]: org-owned plugin/source/sink/client lines are tagged; the user's own are the untagged default
  */
 function provenanceTag(layered, isCentral) {
-  if (!layered) return ''
-  return isCentral ? '  [central · locked]' : '  [local]'
+  return layered && isCentral ? '  [managed]' : ''
 }
 
 /**

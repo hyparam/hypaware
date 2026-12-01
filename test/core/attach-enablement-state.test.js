@@ -103,8 +103,8 @@ function notEnabledMessage(home, client, plugin) {
 }
 
 const DISABLED_CENTRAL_MESSAGE =
-  `error: the claude adapter is disabled by your central config; ` +
-  `a local config cannot override the central-managed setting\n`
+  `error: the claude adapter is managed by your team, which has disabled it; ` +
+  `a local config cannot override that\n`
 
 /**
  * Write a local config and return its exact bytes, so a test can prove the
@@ -401,8 +401,8 @@ test('a centrally disabled dependency reports adapter_disabled_central and no lo
     const before = writeLocalConfig(home, [{ name: '@hypaware/claude' }])
     const { text, payload } = await refusal(home, 'claude', { gatewayCapability: false })
     const message =
-      `the claude adapter needs @hypaware/ai-gateway, which is disabled by your central config; ` +
-      `a local config cannot override the central-managed setting`
+      `the claude adapter needs @hypaware/ai-gateway, which is managed by your team and disabled; ` +
+      `a local config cannot override that`
     assert.equal(text, `error: ${message}\n`)
     assert.equal(payload.error_kind, 'adapter_disabled_central')
     assert.equal(payload.error, message)
@@ -568,8 +568,8 @@ test('a centrally disabled requires.plugins dependency reports adapter_disabled_
     const { text, payload } = await refusal(home, 'direct', { gatewayCapability: false })
     assert.equal(
       text,
-      `error: the direct adapter needs @acme/direct-dep, which is disabled by your central config; ` +
-        `a local config cannot override the central-managed setting\n`
+      `error: the direct adapter needs @acme/direct-dep, which is managed by your team and disabled; ` +
+        `a local config cannot override that\n`
     )
     assert.equal(payload.error_kind, 'adapter_disabled_central')
     assert.equal(readFileSync(localConfigPath(home), 'utf8'), before)

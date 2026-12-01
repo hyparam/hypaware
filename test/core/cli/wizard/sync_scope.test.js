@@ -73,7 +73,7 @@ test('zero candidates with org rows: states the team-set Syncing line, prompts n
     locked: [descriptor('claude')],
   }))
 
-  assert.equal(stdout.text(), "✓ Syncing it to the cloud (set by your team)\n")
+  assert.equal(stdout.text(), "✓ Syncing it to the cloud (managed by your team)\n")
   assert.equal(await readClientSyncEntries({ stateDir: stateDir }), null, 'no store write on the no-question path')
 })
 
@@ -153,7 +153,7 @@ test('zero visible candidates with a hidden picked row: does not claim nothing s
 
   assert.equal(stdout.text(), "✓ Capture already set up on this machine still syncs to the cloud\n")
   assert.doesNotMatch(stdout.text(), /Nothing syncs/)
-  assert.doesNotMatch(stdout.text(), /set by your team|team manages/, 'the fleet owns no row here, so it is never named')
+  assert.doesNotMatch(stdout.text(), /managed by your team|team manages/, 'the fleet owns no row here, so it is never named')
   assert.doesNotMatch(stdout.text(), /raw-anthropic|Anthropic API/, 'the withheld row is still never named')
   assert.equal(await readClientSyncEntries({ stateDir }), null, 'no store write on the no-question path')
 })
@@ -250,7 +250,7 @@ test('zero visible candidates with an org row and a hidden picked row: the fleet
   // The org row's line, then the hidden pick disclosed as a fact without
   // being named or handed to the fleet.
   assert.deepEqual(stdout.text().split('\n').filter(Boolean), [
-    "✓ Syncing it to the cloud (set by your team)",
+    "✓ Syncing it to the cloud (managed by your team)",
     "✓ Capture already set up on this machine also syncs to the cloud",
   ])
   assert.doesNotMatch(stdout.text(), /raw-anthropic|Anthropic API/, 'the withheld row is still never named')
@@ -272,7 +272,7 @@ test('zero visible candidates with an org row and no hidden pick: states only th
     candidatesHiddenIds: [],
   }))
 
-  assert.equal(stdout.text(), "✓ Syncing it to the cloud (set by your team)\n")
+  assert.equal(stdout.text(), "✓ Syncing it to the cloud (managed by your team)\n")
 })
 
 // The two claims on this branch answer to different authorities. An opt-out
@@ -294,7 +294,7 @@ test('zero visible candidates with an org row and a hidden pick already opted ou
   }))
 
   // The store answered the shipping question, so the export promise goes.
-  assert.equal(stdout.text(), "✓ Syncing it to the cloud (set by your team)\n")
+  assert.equal(stdout.text(), "✓ Syncing it to the cloud (managed by your team)\n")
   assert.doesNotMatch(stdout.text(), /raw-anthropic|Anthropic API/, 'the withheld row is never named, opted out or not')
 })
 
@@ -376,7 +376,7 @@ test('combined collection and sync clears only selected policies', async (t) => 
   // the line reads as though every row it counts were the user's to change
   // (LLP 0188 #locked).
   assert.deepEqual(stdout.text().split('\n').filter((l) => l !== ''), [
-    "✓ Syncing both to the cloud (capture gateway is set by your team)",
+    "✓ Syncing both to the cloud (capture gateway is managed by your team)",
     revocation,
   ], stdout.text())
 })

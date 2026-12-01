@@ -71,8 +71,8 @@ test('hermes on a joined host gains exactly attach n/a, backfill pending and a c
 
   assert.deepEqual(hermesLines, [
     '  ! backfill @hypaware/hermes: pending',
-    '    - @hypaware/hermes  [central · locked]',
-    '    - hermes  [configured, attach n/a]  [central · locked]',
+    '    - @hypaware/hermes  [managed]',
+    '    - hermes  [configured, attach n/a]  [managed]',
     '    syncing: hermes · raw-anthropic · raw-openai - local-only: (none)',
     '    - attach hermes  [n/a]',
     '    - backfill @hypaware/hermes  [pending]',

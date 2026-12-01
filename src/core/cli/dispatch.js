@@ -1649,7 +1649,7 @@ function renderInactivePluginError({ stderr, inactive, discovery, env }) {
     )
   } else if (inactive.state === 'disabled-central') {
     stderr.write(
-      `  repair: ${inactive.plugin} is disabled by the organization (central) config and cannot be enabled locally; ask your administrator to enable it\n`
+      `  repair: ${inactive.plugin} is managed by your team, which has disabled it, and cannot be enabled locally; ask your HypAware admin to enable it\n`
     )
   } else if (inactive.plugin === '@hypaware/linear') {
     stderr.write('  repair: run `hyp linear connect` to sign in and choose teams to collect\n')

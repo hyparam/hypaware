@@ -360,7 +360,7 @@ export async function collectHypAwareStatus(opts = {}) {
       diagnostics.push({
         severity: 'warning',
         kind: 'config_local_unreadable',
-        message: `local config layer is unreadable (${localLoaded.message}) - running on the central layer only`,
+        message: `local config layer is unreadable (${localLoaded.message}) - running on the config managed by your team only`,
         repair: ['hyp setup --from-file <config.json> --force'],
       })
     }
@@ -408,7 +408,7 @@ export async function collectHypAwareStatus(opts = {}) {
     diagnostics.push({
       severity: 'warning',
       kind: 'config_central_unreadable',
-      message: `central config layer ${centralUnreadable.configPath} is unreadable (${centralUnreadable.message}) - its team config is not in this report, and a running daemon may still be on the config it last applied`,
+      message: `the config managed by your team (${centralUnreadable.configPath}) is unreadable (${centralUnreadable.message}) - it is not in this report, and a running daemon may still be on the config it last applied`,
       repair: [
         'hyp join <url> <token>',
         'hyp leave, then hyp remote login',

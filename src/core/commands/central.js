@@ -286,7 +286,7 @@ export async function enrollCentralSink({ ctx, url, gateway, noDaemon, compact =
   // throw here as "signed in, but enrollment failed".
   const { origins: connectedOrigins, unreadable } = await readCentralEnrollment({ stateDir: stateRoot, configPath: localPath })
   if (unreadable) {
-    throw new Error(`the central config layer (${unreadable.configPath}) cannot be read, so this machine's enrollment cannot be verified: ${unreadable.message}`)
+    throw new Error(`the config managed by your team (${unreadable.configPath}) cannot be read, so this machine's enrollment cannot be verified: ${unreadable.message}`)
   }
   const elsewhere = connectedOrigins.find((o) => !sameServer(o, url))
   if (elsewhere) return { provisioned: false, connectedElsewhere: elsewhere, daemonCode: 0 }
@@ -534,11 +534,11 @@ export async function runLeave(argv, ctx) {
       try {
         await fs.rm(centralSeedPath(stateRoot), { force: true })
         resetCentralLayerToSeed(stateRoot)
-        ctx.stdout.write('✓ removed the central config layer\n')
+        ctx.stdout.write('✓ removed the config managed by your team\n')
       } catch (err) {
         failures += 1
         const message = err instanceof Error ? err.message : String(err)
-        ctx.stderr.write(`✗ could not remove the central config layer: ${message}\n`)
+        ctx.stderr.write(`✗ could not remove the config managed by your team: ${message}\n`)
       }
 
       // 2. Restart the service so the running daemon reboots without the
@@ -567,7 +567,7 @@ export async function runLeave(argv, ctx) {
         failures += 1
         const message = err instanceof Error ? err.message : String(err)
         ctx.stderr.write(`hyp leave: daemon restart failed: ${message}\n`)
-        ctx.stderr.write("  run 'hyp daemon restart' to stop the central sink\n")
+        ctx.stderr.write("  run 'hyp daemon restart' to stop syncing to your team\n")
       }
 
       // 3. Reverse the org-driven attaches. Only reconciler-applied attaches

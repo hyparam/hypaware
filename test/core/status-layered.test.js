@@ -180,18 +180,18 @@ test('status text renders provenance tags and the dropped-local section', async 
   const text = stdout.text()
 
   // Provenance tags on plugin, source, sink, client lines.
-  assert.match(text, /@hypaware\/central\s+\[central · locked\]/)
-  assert.match(text, /@hypaware\/otel\s+\[local\]/)
-  assert.match(text, /ai-gateway.*\[central · locked\]/)
-  assert.match(text, /otlp.*\[local\]/)
-  assert.match(text, /local_parquet.*\[local\]/)
+  assert.match(text, /@hypaware\/central\s+\[managed\]/)
+  assert.match(text, /@hypaware\/otel\n/)
+  assert.match(text, /ai-gateway.*\[managed\]/)
+  assert.match(text, /otlp  \(@hypaware\/otel\)  \[stopped\]\n/)
+  assert.match(text, /local_parquet  \(@hypaware\/local-fs, blob\)\n/)
 
   // The dropped-local section lists the collision and the invalid-merge
   // (with its triggering error kind), plus the ignored central query.
   assert.match(text, /local config \(not applied\):/)
-  assert.match(text, /plugins\.@hypaware\/ai-gateway\s+\(collides with central\)/)
+  assert.match(text, /plugins\.@hypaware\/ai-gateway\s+\(managed by your team\)/)
   assert.match(text, /plugins\.@hypaware\/format-jsonl\s+\(invalid merge: capability ambiguous\)/)
-  assert.match(text, /central query block ignored/)
+  assert.match(text, /query settings from your team ignored/)
 })
 
 test('a never-joined host renders no provenance tags or layers block', async () => {
@@ -208,7 +208,7 @@ test('a never-joined host renders no provenance tags or layers block', async () 
 
   const stdout = makeBuf()
   renderStatusText({ report, clientNames: [], datasets: [], cacheRoot: '/tmp/cache', stdout })
-  assert.doesNotMatch(stdout.text(), /\[central · locked\]|\[local\]|local config \(not applied\)/)
+  assert.doesNotMatch(stdout.text(), /\[managed\]|local config \(not applied\)/)
 })
 
 // A central layer that is on disk but does not parse is not an absent one:

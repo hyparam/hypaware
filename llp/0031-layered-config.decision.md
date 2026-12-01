@@ -249,8 +249,9 @@ inspectability in `hyp status` (and keep each layer file individually plain JSON
 so [LLP 0010 §Explicit plugin set](./0010-config-model.spec.md#explicit-plugin-set)'s
 grep-ability rationale survives):
 
-- **Per-entry provenance tags**: every active plugin / source / sink / client
-  line is tagged `[central · locked]` or `[local]`.
+- **Per-entry provenance tags**: an active plugin / source / sink / client
+  line the central layer owns is tagged `[managed]`. The user's own entries
+  are the untagged default, so a host that never joined shows no tags.
 - **A `local config (not applied):` section**, each local entry dropped at merge
   (collision or merge-invalidity) is listed with its reason; boot emits a
   structured `config.local_entry_dropped` log per drop (`component`, key,

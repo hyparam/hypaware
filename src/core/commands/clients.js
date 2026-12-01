@@ -199,7 +199,7 @@ async function runClientLifecycle(action, argv, ctx) {
         })
         if (recording.status === 'central_managed' || recording.status === 'failed') {
           const message = recording.status === 'central_managed'
-            ? `your organization's HypAware policy requires ${name} (the central config enables ${descriptor.plugin}), so it cannot be detached on this machine; ask your HypAware admin, or run 'hyp leave' to leave the organization`
+            ? `${name} is managed by your team, which requires it (${descriptor.plugin} is enabled), so it cannot be detached on this machine; ask your HypAware admin, or run 'hyp leave' to leave your team`
             : `could not switch off recording in ${recording.configPath}: ${recording.message ?? 'unknown error'}`
           getLogger('cmd-detach').warn('client.detach.refused', {
             [Attr.COMPONENT]: 'cmd-detach',
@@ -975,10 +975,10 @@ async function resolveAttachEnablementState({ name, ctx }) {
       state: 'disabled_central',
       errorKind: 'adapter_disabled_central',
       message: central === descriptor.plugin
-        ? `the ${name} adapter is disabled by your central config; ` +
-          `a local config cannot override the central-managed setting`
-        : `the ${name} adapter needs ${central}, which is disabled by your central config; ` +
-          `a local config cannot override the central-managed setting`,
+        ? `the ${name} adapter is managed by your team, which has disabled it; ` +
+          `a local config cannot override that`
+        : `the ${name} adapter needs ${central}, which is managed by your team and disabled; ` +
+          `a local config cannot override that`,
     }
   }
   const local = closure.find((plugin) => stateOf(plugin) === 'disabled-local')
@@ -1406,7 +1406,7 @@ async function maybeOfferProxyModeMigration({ name, ctx, parsed }) {
   if (centralGateway) {
     ctx.stderr.write(
       `note: this install attaches ${name} by base URL, and its gateway config is ` +
-      `centrally managed; enable proxy_mode in the central config to switch it\n`
+      `managed by your team; ask your HypAware admin to enable proxy_mode to switch it\n`
     )
     return
   }
@@ -2155,7 +2155,7 @@ async function resumeRecording({ name, ctx, parsed, ...args }) {
   } else if (result.status === 'failed') {
     ctx.stderr.write(`warning: could not switch recording back on in ${result.configPath}: ${result.message ?? 'unknown error'}\n`)
   } else if (result.status === 'central_managed' && !parsed.json) {
-    ctx.stderr.write(`error: your organization's HypAware policy turns off recording for ${name} (the central config sets recording: false on ${descriptor.plugin}); ask your HypAware admin\n`)
+    ctx.stderr.write(`error: recording for ${name} is managed by your team, which has turned it off (recording: false on ${descriptor.plugin}); ask your HypAware admin\n`)
   }
   return result.status
 }

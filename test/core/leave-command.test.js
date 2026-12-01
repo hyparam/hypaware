@@ -75,7 +75,7 @@ test('leave after join removes the seed and reports the server', async () => {
   assert.equal(code, 0, stdout.text())
 
   assert.match(stdout.text(), /leaving central\.example\n/)
-  assert.match(stdout.text(), /removed the central config layer/)
+  assert.match(stdout.text(), /removed the config managed by your team/)
   assert.match(stdout.text(), /left https:\/\/central\.example/)
   assert.match(stdout.text(), /kept: query sessions/)
   await assert.rejects(fs.stat(centralSeedPath(stateRoot)))
@@ -309,7 +309,7 @@ test('leave tears down a central layer whose active-slot pointer does not resolv
     const code = await dispatch(['leave'], opts)
     assert.equal(code, 0, `${name}: ${stdout.text()}`)
     assert.doesNotMatch(stdout.text(), /not connected to a HypAware server/, name)
-    assert.match(stdout.text(), /removed the central config layer/, name)
+    assert.match(stdout.text(), /removed the config managed by your team/, name)
     await assert.rejects(fs.lstat(path.join(controlDir, 'active')), /ENOENT/, name)
     await assert.rejects(fs.stat(path.join(controlDir, 'config.a.json')), /ENOENT/, name)
   }
@@ -327,7 +327,7 @@ test('leave reports a central layer it cannot remove instead of throwing (#623)'
   try {
     const code = await dispatch(['leave'], opts)
     assert.equal(code, 1, stdout.text() + stderr.text())
-    assert.match(stderr.text(), /could not remove the central config layer/)
+    assert.match(stderr.text(), /could not remove the config managed by your team/)
     assert.match(stderr.text(), /EACCES/)
     // Later steps still ran: an abort here would strand the attach reversal.
     assert.match(stdout.text(), /nothing to restart/)

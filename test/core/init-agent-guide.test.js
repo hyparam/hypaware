@@ -334,7 +334,7 @@ test('setup cannot opt a team-managed source out of sync', async t => {
   assert.equal(await dispatch(['setup', '--source', 'otel', '--local-only-client', 'claude', '--no-daemon'], {
     env: f.ctx.env, stdout: f.ctx.stdout, stderr: f.ctx.stderr,
   }), 1)
-  assert.match(f.stderr(), /set by your team/)
+  assert.match(f.stderr(), /managed by your team/)
   assert.deepEqual((await readClientSyncEntries({ stateDir })) ?? [], [])
   await assert.rejects(fs.access(path.join(f.home, 'hypaware-config.json')))
 })
