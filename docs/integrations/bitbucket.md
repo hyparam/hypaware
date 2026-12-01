@@ -36,14 +36,24 @@ that HypAware can use, so you create the token yourself:
 - **A workspace, project, or repository access token** with the same read
   scopes. Run `hyp bitbucket login` with no email.
 
+Create the Atlassian API token with scopes, for the Bitbucket app. Bitbucket
+rejects an API token created without scopes with HTTP 401.
+
 The token is checked with Bitbucket before it is saved, privately, in the
 plugin's state directory. A running daemon picks up login and logout on its
 next request. `hyp bitbucket logout` removes the stored credential; revoke the
 token in Bitbucket or your Atlassian account to end its access.
 
+Log out before you remove the plugin from `plugins[]`: once it is removed,
+`hyp bitbucket logout` is no longer available. To remove a credential left
+behind, add the plugin back and log out, or delete
+`hypaware/plugins/@hypaware/bitbucket/auth/credentials.json` under your
+HypAware home (`~/.hyp` by default).
+
 For headless collection, set `BITBUCKET_API_TOKEN` (and `BITBUCKET_EMAIL` for
 an API token) in the daemon environment. They override the stored login. The
-`token_env` and `email_env` settings change those variable names.
+`token_env` and `email_env` settings change those variable names; each must
+start with `BITBUCKET_` or `ATLASSIAN_`.
 
 ## What it collects
 
@@ -58,12 +68,15 @@ ignored do not add a repository. To exclude one, list it in the plugin's
 ```sh
 hyp bitbucket backfill workspace/repo
 hyp bitbucket sync
-hyp query sql "select event_type, repo, number, sha from bitbucket_events limit 20"
+hyp sql "select event_type, repo, number, sha from bitbucket_events limit 20"
 ```
 
 `hyp bitbucket backfill` imports history for the named repositories, or for the
 repositories your sessions ran in when you name none. `hyp bitbucket sync` runs
-one poll now. Each run is bounded: a large repository continues on later runs.
+one poll now. Right after login, `hyp bitbucket sync` has nothing to poll until
+a recorded session has run in a Bitbucket checkout. To start sooner, name the
+repository: `hyp bitbucket backfill workspace/repo`. Each run is bounded: a
+large repository continues on later runs.
 See the [Bitbucket reference](../CLI_REFERENCE.md#collect-bitbucket-activity)
 for details.
 
