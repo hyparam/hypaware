@@ -587,6 +587,7 @@ export async function runDaemonInstall(argv, ctx, opts = {}) {
     // win32: the scheduled task redirects no output, so there is no
     // daemon.out.log to point at.
     if (plan.platform === 'win32') {
+      if (plan.keptAction) ctx.stdout.write(`  starts through: ${plan.keptAction.command}\n`)
       ctx.stdout.write('  if the daemon crashes, Windows restarts it within about a minute\n')
     } else {
       ctx.stdout.write(`  logs:    ${plan.logDir}/daemon.out.log\n`)

@@ -973,6 +973,18 @@ export interface SchtasksAdapter {
   end(taskName: string): Promise<SchtasksResult>
   /** `schtasks /Query /TN <name> /FO CSV /NH /V` */
   query(taskName: string): Promise<SchtasksResult>
+  /**
+   * `schtasks /Query /TN <name> /XML`: the registered task definition, which
+   * install reads for the action an entry point's app put there (LLP 0584
+   * #kept-action). Optional so an adapter without it reads as "no task".
+   */
+  queryXml?(taskName: string): Promise<SchtasksResult>
+}
+
+/** What a scheduled task's `<Exec>` action runs. */
+export interface TaskAction {
+  command: string
+  arguments?: string
 }
 
 export interface BuildTaskXmlOptions {
@@ -990,6 +1002,8 @@ export interface BuildTaskXmlOptions {
   /** Restart-on-failure interval, ISO-8601 duration; Task Scheduler's floor is PT1M. */
   restartIntervalIso?: string
   runAtLoad?: boolean
+  /** Runs in place of the `wscript` launcher action (LLP 0584 #kept-action). */
+  action?: TaskAction
 }
 
 export interface PlanTaskInstallOptions {
@@ -1007,6 +1021,8 @@ export interface PlanTaskInstallOptions {
   sid?: string
   /** Test seam: the full task name, overriding the `\hypaware\<SID>` default. */
   taskName?: string
+  /** Runs in place of the `wscript` launcher action (LLP 0584 #kept-action). */
+  action?: TaskAction
 }
 
 export interface TaskInstallPlan {
@@ -1025,6 +1041,8 @@ export interface TaskInstallPlan {
   launcherPath: string
   /** The launcher's contents, written to `launcherPath` at install time. */
   launcherContent: string
+  /** The entry point app's action the install kept, when it kept one (LLP 0584 #kept-action). */
+  keptAction?: TaskAction
   manageCommands: string[][]
   /** Result of the npx->durable global-bin upgrade installDaemon ran (if any). */
   globalInstall?: DurableBinResult

@@ -16,6 +16,8 @@ import {
   buildTaskXml,
   buildLauncherVbs,
   planTaskInstall,
+  parseTaskAction,
+  keptTaskAction,
   resolveTaskJsEntry,
   taskNameForSid,
   installTask,
@@ -394,4 +396,176 @@ test('detectSupervisor honors the HYP_SUPERVISED marker the win32 task sets', ()
   assert.equal(detectSupervisor({ HYP_SUPERVISED: '1' }), true)
   assert.equal(detectSupervisor({}), false)
   assert.equal(detectSupervisor({ HYP_SUPERVISED: '0' }), false)
+})
+
+/**
+ * A machine a native app owns: the app's folder holds its launcher and a
+ * bundled runtime and CLI, and the local config names that CLI as the entry
+ * point. Returns install options for that copy plus the paths the tests name.
+ * @param {TestContext} t
+ * @param {{ entrypoint?: boolean }} [opts]
+ */
+function appOwnedMachine(t, opts = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hyp-win32-kept-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const appDir = path.join(root, 'Program Files', 'HypAware')
+  const appExe = path.join(appDir, 'HypAware.exe')
+  const node = path.join(appDir, 'runtime', 'node.exe')
+  const bin = path.join(appDir, 'runtime', 'node_modules', 'hypaware', 'bin', 'hypaware.js')
+  const elsewhere = path.join(root, 'Other', 'Other.exe')
+  for (const file of [appExe, node, bin, elsewhere]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, '')
+  }
+  const configPath = path.join(root, 'home', 'hypaware-config.json')
+  fs.mkdirSync(path.dirname(configPath), { recursive: true })
+  fs.writeFileSync(configPath, JSON.stringify(
+    opts.entrypoint === false ? { version: 1 } : { version: 1, entrypoint: { bin, node, owner: 'HypAware' } }
+  ))
+  const install = { binPath: bin, configPath, nodePath: node, sid: SID, logDir: path.join(root, 'home', 'hypaware', 'logs') }
+  return { install, appExe, node, bin, elsewhere, root }
+}
+
+/**
+ * `schtasks /Query /XML` output for a task whose action is `action`.
+ * @param {{ command: string, arguments?: string }} action
+ */
+function registeredTaskXml(action) {
+  return buildTaskXml({ wscriptPath: WSCRIPT, launcherPath: LAUNCHER, logDir: BASE.logDir, sid: SID, action })
+}
+
+/**
+ * Install over a task whose definition query answers `queried`, and return
+ * the XML the install registered.
+ * @param {ReturnType<typeof appOwnedMachine>['install']} install
+ * @param {{ exitCode: number, stdout: string, stderr: string } | Error} queried
+ */
+async function installOver(install, queried) {
+  const { calls, adapter } = fakeSchtasks({
+    async queryXml(taskName) {
+      calls.push({ verb: 'queryXml', taskName })
+      if (queried instanceof Error) throw queried
+      return queried
+    },
+  })
+  const plan = await installTask({ ...install, schtasks: adapter, sleep: async () => {} })
+  const create = calls.find(c => c.verb === 'create')
+  assert.ok(create?.xmlBytes, 'create was called')
+  const xml = create.xmlBytes.toString('utf16le').replace(/^\ufeff/, '')
+  return { plan, xml, calls }
+}
+
+/** @param {string} stdout */
+function found(stdout) { return { exitCode: 0, stdout, stderr: '' } }
+
+const OWN_ACTION = /<Command>.*wscript\.exe<\/Command>\s*<Arguments>\/\/B \/\/Nologo &quot;.*daemon-launcher\.vbs&quot;<\/Arguments>/
+
+// @ref LLP 0584#kept-action [tests]: a reinstall by the entry point's copy keeps its app's launcher as the task action
+test('installTask keeps the action the entry point app registered, and still rewrites the launcher', async (t) => {
+  const m = appOwnedMachine(t)
+  const { plan, xml, calls } = await installOver(m.install, found(registeredTaskXml({ command: m.appExe, arguments: '--run-daemon' })))
+  assert.ok(xml.includes(`<Command>${m.appExe}</Command>`), xml)
+  assert.match(xml, /<Arguments>--run-daemon<\/Arguments>/)
+  assert.doesNotMatch(xml, /wscript/)
+  assert.deepEqual(plan.keptAction, { command: m.appExe, arguments: '--run-daemon' })
+  assert.equal(plan.content, xml, 'the plan reports the XML that was registered')
+  // The rest of the definition is still hyp's own.
+  assert.match(xml, /<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>/)
+  assert.match(xml, /<RestartOnFailure>/)
+  // The app's launcher reads its command out of this file, so it is rewritten for this copy.
+  const launcher = fs.readFileSync(plan.launcherPath, 'utf8')
+  assert.ok(launcher.includes(m.node) && launcher.includes(m.bin) && launcher.includes('--supervised'), launcher)
+  assert.deepEqual(calls.map(c => c.verb), ['queryXml', 'create', 'run', 'query'])
+})
+
+test('installTask reads a definition that arrives as UTF-16 text, and one with no arguments', async (t) => {
+  const m = appOwnedMachine(t)
+  const utf16 = Buffer.from(registeredTaskXml({ command: m.appExe, arguments: '--run-daemon' }), 'utf16le').toString('latin1')
+  assert.ok(utf16.includes('\0'), 'the fixture holds the NULs a UTF-16 stream decoded bytewise carries')
+  const wide = await installOver(m.install, found(utf16))
+  assert.deepEqual(wide.plan.keptAction, { command: m.appExe, arguments: '--run-daemon' })
+
+  const bare = await installOver(m.install, found(registeredTaskXml({ command: m.appExe })))
+  assert.deepEqual(bare.plan.keptAction, { command: m.appExe })
+  assert.doesNotMatch(bare.xml, /<Arguments>/)
+})
+
+test('installTask writes its own action when the kept program is gone, or there is no task to read', async (t) => {
+  const m = appOwnedMachine(t)
+  const appAction = registeredTaskXml({ command: m.appExe, arguments: '--run-daemon' })
+  const expected = planTaskInstall(m.install).content
+
+  // The app was removed but its task action was left behind.
+  fs.rmSync(m.appExe)
+  const gone = await installOver(m.install, found(appAction))
+  assert.equal(gone.xml, expected)
+  assert.match(gone.xml, OWN_ACTION)
+  assert.equal(gone.plan.keptAction, undefined)
+  fs.writeFileSync(m.appExe, '')
+
+  const noTask = await installOver(m.install, { exitCode: 1, stdout: '', stderr: 'ERROR: The system cannot find the file specified.' })
+  assert.equal(noTask.xml, expected)
+  const unreadable = await installOver(m.install, new Error('spawn schtasks ENOENT'))
+  assert.equal(unreadable.xml, expected)
+  const garbled = await installOver(m.install, found('not a task definition'))
+  assert.equal(garbled.xml, expected)
+})
+
+test('installTask leaves its own wscript action as it would write it', async (t) => {
+  const m = appOwnedMachine(t)
+  const expected = planTaskInstall(m.install).content
+  const { plan, xml } = await installOver(m.install, found(expected))
+  assert.equal(xml, expected)
+  assert.match(xml, OWN_ACTION)
+  assert.equal(plan.keptAction, undefined)
+})
+
+// @ref LLP 0584#kept-action [tests]: an action is kept only for the live entry point's own folder
+test('installTask does not keep an action the entry point does not vouch for', async (t) => {
+  const m = appOwnedMachine(t)
+  const expected = planTaskInstall(m.install).content
+
+  // A program that exists, but outside the folder that holds the entry point's CLI.
+  const outside = await installOver(m.install, found(registeredTaskXml({ command: m.elsewhere, arguments: '--run-daemon' })))
+  assert.equal(outside.xml, expected)
+
+  // The bundled runtime itself: node as the action is the console-window shape.
+  const direct = await installOver(m.install, found(registeredTaskXml({ command: m.node, arguments: `"${m.bin}" daemon run` })))
+  assert.equal(direct.xml, expected)
+
+  // A copy that is not the entry point installs: the action is not its to keep.
+  const otherBin = path.join(m.root, 'npm', 'node_modules', 'hypaware', 'bin', 'hypaware.js')
+  fs.mkdirSync(path.dirname(otherBin), { recursive: true })
+  fs.writeFileSync(otherBin, '')
+  const other = await installOver({ ...m.install, binPath: otherBin }, found(registeredTaskXml({ command: m.appExe, arguments: '--run-daemon' })))
+  assert.match(other.xml, OWN_ACTION)
+  assert.equal(other.plan.keptAction, undefined)
+
+  // No entry point claimed at all.
+  const unowned = appOwnedMachine(t, { entrypoint: false })
+  const none = await installOver(unowned.install, found(registeredTaskXml({ command: unowned.appExe, arguments: '--run-daemon' })))
+  assert.match(none.xml, OWN_ACTION)
+  assert.equal(none.plan.keptAction, undefined)
+
+  // A dead entry point (its CLI is gone) reads as none.
+  const dead = appOwnedMachine(t)
+  const deadXml = registeredTaskXml({ command: dead.appExe, arguments: '--run-daemon' })
+  fs.rmSync(dead.bin)
+  const stale = await installOver(dead.install, found(deadXml))
+  assert.match(stale.xml, OWN_ACTION)
+})
+
+test('parseTaskAction unescapes the action and refuses a definition without exactly one Exec', () => {
+  const exec = '<Exec><Command>C:\\A &amp; B\\app.exe</Command><Arguments>--say &quot;hi&quot;</Arguments></Exec>'
+  assert.deepEqual(parseTaskAction(`<Actions>${exec}</Actions>`), { command: 'C:\\A & B\\app.exe', arguments: '--say "hi"' })
+  assert.equal(parseTaskAction(`<Actions>${exec}${exec}</Actions>`), undefined)
+  assert.equal(parseTaskAction('<Actions><ComHandler><ClassId>{0}</ClassId></ComHandler></Actions>'), undefined)
+  assert.equal(parseTaskAction(''), undefined)
+})
+
+test('keptTaskAction checks a quoted command by the path inside the quotes', (t) => {
+  const m = appOwnedMachine(t)
+  const install = { binPath: m.bin, nodePath: m.node }
+  assert.deepEqual(keptTaskAction({ command: `"${m.appExe}"` }, { bin: m.bin }, install), { command: `"${m.appExe}"` })
+  assert.equal(keptTaskAction({ command: 'HypAware.exe' }, { bin: m.bin }, install), undefined, 'a bare name is not a path we can place')
 })

@@ -227,6 +227,7 @@ export async function installDaemon(options) {
     },
     (plan) => ({
       target_path: plan.targetPath,
+      ...(plan.platform === 'win32' ? { task_action_kept: plan.keptAction !== undefined } : {}),
       global_install_installed: plan.globalInstall?.installed ?? false,
       global_install_skipped: plan.globalInstall?.skipped ?? true,
     }),
