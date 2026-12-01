@@ -45,7 +45,11 @@ export function icebergSchemaForColumns(columns) {
  * - New nullable columns are appended with fresh IDs beyond the current
  *   max.
  * - New required columns are rejected (Iceberg cannot back-fill).
- * - Column removals are rejected (V1 is append-only).
+ * - A nullable column the table has and `columns` omits is kept as it
+ *   is: the caller is a writer older than the column, and its rows read
+ *   `null` there.
+ * - Omitting a required or partition column is rejected (a row cannot
+ *   be null there, and V1 never removes a column).
  *
  * When `partitionColumns` is supplied, removals and type changes on
  * those columns produce a more specific error identifying the partition
@@ -99,14 +103,18 @@ export function mergeFieldIdsFromTable(columns, existing, partitionColumns) {
     seen.add(column.name)
   }
   for (const prior of existing.fields) {
-    if (!seen.has(prior.name)) {
-      const prefix = partitionColumns?.has(prior.name)
+    if (seen.has(prior.name)) continue
+    const partitioned = partitionColumns?.has(prior.name)
+    if (prior.required || partitioned) {
+      const prefix = partitioned
         ? 'cache-iceberg: partition column'
-        : 'cache-iceberg: column'
+        : 'cache-iceberg: required column'
       throw new Error(
         `${prefix} "${prior.name}" cannot be dropped`
       )
     }
+    // @ref LLP 0631#omitted-nullable [implements]: a batch spooled before the column existed still drains
+    fields.push(prior)
   }
   const schemaId = typeof existing['schema-id'] === 'number' ? existing['schema-id'] : 0
   return { type: 'struct', 'schema-id': schemaId, fields }
