@@ -304,7 +304,7 @@ async function onFakeWin32(fn, opts = {}) {
   const calls = []
   const execFileFn = /** @type {any} */ (async (/** @type {string} */ cmd, /** @type {string[]} */ args) => {
     calls.push({ cmd, args })
-    if (cmd === 'whoami') return { stdout: '"host\\kenny","S-1-5-21-1111-2222-3333-1001"\r\n', stderr: '' }
+    if (/whoami(\.exe)?$/.test(cmd)) return { stdout: '"host\\kenny","S-1-5-21-1111-2222-3333-1001"\r\n', stderr: '' }
     if (opts.icaclsFails) throw Object.assign(new Error('Access is denied.'), { code: 5 })
     return { stdout: '', stderr: '' }
   })
@@ -321,7 +321,7 @@ test('win32 tightens a root with an inheritance-stripped owner-only DACL', async
   const base = await tempBase(t, 'win32')
   await onFakeWin32(async (calls, execFileFn) => {
     assert.equal(await secureOwnerRoot(base, { execFileFn }), 'secured')
-    assert.deepEqual(calls.map(c => c.cmd), ['whoami', 'icacls'])
+    assert.deepEqual(calls.map(c => path.basename(c.cmd, '.exe')), ['whoami', 'icacls'])
     const icacls = calls[1].args
     assert.equal(icacls[0], await fs.realpath(base))
     // Inheritance stripped, then exactly three full-control grants - the
