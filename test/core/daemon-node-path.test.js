@@ -46,29 +46,39 @@ async function makeBrew({ formula = 'node', version = '26.12.1', opt = version, 
   return { prefix: real, execPath: path.join(real, 'Cellar', formula, version, 'bin', 'node') }
 }
 
-test('a Homebrew Cellar node is named by its formula\'s opt link when that link is the same binary', async () => {
+// The fixtures are a POSIX Homebrew tree. On Windows the temp path carries
+// backslashes, the Cellar pattern cannot match, and every answer is the input
+// unchanged, so these cases would pass or fail there for the wrong reason.
+// Homebrew does not run on Windows, and the win32 installer never calls
+// stableNodePath (it writes process.execPath).
+const posixOnly = { skip: process.platform === 'win32' && 'Homebrew Cellar paths are POSIX; win32 installs use process.execPath' }
+
+test('a Homebrew Cellar node is named by its formula\'s opt link when that link is the same binary', posixOnly, async () => {
   const { prefix, execPath } = await makeBrew()
   assert.equal(stableNodePath(execPath), `${prefix}/opt/node/bin/node`)
 })
 
-test('without an opt link, the shared bin link is used when it is the same binary', async () => {
+test('without an opt link, the shared bin link is used when it is the same binary', posixOnly, async () => {
   const { prefix, execPath } = await makeBrew({ opt: null })
   assert.equal(stableNodePath(execPath), `${prefix}/bin/node`)
 })
 
-test('a versioned formula keeps its own opt link', async () => {
+test('a versioned formula keeps its own opt link', posixOnly, async () => {
   const { prefix, execPath } = await makeBrew({ formula: 'node@22', version: '22.20.0', bin: null })
   assert.equal(stableNodePath(execPath), `${prefix}/opt/node@22/bin/node`)
 })
 
-test('a link that resolves to another version is never used', async () => {
+test('a link that resolves to another version is never used', posixOnly, async () => {
   const { execPath } = await makeBrew({ opt: '26.13.1', bin: '26.13.1' })
   assert.equal(stableNodePath(execPath), execPath, 'the install must run the node that ran it')
 })
 
-test('no links, a path outside a Cellar, or an unreadable path stays as given', async () => {
+test('a Cellar node with no links stays as given', posixOnly, async () => {
   const { execPath } = await makeBrew({ opt: null, bin: null })
   assert.equal(stableNodePath(execPath), execPath)
+})
+
+test('a path outside a Cellar, or an unreadable one, stays as given', async () => {
   for (const p of ['/home/u/.nvm/versions/node/v24.2.0/bin/node', '/usr/bin/node', '/opt/homebrew/Cellar/node/1.0.0/bin/node-not']) {
     assert.equal(stableNodePath(p), p)
   }
