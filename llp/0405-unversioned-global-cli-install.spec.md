@@ -6,6 +6,7 @@
 **Author:** Phil / Codex
 **Date:** 2026-09-12
 **Related:** LLP 0404
+**Extended-by:** LLP 0632 (#command: the command names the latest tag)
 
 ## Command
 

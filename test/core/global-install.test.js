@@ -414,8 +414,10 @@ test('ensureDurableBin installs the current package globally and returns the glo
     cmd: 'npm',
     args: ['config', 'get', 'prefix'],
   })
-  assert.match(stdout.text(), /npx detected: installing durable CLI with npm install -g hypaware\n/)
-  assert.deepEqual(calls[0].args, ['install', '-g', 'hypaware'])
+  assert.match(stdout.text(), /npx detected: installing durable CLI with npm install -g hypaware@latest\n/)
+  // The tag, not the bare name: on a Node below the current engines floor the
+  // bare name falls back to the last release that allowed it (LLP 0632).
+  assert.deepEqual(calls[0].args, ['install', '-g', 'hypaware@latest'])
 })
 
 test('ensureDurableBin leaves stable bin paths untouched', async () => {
@@ -467,7 +469,7 @@ test('ensureDurableBin reports npm install failures with a repair command', asyn
 async function currentPackageSpec() {
   const raw = await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8')
   const pkg = JSON.parse(raw)
-  return pkg.name
+  return `${pkg.name}@latest`
 }
 
 /** @param {string} value */
@@ -583,4 +585,10 @@ test('PATH guidance ignores npm temporary bins and quotes paths without editing 
   await fs.unlink(path.join(binDir, 'hyp'))
   writeCliPathGuidance(binPath, { PATH: binDir }, available)
   assert.match(available.text(), /hyp is not on your shell PATH/, 'hypaware alone does not prove the hyp alias')
+})
+
+test('PATH advice for an ephemeral copy names the latest-tag global install', () => {
+  const stderr = makeBuf()
+  writeCliPathGuidance('/Users/hyp/.npm/_npx/abc/node_modules/hypaware/bin/hypaware.js', { PATH: '' }, stderr)
+  assert.match(stderr.text(), /To make hyp available outside this directory, run: npm install -g hypaware@latest\n/)
 })

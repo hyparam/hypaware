@@ -162,7 +162,7 @@ export async function runUpdate(argv, ctx) {
       : result.reason === 'npx' ? 'an npx cache' : 'a node_modules tree'
     ctx.stderr.write(
       `hyp update: ${result.latest} is available but this install runs from ${how}, ` +
-      `which never self-updates. Install with 'npm install -g ${identity.name}' instead.\n`
+      `which never self-updates. Install with 'npm install -g ${identity.name}@latest' instead.\n`
     )
     return 1
   }

@@ -346,7 +346,7 @@ export async function activate(ctx) {
               )
               warnings.push(
                 `the managed hook records ${hookBin.binPath}, ${where}. ` +
-                "Run 'npm install -g hypaware', then 'hyp client attach claude', to " +
+                "Run 'npm install -g hypaware@latest', then 'hyp client attach claude', to " +
                 'record a durable path'
               )
               logger.warn('client.attach.ephemeral_hook_bin', {

@@ -64,8 +64,8 @@ export async function ensureDurableBin(opts) {
   }
 
   const pkg = await readPackageIdentity()
-  // @ref LLP 0405#command [implements]: let npm resolve the unversioned package
-  const packageSpec = pkg.name
+  // @ref LLP 0632#command [implements]: the latest tag, so an older Node does not fall back to 1.14
+  const packageSpec = `${pkg.name}@latest`
   const run = opts.runner ?? runCommand
   const interactive = opts.interactive ?? isTty(opts.stdin ?? process.stdin)
   const confirm = async (/** @type {string} */ question, defaultYes = false) => {
@@ -130,7 +130,7 @@ export function writeCliPathGuidance(binPath, env, stderr) {
   if (!isEphemeralBinPath(binPath, env) && path.basename(binPath) === 'hypaware') {
     stderr.write(`For sh/bash/zsh, add this line to your shell configuration: export PATH=${quote(path.dirname(binPath))}:"$PATH"\n`)
   } else {
-    stderr.write("To make hyp available outside this directory, run: npm install -g hypaware\n")
+    stderr.write("To make hyp available outside this directory, run: npm install -g hypaware@latest\n")
   }
   stderr.write(`Manage this installation now with: ${quote(process.execPath)} ${quote(binPath)} status\n`)
 }
