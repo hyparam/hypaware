@@ -254,10 +254,11 @@ export function exposedListeners(sources) {
 
 /**
  * Whether a configured central sink holds a collector identity signed in as
- * a person: a persisted identity exists and the sink does not enroll with a
- * service-account secret (a kept service record, or an `hsa_` join token).
- * An unreadable kept record counts as service: it only exists after a
- * service join.
+ * a person: a persisted identity minted by `hyp remote login` (origin
+ * `login`), and the sink does not enroll with a service-account secret (a
+ * kept service record, or an `hsa_` join token). A host joined with a
+ * bootstrap token has no owner, so it is not a person. An unreadable kept
+ * record counts as service: it only exists after a service join.
  *
  * @param {string} stateRoot
  * @param {HypAwareV2Config} config
@@ -276,6 +277,7 @@ export async function personEnrolled(stateRoot, config) {
       continue
     }
     if (!isPlainObject(persisted) || typeof persisted.gateway_id !== 'string' || persisted.gateway_id.length === 0) continue
+    if (persisted.origin !== 'login') continue
     const identity = isPlainObject(raw.config) ? raw.config.identity : undefined
     if (hasServiceTokenPrefix(isPlainObject(identity) ? identity.bootstrap_token : undefined)) continue
     if ((await readKeptServiceToken(serviceTokenPath(identityPath))).state !== 'absent') continue

@@ -16,14 +16,15 @@ import { exposedListeners, personEnrolled, sharedListenerDiagnostic } from '../.
 const SECRET = `hsa_0123456789abcdef_${'A'.repeat(43)}`
 
 /**
- * @param {{ identity?: boolean, keptRecord?: boolean, bootstrapToken?: string }} [opts]
+ * @param {{ identity?: boolean, origin?: string | null, keptRecord?: boolean, bootstrapToken?: string }} [opts]
  */
 async function setup(opts = {}) {
   const stateRoot = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-shared-listener-')), 'hypaware')
   const dir = path.join(stateRoot, 'plugins', '@hypaware/central')
   await fs.mkdir(dir, { recursive: true })
   if (opts.identity !== false) {
-    await fs.writeFile(path.join(dir, 'identity.json'), JSON.stringify({ gateway_id: 'gw-1', jwt: 'x', expires_at: 0 }))
+    const origin = opts.origin === undefined ? 'login' : opts.origin
+    await fs.writeFile(path.join(dir, 'identity.json'), JSON.stringify({ gateway_id: 'gw-1', jwt: 'x', expires_at: 0, ...(origin === null ? {} : { origin }) }))
   }
   if (opts.keptRecord) await fs.writeFile(path.join(dir, 'service-token'), '{"not":"a record"')
   /** @type {HypAwareV2Config} */
@@ -71,6 +72,8 @@ test('a login identity is a person; a service join or no identity is not', async
   assert.equal(await enrolled({ identity: false }), false)
   assert.equal(await enrolled({ keptRecord: true }), false)
   assert.equal(await enrolled({ bootstrapToken: SECRET }), false)
+  // A host joined with a bootstrap token has no owner: its identity carries no `login` origin.
+  assert.equal(await enrolled({ origin: null, bootstrapToken: 'plain-org-bootstrap-token' }), false)
 })
 
 test('status warns only for a person-owned collector listening beyond loopback', async () => {
@@ -86,6 +89,8 @@ test('status warns only for a person-owned collector listening beyond loopback',
   assert.equal(await sharedListenerDiagnostic(person.stateRoot, person.config, [listener('127.0.0.1')]), null)
   const service = await setup({ bootstrapToken: SECRET })
   assert.equal(await sharedListenerDiagnostic(service.stateRoot, service.config, [listener('0.0.0.0')]), null)
+  const joined = await setup({ origin: null, bootstrapToken: 'plain-org-bootstrap-token' })
+  assert.equal(await sharedListenerDiagnostic(joined.stateRoot, joined.config, [listener('0.0.0.0')]), null)
   const none = await setup({ identity: false })
   assert.equal(await sharedListenerDiagnostic(none.stateRoot, none.config, [listener('0.0.0.0')]), null)
 })
