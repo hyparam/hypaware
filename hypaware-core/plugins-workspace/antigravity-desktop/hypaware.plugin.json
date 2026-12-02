@@ -9,7 +9,7 @@
   "entrypoint": "./src/index.js",
   "requires": {
     "plugins": {
-      "@hypaware/ai-gateway": "^0.1.0"
+      "@hypaware/ai-gateway": "^2.0.0"
     }
   },
   "permissions": ["read_home", "write_home", "read_state", "write_state"],
