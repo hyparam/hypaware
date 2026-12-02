@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "name": "@hypaware/bitbucket",
+  "version": "0.1.0",
+  "hypaware_api": "^1.0.0",
+  "runtime": "node",
+  "node_engine": ">=22.12",
+  "entrypoint": "./src/index.js",
+  "description": "Bitbucket Cloud source plugin built for the context-graph. Captures pull requests, commits, files, approvals, and comments into a thin append-only bitbucket_events skeleton and automatically projects it into the node/edge graph after poll/backfill/sync.",
+  "permissions": ["network", "read_state", "write_state"],
+  "requires": {
+    "plugins": {
+      "@hypaware/context-graph": "^0.1.0"
+    },
+    "capabilities": {
+      "hypaware.context-graph": "^1.1.0"
+    }
+  },
+  "contributes": {
+    "datasets": [
+      { "name": "bitbucket_events", "summary": "Append-only Bitbucket activity skeleton (structural columns only; content stays in Bitbucket)" }
+    ],
+    "config_sections": [
+      { "section": "bitbucket", "summary": "Local exclusions, capture cadence, and credential env-var names" }
+    ],
+    "sources": [
+      { "name": "bitbucket", "summary": "Poll session-observed Bitbucket Cloud repositories" }
+    ],
+    "commands": [
+      { "name": "bitbucket", "summary": "Bitbucket capture and authentication" },
+      { "name": "bitbucket login", "summary": "Store a Bitbucket API token or access token" },
+      { "name": "bitbucket logout", "summary": "Remove the stored Bitbucket credential" },
+      { "name": "bitbucket status", "summary": "Verify Bitbucket authentication and show its source" },
+      { "name": "bitbucket backfill", "summary": "Pull full history into bitbucket_events" },
+      { "name": "bitbucket sync", "summary": "Run one poll tick now" }
+    ]
+  }
+}

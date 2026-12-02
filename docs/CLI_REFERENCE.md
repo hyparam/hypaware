@@ -1479,6 +1479,66 @@ hyp github sync
 Runs one poll immediately, including graph projection. It does not perform the
 full historical import. Capture or projection failures return `1`.
 
+## Collect Bitbucket activity
+
+Plugin: `@hypaware/bitbucket`. Capture writes structural Bitbucket Cloud
+activity to `bitbucket_events` and projects it into the activity graph. The
+plugin is off until it is listed in `plugins[]`. See the
+[Bitbucket integration](integrations/bitbucket.md) for the workflow.
+
+### `hyp bitbucket login`
+
+```text
+hyp bitbucket login [--email <address>]
+```
+
+Stores a credential for background capture. With `--email` (or an email typed
+at the prompt) the token is an Atlassian API token; without one it is a
+workspace, project, or repository access token. The token is read from a masked
+prompt, or from standard input when it is not a terminal, and is never accepted
+as an argument. It is checked with Bitbucket before anything is saved. A
+configured environment token continues to override the stored credential.
+Canceling returns `130`; a rejected credential returns `1`.
+
+### `hyp bitbucket logout`
+
+```text
+hyp bitbucket logout
+```
+
+Removes the stored credential. It does not remove an environment override and
+does not revoke the token at Bitbucket.
+
+### `hyp bitbucket status`
+
+```text
+hyp bitbucket status
+```
+
+Checks the effective credential with Bitbucket and reports its source and
+account. A missing or rejected credential returns `1`.
+
+### `hyp bitbucket backfill`
+
+```text
+hyp bitbucket backfill [workspace/repo ...]
+```
+
+Imports history for the named repositories or, without names, the repositories
+your recorded sessions ran in. Naming a repository imports it for that run
+without recorded session evidence, but repository exclusions still apply. Each
+run is bounded; repeat the command to continue a named import. Capture or
+graph-projection failures return `1`.
+
+### `hyp bitbucket sync`
+
+```text
+hyp bitbucket sync
+```
+
+Runs one poll immediately, including graph projection. It does not perform the
+full historical import. Capture or projection failures return `1`.
+
 ## Collect Linear activity
 
 Plugin: `@hypaware/linear`. Start with `hyp linear connect` to sign in, choose

@@ -217,7 +217,11 @@ test('Repo node keys on owner/repo derived from the git remote', () => {
   assert.equal(row.node_id, nodeId('Repo', 'acme/repo'))
   assert.equal(row.label, 'acme/repo')
   assert.deepEqual(row.source_keys, { git_remote: REMOTE })
-  // Non-github / missing remotes mint no Repo node.
+  // A bitbucket.org remote mints the host-qualified key (LLP 0629#session-bridge).
+  const bitbucket = rule('node', 'Repo').toRow({ git_remote: 'git@bitbucket.org:Acme/Repo.git', message_created_at: TS })
+  assert.equal(bitbucket?.natural_key, 'bitbucket.org/acme/repo')
+  assert.notEqual(bitbucket?.node_id, row.node_id, 'the same owner/repo on another forge is another Repo')
+  // Other forges / missing remotes mint no Repo node.
   assert.equal(rule('node', 'Repo').toRow({ git_remote: 'git@gitlab.com:a/b.git', message_created_at: TS }), null)
   assert.equal(rule('node', 'Repo').toRow({ git_remote: null, message_created_at: TS }), null)
 })
