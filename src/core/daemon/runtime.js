@@ -46,6 +46,7 @@ import { openDaemonLog } from './logs.js'
 import { listRecordedFolders } from '../query/recorded_folders.js'
 import { adoptLegacyFolderAsk } from '../usage-policy/classification.js'
 import { readSourceIdentity, readStatusFile, sourceHealth, summarizeMaintenanceSkips, writeStatusFile } from './status.js'
+import { sharedListenerDiagnostic } from './status/sinks.js'
 import { pidFilePath, processingStateRoot, sinkOutboxDir, statusFilePath } from '../runtime/paths.js'
 import {
   detectSupervisor,
@@ -456,6 +457,18 @@ export async function runDaemon(opts = {}) {
   }
 
   status.configPath = boot.configPath ?? undefined
+  // @ref LLP 0633#listen-warning [implements]: logged at start, never blocks the boot
+  if (boot.config) {
+    const shared = await sharedListenerDiagnostic(stateRoot, boot.config, sourceSnapshots).catch(() => null)
+    if (shared) {
+      fileLog.warn('daemon.shared_listener', {
+        [Attr.COMPONENT]: 'daemon',
+        [Attr.OPERATION]: 'daemon.shared_listener_check',
+        status: 'warning',
+        message: shared.message,
+      })
+    }
+  }
   // A plugin that did not come up leaves no source, no sink and no command
   // behind, so every other line of this snapshot reads as it would on a boot
   // nobody configured it for. Recorded on both surfaces this process owns: the

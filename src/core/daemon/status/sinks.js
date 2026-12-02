@@ -5,19 +5,20 @@
  * stopped central service token, and the identities central sinks hold.
  *
  * @import { HypAwareV2Config } from '../../../../hypaware-plugin-kernel-types.js'
- * @import { HypAwareStatusReport, StatusDiagnostic } from '../../../../src/core/daemon/types.js'
+ * @import { HypAwareStatusReport, SourceSnapshot, StatusDiagnostic } from '../../../../src/core/daemon/types.js'
  * @import { KeptServiceToken } from '../../../../src/core/remote/types.js'
  */
 
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
-import { readKeptServiceToken, serviceTokenPath } from '../../remote/service_token.js'
+import { hasServiceTokenPrefix, readKeptServiceToken, serviceTokenPath } from '../../remote/service_token.js'
 import { canonicalOrigin } from '../../remote/builtin_remotes.js'
 import { readHeldDatasets } from '../../sinks/held_datasets.js'
 import { instanceWatermarkStateDir } from '../../sinks/incremental.js'
 import { pluginStateDir } from '../../runtime/paths.js'
 import { errCode, isPlainObject, sanitizeLabel, sha256Hex } from '../../util/json_util.js'
+import { isLoopbackHost } from '../../util/loopback.js'
 
 const HELD_DATASET_NAMES_SHOWN = 5
 
@@ -227,4 +228,84 @@ function sameCentralUrl(a, b) {
     return `${pathname.replace(/\/+$/, '')}${search}`
   }
   return rest(a) === rest(b)
+}
+
+/**
+ * Started sources whose listener is bound beyond loopback. Every listening
+ * source (the AI gateway proxy and the OTLP receivers) publishes the address
+ * it actually bound as `listen_host` with a numeric `listen_port`, so the
+ * bound host is read rather than the configured one, which a fallback or a
+ * default could differ from.
+ *
+ * @param {readonly SourceSnapshot[] | undefined} sources
+ * @returns {Array<{ source: string, host: string }>}
+ */
+export function exposedListeners(sources) {
+  /** @type {Array<{ source: string, host: string }>} */
+  const out = []
+  for (const source of sources ?? []) {
+    if (source?.state !== 'started' || !isPlainObject(source.details)) continue
+    const { listen_host: host, listen_port: port } = /** @type {Record<string, unknown>} */ (source.details)
+    if (typeof host !== 'string' || host.length === 0 || typeof port !== 'number') continue
+    if (!isLoopbackHost(host)) out.push({ source: source.name, host })
+  }
+  return out
+}
+
+/**
+ * Whether a configured central sink holds a collector identity signed in as
+ * a person: a persisted identity minted by `hyp remote login` (origin
+ * `login`), and the sink does not enroll with a service-account secret (a
+ * kept service record, or an `hsa_` join token). A host joined with a
+ * bootstrap token has no owner, so it is not a person. An unreadable kept
+ * record counts as service: it only exists after a service join.
+ *
+ * @param {string} stateRoot
+ * @param {HypAwareV2Config} config
+ * @returns {Promise<boolean>}
+ */
+export async function personEnrolled(stateRoot, config) {
+  const plugin = '@hypaware/central'
+  if ((config.plugins ?? []).some((p) => p.name === plugin && p.enabled === false)) return false
+  for (const raw of Object.values(config.sinks ?? {})) {
+    if (!('plugin' in raw) || raw.plugin !== plugin) continue
+    const identityPath = centralIdentityPath(stateRoot, raw.config)
+    let persisted
+    try {
+      persisted = JSON.parse(await fsp.readFile(identityPath, 'utf8'))
+    } catch {
+      continue
+    }
+    if (!isPlainObject(persisted) || typeof persisted.gateway_id !== 'string' || persisted.gateway_id.length === 0) continue
+    if (persisted.origin !== 'login') continue
+    const identity = isPlainObject(raw.config) ? raw.config.identity : undefined
+    if (hasServiceTokenPrefix(isPlainObject(identity) ? identity.bootstrap_token : undefined)) continue
+    if ((await readKeptServiceToken(serviceTokenPath(identityPath))).state !== 'absent') continue
+    return true
+  }
+  return false
+}
+
+/**
+ * One warning when a collector signed in as a person listens beyond loopback:
+ * the server attributes every row a collector uploads to its owner, so other
+ * people's traffic through that listener lands under this person. A warning,
+ * never a refusal: the listener keeps running.
+ *
+ * @ref LLP 0633#listen-warning [implements]: warn, do not block, when a person-owned collector listens beyond loopback
+ * @param {string} stateRoot
+ * @param {HypAwareV2Config} config
+ * @param {readonly SourceSnapshot[] | undefined} sources
+ * @returns {Promise<StatusDiagnostic | null>}
+ */
+export async function sharedListenerDiagnostic(stateRoot, config, sources) {
+  const exposed = exposedListeners(sources)
+  if (exposed.length === 0 || !await personEnrolled(stateRoot, config)) return null
+  const names = exposed.map((l) => `${sanitizeLabel(l.source) ?? 'unknown'} on ${sanitizeLabel(l.host) ?? 'unknown'}`).join(', ')
+  return {
+    severity: 'warning',
+    kind: 'shared_listener_person_owned',
+    message: `listening beyond this machine (${names}): traffic from other people through it is attributed to the signed-in person`,
+    repair: ['bind it to 127.0.0.1, or enroll a shared collector with a service account'],
+  }
 }
