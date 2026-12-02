@@ -11,7 +11,7 @@ import { exchangeCode } from '../../src/core/remote/identity_client.js'
 import { cutName, machineIdPath, machineIdPathForPlugin, machineName, machineNameAsync, readOrCreateMachineId } from '../../src/core/remote/machine_identity.js'
 import { spawn } from 'node:child_process'
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const MACHINE_ID = /^col-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function tmpStateRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hyp-machine-id-'))
@@ -21,7 +21,7 @@ function tmpStateRoot() {
 test('the machine id is made on first use and is the same on every later read', () => {
   const file = machineIdPath(path.join(tmpStateRoot(), 'not-made-yet'))
   const first = readOrCreateMachineId(file)
-  assert.match(String(first), UUID)
+  assert.match(String(first), MACHINE_ID)
   assert.equal(readOrCreateMachineId(file), first)
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { machine_id: first })
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['machine.json'], 'no temp file is left behind')
@@ -31,7 +31,7 @@ test('a machine id file that holds no id is replaced, not sent', () => {
   const file = machineIdPath(tmpStateRoot())
   fs.writeFileSync(file, '{"machine_id":"not-a-uuid"}')
   const id = readOrCreateMachineId(file)
-  assert.match(String(id), UUID)
+  assert.match(String(id), MACHINE_ID)
   assert.equal(readOrCreateMachineId(file), id)
 })
 

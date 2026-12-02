@@ -34,7 +34,10 @@ Two paths enroll a machine, and both could make a gateway by accident.
 ### The client makes one random id per install, on first use
 
 <a id="id"></a>
-The id is a random UUID. The client makes it the first time a sign-in or a
+The id is `col-` followed by a random UUID, for example
+`col-3f2a9c1e-7b4d-4e8a-9f10-2c5d6e7a8b90`. `col` is for collector: the
+prefix says what the id names when it turns up in a log, the way `gw-` does
+for a gateway. The client makes it the first time a sign-in or a
 join needs one, not at setup, so an install that predates this change gets an
 id the next time it enrolls and no migration step exists.
 

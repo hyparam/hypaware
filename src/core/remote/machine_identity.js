@@ -12,7 +12,10 @@ import { atomicWriteFileSync } from '../util/fs_atomic.js'
 /** The file under the state root that holds this install's machine id. */
 const MACHINE_FILE = 'machine.json'
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** `col` is for collector: the prefix says what the id names when it turns up in a log. */
+const MACHINE_ID_PREFIX = 'col-'
+
+const MACHINE_ID = /^col-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** The server bounds a host label at 128 characters; send no more than it keeps. */
 const MAX_NAME_CHARS = 128
@@ -71,7 +74,7 @@ export function readOrCreateMachineId(filePath) {
 function readOrCreate(filePath) {
   const existing = readMachineId(filePath)
   if (existing) return existing
-  const id = randomUUID()
+  const id = MACHINE_ID_PREFIX + randomUUID()
   const data = JSON.stringify({ machine_id: id }) + '\n'
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: OWNER_DIR_MODE })
   const tmp = `${filePath}.${process.pid}-${id}.tmp`
@@ -105,7 +108,7 @@ function readMachineId(filePath) {
   }
   try {
     const id = JSON.parse(text)?.machine_id
-    return typeof id === 'string' && UUID.test(id) ? id : undefined
+    return typeof id === 'string' && MACHINE_ID.test(id) ? id : undefined
   } catch {
     return undefined
   }
