@@ -94,7 +94,7 @@ import { assessCaptureHealth, formatGapDuration, captureBaselineMs } from './sta
 import { TRUST_PROBE_TIMEOUT_MS, collectProxyTrust } from './status/proxy_trust.js'
 import { collectCacheFlushFailures, newestCachedClientRowAt, measureCacheStats, readRetention } from './status/cache.js'
 import { RECENT_ERROR_WINDOW_HOURS, countRecentErrors } from './status/recent_errors.js'
-import { heldDatasetDiagnostics, serviceTokenDiagnostics, collectGateways } from './status/sinks.js'
+import { heldDatasetDiagnostics, serviceTokenDiagnostics, collectGateways, sharedListenerDiagnostic } from './status/sinks.js'
 import {
   requiresUnsatisfiedConfigRepair,
   pluginRepairsByPointer,
@@ -2058,6 +2058,9 @@ export async function collectHypAwareStatus(opts = {}) {
   if (sinksAreConfigured && config?.sinks) {
     diagnostics.push(...await heldDatasetDiagnostics(stateRoot, config))
     diagnostics.push(...await serviceTokenDiagnostics(stateRoot, config))
+    // A status file outlives its daemon, so only a live daemon's binds count.
+    const shared = daemon.running ? await sharedListenerDiagnostic(stateRoot, config, daemonStatusFile?.sources) : null
+    if (shared) diagnostics.push(shared)
   }
   // A probation that expired while a sink could not materialize says this
   // host could not confirm the revision, not that the revision is bad, so the

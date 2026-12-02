@@ -293,6 +293,7 @@ export type StatusDiagnosticKind =
   | 'sink_export_failing'
   | 'sink_dataset_unsupported'
   | 'central_service_token_stopped'
+  | 'shared_listener_person_owned'
   | 'sink_materialize_failed'
   | 'remote_config_rolled_back'
   | 'local_only_list_unreadable'
