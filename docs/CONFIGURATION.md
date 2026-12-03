@@ -86,9 +86,12 @@ Local patterns add to organization patterns and built-in masking. Custom
 patterns apply to exports only; the local cache keeps what they match.
 
 Run `hyp config validate`, then `hyp daemon restart` to apply changes.
-Pattern matching has a one-second worker deadline per row. A timeout or row
-budget failure stops that export with an error; it never sends raw content as
-a fallback. Earlier exports are not changed by adding a pattern.
+Pattern matching has a one-second worker deadline per row; a row past the
+[redaction budget](PRIVACY.md#automatic-export-redaction) gets one second per
+16 MiB of its text. A timeout or worker failure stops that export with an
+error; it never sends raw content as a fallback. From HypAware 1.59.0 a row
+past the budget is exported with reduced masking instead of stopping the
+export; before that, it stopped the export. Earlier exports are not changed by adding a pattern.
 
 ## Set local retention
 
