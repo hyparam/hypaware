@@ -397,6 +397,10 @@ settles a row again.
 > the client's own transcript still holds it. This is why the heuristic's
 > thresholds stay conservative.
 
+A row too large for the redaction budget is recorded, not refused, and from
+HypAware 1.59.0 export handles it the same way; see
+[automatic export redaction](#automatic-export-redaction) for what that means.
+
 Some differences from export redaction:
 
 - [Custom patterns](CONFIGURATION.md#redact-exported-content) apply to exports
@@ -404,10 +408,6 @@ Some differences from export redaction:
 - A file read is masked when its call names a sensitive file, including a call
   recorded in an earlier batch. A read whose call HypAware never saw is kept
   locally; exports still mask it.
-- A row too large for the traversal budget below is still recorded instead
-  of failing. Each column is checked on its own. A column still too large gets
-  only the text patterns: file paths and credential key names inside it are
-  not recognized, and a nested value that is not text is dropped.
 - Rows recorded before this change keep their content, and so do rows still
   waiting to be written when you upgrade. To remove them, use
   `hyp purge`.
@@ -424,9 +424,15 @@ for your organization's secret formats.
 
 Built-ins recognize common AI and GitHub keys, AWS access-key IDs, Slack tokens,
 Google API keys (`AIza...`), Stripe live secret keys (`sk_live_...`), JWTs with
-or without a `Bearer` prefix, bearer tokens, credential-bearing database URLs,
-private keys, named credential fields, and plaintext password/API-key
-assignments. They also mask file-tool
+or without a `Bearer` prefix, bearer tokens, HTTP Basic credentials (`Basic`
+followed by 16 or more base64 characters; the scheme name must be capitalized),
+credential-bearing database URLs, private keys, named credential fields, and
+password/API-key assignments, including JSON keys written in quotes or escaped
+quotes (`"password": "..."`). The quoted-key and HTTP Basic rules need
+HypAware 1.59.0 or later. They also run when content is recorded, where they
+can mask text that only looks like a credential, such as
+`"apiKey": process.env.API_KEY` or "Visual Basic ApplicationsForOffice", and
+what they mask there cannot be restored. They also mask file-tool
 payloads for `.env` variants, private-key files, common credential stores and
 shell configuration/history. Template files such as `.env.example` do not
 trigger full-file masking, though credential patterns still apply.
@@ -458,10 +464,32 @@ Object keys and binary values are not scanned; encoded data and image content
 are not decoded. Uncommon secret formats may remain unless a custom pattern covers them. Automatic
 masking does not replace directory exclusions or privacy review.
 
+Each row is scanned within a budget: depth 64, 100000 visited values and
+16 MiB of UTF-16 string bytes. From HypAware 1.59.0, a row past the budget is
+exported with reduced masking instead of failing the export:
+
+- Each column is scanned again on its own budget. A column still past it is
+  scanned as plain text with the built-in text patterns and any custom
+  patterns. A column named for a credential (such as `password`) is masked
+  whole. So is a column that holds the content of a file the row names as
+  sensitive (its text and raw frame); its arguments keep only the file path.
+- Inside such a column, file paths are not recognized, and only password,
+  passwd, API key, access token, client secret and secret key are recognized as
+  keys, in their `key: value` text form, so a value under another name such as
+  `authorization` or `token` is kept unless another rule matches it.
+  Token-shaped secrets, quoted and escaped-quoted keys, and HTTP Basic and
+  Bearer credentials are still masked. A passphrase after its first word, a value shorter than four
+  characters, JSON escaped twice, a lower-case `basic` credential and an object
+  nested under a credential key are not.
+- A nested value too large to scan is left out and arrives as null.
+- Export logs `cache.export_redaction_over_budget` with the dataset and the
+  number of such rows.
+
 Custom patterns run in an isolated worker with one row at a time and a
-one-second matching deadline. Exceeding that deadline or the per-row traversal
-budget fails export instead of sending an unscanned row. The budget is depth
-64, 100000 visited values and 16 MiB of UTF-16 string bytes per row.
+one-second matching deadline. A row past the budget runs in a separate worker
+sized to it, with one second per 16 MiB of its text. A timeout or worker
+failure still fails that export; it never sends unmasked content instead.
+Before HypAware 1.59.0, a row past the budget failed the export.
 Adding a rule affects subsequent exports; it does not recall earlier copies.
 
 ## Review before the first Cloud sync
