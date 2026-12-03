@@ -143,6 +143,6 @@ history incomplete; this is not an unlimited transcript archive.
 | --- | --- |
 | No stores or no new rows | Reload VS Code after attach, complete a turn in a local single-folder workspace, and wait for the next sweep. Check the selected user-data root and editor policy/environment. |
 | Attach reports an exporter conflict | Preserve the existing destination; configure a compatible HTTP JSON Agent Host exporter explicitly before retrying. |
-| `sqlite_unavailable` | Use Node.js 22.13 or newer for both the CLI and daemon; the native stores require its unflagged SQLite builtin. |
+| `sqlite_unavailable` | Use Node.js 22.13 or newer for both the CLI and daemon; the native stores require its unflagged SQLite builtin. After upgrading the Node.js that runs HypAware, run `hyp daemon install` so the installed service starts the new Node.js; `hyp daemon restart` can keep the old one. |
 | Some sessions or tools are absent | Inspect incomplete/dropped counts, workspace ownership, folder/session exclusions and native retention. Known file-read tools outside the admitted folder or under stricter policy are withheld. |
 | `copilot` is unavailable | Check `hyp plugin list`; install a HypAware version containing this integration and enable it in setup. |
