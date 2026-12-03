@@ -45,7 +45,9 @@ A degraded column is scanned as text, so a credential stored under a key name
 assignment rule (`password=...`, `api_key: ...`) also accepts a quoted or
 escaped-quoted key, so the JSON form is masked as text on both seams, and
 escaped JSON inside a string, which the walk never parsed, is masked too. It
-widens an existing pass rather than adding one.
+widens an existing pass rather than adding one. For the same reason the built-ins add HTTP
+Basic credentials (`Basic` and 16 or more base64 characters), alongside
+`Bearer`, so an `authorization` value is masked as text too.
 
 ### Custom patterns on an oversized row {#custom-oversized}
 

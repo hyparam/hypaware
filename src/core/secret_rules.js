@@ -19,6 +19,8 @@ const PATTERNS = [
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16}[A-Za-z0-9._~+/-]*=*/gi,
+  // HTTP Basic credentials: base64 of `user:password`.
+  /\bBasic\s+[A-Za-z0-9+/]{16}[A-Za-z0-9+/]*=*/g,
   // The user part, which may be empty, holds no `:`, so it has one possible
   // end. Letting it take `:` made the engine try every colon in a run as the
   // user/password split and rescan the rest each time, which is quadratic.
