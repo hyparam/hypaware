@@ -31,7 +31,10 @@ const PATTERNS = [
   // run and backtrack to its end each time, which is quadratic.
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g,
 ]
-const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)\s*[=:]\s*["']?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// The key may be quoted, as in JSON `"password": "..."`, or escaped JSON
+// `\"password\": \"...\"`, so a credential inside a column too large to walk
+// (or inside a JSON string) is still masked.
+const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
 
 /** @param {string} text */
 function privateKeys(text) {
@@ -227,7 +230,8 @@ function maskRandomTokens(text) {
 export function redactSecretText(text) {
   let result = privateKeys(text)
   for (const pattern of PATTERNS) result = result.replace(pattern, SECRET_MASK)
-  result = result.replace(ASSIGNMENT, (_, prefix) => prefix + SECRET_MASK)
+  // A value that ends in a backslash ends at an escaped quote: keep the escape.
+  result = result.replace(ASSIGNMENT, (match, prefix) => prefix + SECRET_MASK + (match.endsWith('\\') ? '\\' : ''))
   return maskRandomTokens(result)
 }
 

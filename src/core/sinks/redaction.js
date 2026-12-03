@@ -366,7 +366,8 @@ function redactInWorker(current, prepared, deadlineMs) {
  */
 export function createExportRedactor(config = {}) {
   let over = false
-  const builtin = createRowRedactor({}, false, { overBudget() { over = true } })
+  let overBudgetRows = 0
+  const builtin = createRowRedactor({}, false, { overBudget() { over = true; overBudgetRows++ } })
   /** @type {Worker | undefined} */
   let worker
   return {
@@ -390,6 +391,8 @@ export function createExportRedactor(config = {}) {
       worker ??= startWorker(config, 64)
       return redactInWorker(worker, prepared, 1000)
     },
+    /** Rows past the budget so far, each degraded per column (LLP 0634#degrade). */
+    overBudgetRows() { return overBudgetRows },
     async close() { await worker?.terminate() },
   }
 }

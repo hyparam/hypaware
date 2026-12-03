@@ -35,7 +35,17 @@ finish is dropped. The rest of the row is redacted as usual. No row is refused
 for its size, so an oversized row is exported and the partition moves on.
 
 The conservative export rules otherwise stay: a read without a known path is
-still masked at export.
+still masked at export. Export logs `cache.export_redaction_over_budget` with
+the dataset and count, as record time logs `cache.record_redaction_over_budget`.
+
+### Quoted credential keys are text rules {#quoted-keys}
+
+A degraded column is scanned as text, so a credential stored under a key name
+(`{"password": "..."}`) is no longer caught by the key walk. The built-in
+assignment rule (`password=...`, `api_key: ...`) also accepts a quoted or
+escaped-quoted key, so the JSON form is masked as text on both seams, and
+escaped JSON inside a string, which the walk never parsed, is masked too. It
+widens an existing pass rather than adding one.
 
 ### Custom patterns on an oversized row {#custom-oversized}
 
@@ -50,7 +60,8 @@ fallback (LLP 0503#custom-regex).
 
 ## Consequences {#consequences}
 
-- Inside a degraded column only the text rules apply: a file path or credential
-  key name nested in it is not recognized, as at record time.
+- Inside a degraded column only the text rules apply: a sensitive file path
+  nested in it is not recognized, as at record time. A credential key is
+  recognized only in its `key: value` text form (#quoted-keys).
 - Work stays bounded per row: one linear pass per degraded column on the main
   thread, and memory proportional to the row, which the reader already holds.

@@ -339,3 +339,18 @@ test('the masked-value repair never nulls a date and returns the same batch when
   assert.deepEqual([result.reconstructed, result.nulled, result.dropped], [0, 1, 3])
   assert.equal(rows[1].tokens, MASK, 'the caller keeps its own rows')
 })
+
+test('export reads an over-budget row instead of failing, and logs it', async t => {
+  const cacheRoot = await tempCache(t)
+  const big = `${SECRETS.stripe} ${'x'.repeat(9 * 1024 * 1024)}`
+  const { result: exported, records } = await withLogRecords(async () => {
+    const storage = createQueryStorageService({ cacheRoot })
+    const table = storage.cacheTablePath('messages', ['source=claude'])
+    await storage.appendRows(table, COLUMNS, [{ client_name: 'claude', session_id: 's', part_id: 'big', content_text: big }])
+    await storage.flushAll({ force: true })
+    return Array.fromAsync(storage.readRowsSince(table, {}))
+  })
+  assert.equal(exported.length, 1)
+  assert.ok(String(exported[0].row?.content_text).startsWith(`${MASK} xxx`))
+  assert.ok(records.some(record => record.body === 'cache.export_redaction_over_budget'))
+})
