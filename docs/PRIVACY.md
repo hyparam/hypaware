@@ -397,8 +397,8 @@ settles a row again.
 > the client's own transcript still holds it. This is why the heuristic's
 > thresholds stay conservative.
 
-A row too large for the redaction budget is recorded, not refused, and export
-handles it the same way; see
+A row too large for the redaction budget is recorded, not refused, and from
+HypAware 1.59.0 export handles it the same way; see
 [automatic export redaction](#automatic-export-redaction) for what that means.
 
 Some differences from export redaction:
@@ -470,12 +470,15 @@ exported with reduced masking instead of failing the export:
 
 - Each column is scanned again on its own budget. A column still past it is
   scanned as plain text with the built-in text patterns and any custom
-  patterns. A column named for a credential (such as `password`), or one that
-  holds the content of a file the row names as sensitive, is masked whole.
-- Inside such a column, file paths are not recognized, and a credential key is
-  recognized only in its `key: value` text form. Token-shaped secrets, quoted
-  and escaped-quoted keys, and HTTP Basic and Bearer credentials are still
-  masked. A passphrase after its first word, a value shorter than four
+  patterns. A column named for a credential (such as `password`) is masked
+  whole. So is a column that holds the content of a file the row names as
+  sensitive (its text and raw frame); its arguments keep only the file path.
+- Inside such a column, file paths are not recognized, and only password,
+  passwd, API key, access token, client secret and secret key are recognized as
+  keys, in their `key: value` text form, so a value under another name such as
+  `authorization` or `token` is kept unless another rule matches it.
+  Token-shaped secrets, quoted and escaped-quoted keys, and HTTP Basic and
+  Bearer credentials are still masked. A passphrase after its first word, a value shorter than four
   characters, JSON escaped twice, a lower-case `basic` credential and an object
   nested under a credential key are not.
 - A nested value too large to scan is left out and arrives as null.
