@@ -75,7 +75,8 @@ test('buildSessionPartsQuery selects all transcript columns for one session, wit
   assert.match(sql, /WHERE session_id = 'sess-1' AND/)
   assert.match(sql, /content_text IS NOT NULL AND content_text <> ''/)
   assert.match(sql, /part_type NOT IN \('tool_result'\)/)
-  assert.match(sql, /LIMIT 10001$/) // refuse oversize sessions instead of truncating them
+  // Newest first, one row past the budget: an oversized session is detected and still marked exactly.
+  assert.match(sql, /ORDER BY message_created_at DESC, part_id DESC LIMIT 10001$/)
 })
 
 test("buildSessionPartsQuery escapes a single quote in the session id (no injection surface)", () => {
@@ -87,7 +88,7 @@ test('buildSessionPartsQuery for a custom source is the bare anchor predicate (n
   const c = cfg({ source_dataset: 'my_logs', text_column: 'body', id_column: 'row_id', anchor_key_column: 'thread', require_text: false })
   const sql = buildSessionPartsQuery(c, 'T1')
   assert.match(sql, /SELECT thread, message_created_at, part_id, row_id, body FROM my_logs/)
-  assert.match(sql, /WHERE thread = 'T1' LIMIT 10001$/)
+  assert.match(sql, /WHERE thread = 'T1' ORDER BY message_created_at DESC, part_id DESC LIMIT 10001$/)
   assert.doesNotMatch(sql, /part_type/)
   assert.doesNotMatch(sql, /IS NOT NULL/)
 })
@@ -113,7 +114,7 @@ test('buildTranscript stitches ordered text and dedups provenance ids, skipping 
     srow({ ts: 2, part: 'p2', sid: 'A', msg: 'm1', text: '' }),     // empty. Skipped
     srow({ ts: 3, part: 'p3', sid: 'A', msg: 'm2', text: 'two' }),
   ]
-  const { text, keys } = buildTranscript(ordered, cfg())
+  const { text, keys } = buildTranscript(ordered, cfg()) ?? assert.fail('transcript within budget')
   assert.equal(text, 'one\ntwo')
   assert.deepEqual(keys, ['m1', 'm2'], 'message ids deduped across parts')
 })
@@ -319,6 +320,46 @@ test('runProposeTick extracts a whole session in one call, appends prospects, an
     assert.equal(tables.enrichment_prospects.length, 2)
     const marks = readState(stateDir).session_marks
     assert.deepEqual(marks.A, { ts: 2000, id: 'p2' }, 'mark advanced to the session latest part')
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true })
+  }
+})
+
+test('runProposeTick marks an oversized session without extracting it, and the rest of the tick goes on', async () => {
+  const stateDir = tmpStateDir()
+  try {
+    const source = [
+      srow({ ts: 1000, part: 'p1', sid: 'BIG', msg: 'm1', text: 'x'.repeat(1_500_000) }),
+      srow({ ts: 2000, part: 'p2', sid: 'BIG', msg: 'm2', text: 'y'.repeat(1_500_000) }),
+      srow({ ts: 3000, part: 'p3', sid: 'A', msg: 'm3', text: 'we will use redis' }),
+    ]
+    const candidates = [{ type: 'Decision', label: 'Use Redis', summary: 'cache', confidence: 0.9 }]
+    const { runtime, getCalls } = proposeRuntime({ cfg: cfg(), stateDir, source, candidates })
+
+    const r = await runProposeTick(runtime, { regime: 'backfill', sessionIds: ['BIG', 'A'] })
+
+    assert.equal(getCalls(), 1, 'no completion is spent on the oversized session')
+    assert.equal(r.sessions, 1)
+    const marks = readState(stateDir).session_marks
+    assert.deepEqual(marks.BIG, { ts: 2000, id: 'p2' }, 'the oversized session drains from the pool')
+    assert.deepEqual(marks.A, { ts: 3000, id: 'p3' })
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true })
+  }
+})
+
+test('runProposeTick skips a session past the part budget, though its transcript is small', async () => {
+  const stateDir = tmpStateDir()
+  try {
+    // The read stops one row past the budget, so the count is all that keeps a partial transcript out.
+    const source = Array.from({ length: 10_001 }, (_, i) => srow({ ts: 1000 + i, part: `p${i}`, sid: 'MANY', text: 'hi' }))
+    const { runtime, getCalls } = proposeRuntime({ cfg: cfg(), stateDir, source, candidates: [] })
+
+    const r = await runProposeTick(runtime, { regime: 'backfill', sessionIds: ['MANY'] })
+
+    assert.equal(getCalls(), 0, 'no completion on a partial session')
+    assert.equal(r.sessions, 0)
+    assert.deepEqual(readState(stateDir).session_marks.MANY, { ts: 11_000, id: 'p10000' }, 'marked at its newest part')
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true })
   }
