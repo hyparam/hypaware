@@ -151,8 +151,8 @@ Every row a collector uploads belongs to the collector's owner:
 
 Every member of the organization can read the `collectors` dataset, whatever
 the sharing setting: each collector's owner email, host name, labels, the
-managed configuration it last pulled, the token it joined with, and whether it
-was revoked. Revoked collectors stay listed, and so do the collectors of people
+managed configuration it last pulled, the ID of the token it joined with (never
+the token itself), and whether it was revoked. Revoked collectors stay listed, and so do the collectors of people
 who were removed from the organization, with the person's email if it was
 recorded on the collector before they left. A collector with no person as its
 owner has no email. To find one person's rows, see
