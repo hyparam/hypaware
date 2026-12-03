@@ -348,6 +348,23 @@ test('runProposeTick marks an oversized session without extracting it, and the r
   }
 })
 
+test('runProposeTick skips a session past the part budget, though its transcript is small', async () => {
+  const stateDir = tmpStateDir()
+  try {
+    // The read stops one row past the budget, so the count is all that keeps a partial transcript out.
+    const source = Array.from({ length: 10_001 }, (_, i) => srow({ ts: 1000 + i, part: `p${i}`, sid: 'MANY', text: 'hi' }))
+    const { runtime, getCalls } = proposeRuntime({ cfg: cfg(), stateDir, source, candidates: [] })
+
+    const r = await runProposeTick(runtime, { regime: 'backfill', sessionIds: ['MANY'] })
+
+    assert.equal(getCalls(), 0, 'no completion on a partial session')
+    assert.equal(r.sessions, 0)
+    assert.deepEqual(readState(stateDir).session_marks.MANY, { ts: 11_000, id: 'p10000' }, 'marked at its newest part')
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true })
+  }
+})
+
 test('runProposeTick is idempotent across ticks: re-extracting the same session appends no duplicate', async () => {
   const stateDir = tmpStateDir()
   try {
