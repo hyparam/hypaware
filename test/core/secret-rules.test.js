@@ -66,8 +66,13 @@ test('every format supported before the shared rules is still masked', () => {
     ['AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'), MASK],
     ['xo' + 'xb-' + string(24, ALNUM), MASK],
     ['Bearer ' + 'b'.repeat(32), MASK],
+    ['Basic ' + 'dXNlcjpwYXNzd29yZA==', MASK],
+    ['{"authorization":"Basic dXNlcjpwYXNzd29yZA=="}', `{"authorization":"${MASK}"}`],
     ['postgres://alice:private@db.example/db', MASK],
     ['password = hunter22', `password = ${MASK}`],
+    ['{"password":"hunter22"}', `{"password":"${MASK}"}`],
+    ['{"api_key": "hunter22"}', `{"api_key": "${MASK}"}`],
+    ['{\\"client_secret\\":\\"hunter22\\"}', `{\\"client_secret\\":\\"${MASK}\\"}`],
     ['-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----', MASK],
   ]
   for (const [secret, expected] of cases) assert.equal(redactSecretText(`[ ${secret} ]`), `[ ${expected} ]`, secret)

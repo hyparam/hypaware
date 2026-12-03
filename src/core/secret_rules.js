@@ -19,6 +19,8 @@ const PATTERNS = [
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10}[A-Za-z0-9-]*\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16}[A-Za-z0-9._~+/-]*=*/gi,
+  // HTTP Basic credentials: base64 of `user:password`.
+  /\bBasic\s+[A-Za-z0-9+/]{16}[A-Za-z0-9+/]*=*/g,
   // The user part, which may be empty, holds no `:`, so it has one possible
   // end. Letting it take `:` made the engine try every colon in a run as the
   // user/password split and rescan the rest each time, which is quadratic.
@@ -31,7 +33,10 @@ const PATTERNS = [
   // run and backtrack to its end each time, which is quadratic.
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g,
 ]
-const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)\s*[=:]\s*["']?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// The key may be quoted, as in JSON `"password": "..."`, or escaped JSON
+// `\"password\": \"...\"`, so a credential inside a column too large to walk
+// (or inside a JSON string) is still masked.
+const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
 
 /** @param {string} text */
 function privateKeys(text) {
@@ -227,7 +232,8 @@ function maskRandomTokens(text) {
 export function redactSecretText(text) {
   let result = privateKeys(text)
   for (const pattern of PATTERNS) result = result.replace(pattern, SECRET_MASK)
-  result = result.replace(ASSIGNMENT, (_, prefix) => prefix + SECRET_MASK)
+  // A value that ends in a backslash ends at an escaped quote: keep the escape.
+  result = result.replace(ASSIGNMENT, (match, prefix) => prefix + SECRET_MASK + (match.endsWith('\\') ? '\\' : ''))
   return maskRandomTokens(result)
 }
 

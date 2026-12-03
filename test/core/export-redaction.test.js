@@ -128,19 +128,19 @@ test('a sensitive file keeps only its row identity and argument path, not look-a
   }
 })
 
-test('the traversal budget refuses an over-wide container before walking it', () => {
-  const row = { raw_frame: Array(1_000_000).fill(null) }
+test('an over-wide container is dropped before walking it, and the rest of the row is kept', () => {
+  const row = { id: 'r', content_text: key, raw_frame: Array(1_000_000).fill(null) }
   const before = process.memoryUsage().heapUsed
-  assert.throws(() => createRowRedactor()(row), /traversal budget/)
+  assert.deepEqual(createRowRedactor()(row), { id: 'r', content_text: MASK, raw_frame: null })
   assert.ok(process.memoryUsage().heapUsed - before < 32 * 1024 * 1024)
 })
 
-test('a wide object with an early masked field is refused without copying it', () => {
+test('a wide object with an early masked field is dropped without copying it', () => {
   /** @type {Record<string, unknown>} */
   const frame = { password: 'secret-value' }
   for (let i = 0; i < 1_000_000; i++) frame[`k${i}`] = null
   const before = process.memoryUsage().heapUsed
-  assert.throws(() => createRowRedactor()({ raw_frame: frame }), /traversal budget/)
+  assert.equal(createRowRedactor()({ raw_frame: frame }).raw_frame, null)
   assert.ok(process.memoryUsage().heapUsed - before < 64 * 1024 * 1024)
 })
 
@@ -246,6 +246,23 @@ test('booted config reaches every export reader, keeps custom matches local, pre
   assert.equal((await Array.fromAsync(storage.readRows(table)))[0].content_text, `${MASK} company-alpha`)
 })
 
-test('oversized rows fail closed rather than skipping scanning', () => {
-  assert.throws(() => createRowRedactor()({ content_text: 'x'.repeat(9 * 1024 * 1024) }), /redaction row exceeds/)
+test('an oversized row is redacted as flat text, not refused', () => {
+  let overBudget = 0
+  const big = 'x'.repeat(9 * 1024 * 1024)
+  const redacted = createRowRedactor({}, false, { overBudget() { overBudget++ } })({ id: 'r', content_text: `${big} ${key}`, model: 'm' })
+  assert.equal(overBudget, 1)
+  assert.deepEqual(redacted, { id: 'r', content_text: `${big} ${MASK}`, model: 'm' })
+})
+
+test('an oversized row gets custom patterns in a worker sized to it', async () => {
+  const redactor = createExportRedactor({ custom_patterns: [{ pattern: 'company-[a-z]+' }] })
+  try {
+    const big = 'x'.repeat(40 * 1024 * 1024)
+    const redacted = await redactor.redact({ id: 'r', content_text: `company-alpha ${big} ${key}` })
+    assert.equal(redacted.content_text, `${MASK} ${big} ${MASK}`)
+    // Ordinary rows still go through the shared worker afterwards.
+    assert.equal((await redactor.redact({ id: 's', content_text: 'company-beta' })).content_text, MASK)
+  } finally {
+    await redactor.close()
+  }
 })

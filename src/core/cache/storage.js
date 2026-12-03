@@ -838,6 +838,8 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
         }
       } finally {
         await redactor.close()
+        const overBudget = redactor.overBudgetRows()
+        if (overBudget > 0) logger.warn('cache.export_redaction_over_budget', { [Attr.DATASET]: dataset, row_count: overBudget })
       }
       // Per-partition aggregate on the export read; cwds are hashed, never raw
       // paths in dev telemetry (LLP 0080 #telemetry). Emitted only when the scan
