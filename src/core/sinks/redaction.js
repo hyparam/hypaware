@@ -95,27 +95,28 @@ function sensitivePathIn(object) {
 }
 
 /**
- * The record-time fallback for one column past its traversal budget. It is
- * still written, read as flat text: a string gets the text rules once, a
+ * The fallback for one column past its traversal budget, on both seams. It
+ * is still written, read as flat text: a string gets the text rules once, a
  * hidden file's content and a credential key's value are masked (hidden
  * tool_args keep only their path keys), and a nested value the walk could
  * not finish is dropped.
  * @param {string} key
  * @param {unknown} value
  * @param {boolean} hide
+ * @param {(text: string) => string} redactText
  */
-function redactFlatColumn(key, value, hide) {
+function redactFlatColumn(key, value, hide, redactText) {
   if (hide && key === 'tool_args') {
     const args = objectValue(value)
     if (!args) return typeof value === 'string' ? MASK : null
     /** @type {Record<string, unknown>} */
     const kept = {}
     for (const name in args) {
-      if (Object.hasOwn(args, name)) kept[name] = PATH_KEYS.has(name) && typeof args[name] === 'string' ? redactSecretText(args[name]) : MASK
+      if (Object.hasOwn(args, name)) kept[name] = PATH_KEYS.has(name) && typeof args[name] === 'string' ? redactText(args[name]) : MASK
     }
     return typeof value === 'string' ? JSON.stringify(kept) : kept
   }
-  if (typeof value === 'string') return hide ? MASK : redactSecretText(value)
+  if (typeof value === 'string') return hide ? MASK : redactText(value)
   if (value && typeof value === 'object' && !ArrayBuffer.isView(value)) return null
   return value
 }
@@ -127,15 +128,21 @@ function redactFlatColumn(key, value, hide) {
  * contents or path.
  * @param {ExportRedactionConfig} [config]
  * @param {boolean} [customOnly] Internal worker mode: built-ins already ran before IPC.
- * @param {{ overBudget(): void }} [record] Record-time mode (LLP 0568): a read
- *   with no known path is kept, and a row past the budget is written instead
- *   of refused, each column walked on its own budget and a column past it
- *   redacted as flat text. Both are irreversible at record time; export
- *   still applies the conservative rules.
+ * @param {{ record?: boolean, overBudget?(): void }} [options] `record` is
+ *   record-time mode (LLP 0568): a read with no known path is kept, which is
+ *   irreversible there, while export masks it conservatively. `overBudget` is
+ *   told when a row is past the budget and degrades to the per-column walk.
  */
-export function createRowRedactor(config = {}, customOnly = false, record) {
+export function createRowRedactor(config = {}, customOnly = false, options = {}) {
+  const record = options.record === true
   const custom = (config.custom_patterns ?? []).map(({ pattern, flags = '' }) => new RegExp(pattern, flags.includes('g') ? flags : flags + 'g'))
   const toolPaths = new Map()
+  /** @param {string} text */
+  const redactText = text => {
+    let result = customOnly ? text : redactSecretText(text)
+    for (const pattern of custom) result = result.replace(pattern, MASK)
+    return result
+  }
 
   /**
    * @template {Record<string, unknown>} T
@@ -192,10 +199,7 @@ export function createRowRedactor(config = {}, customOnly = false, record) {
           }
         }
         if (hide && mode !== 'path') return MASK
-        let result = value
-        if (!customOnly) result = redactSecretText(result)
-        for (const pattern of custom) result = result.replace(pattern, MASK)
-        return result
+        return redactText(value)
       }
       if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return value
       // Refuse an over-wide array before walking it, and walk without
@@ -227,23 +231,23 @@ export function createRowRedactor(config = {}, customOnly = false, record) {
       for (const [key, changed] of changes) copy[key] = changed
       return copy
     }
-    if (!record) return /** @type {T} */ (visit(row, mask, 0))
     try {
       return /** @type {T} */ (visit(row, mask, 0))
     } catch (error) {
       if (!isBudgetError(error)) throw error
-      record.overBudget()
+      options.overBudget?.()
     }
+    // @ref LLP 0634#degrade [implements]: no row is refused for size, on either seam
     // Past the budget, each column is walked again on its own budget, so only
     // a column too large to walk degrades to flat text and the rest of the
     // row (usage, attributes, markers) is kept as the full walk would keep it.
-    const hide = mask || sensitivePathIn(row) || sensitivePathIn(objectValue(row.input ?? row.arguments ?? row.args))
+    const hide = mask || (!customOnly && (sensitivePathIn(row) || sensitivePathIn(objectValue(row.input ?? row.arguments ?? row.args))))
     /** @type {[string, unknown][] | undefined} */
     let changes
     for (const key in row) {
       if (!Object.hasOwn(row, key) || isExportIdentityColumn(key) || preserve?.has(key)) continue
       const value = row[key]
-      const hideKey = (hide && !keptUnderFileMask(key)) || CREDENTIAL_KEYS.test(key)
+      const hideKey = (hide && !keptUnderFileMask(key)) || (!customOnly && CREDENTIAL_KEYS.test(key))
       nodes = 0
       bytes = 0
       let changed
@@ -251,7 +255,7 @@ export function createRowRedactor(config = {}, customOnly = false, record) {
         changed = visit(value, hideKey, 1, key === 'tool_args' ? 'args' : undefined)
       } catch (error) {
         if (!isBudgetError(error)) throw error
-        changed = redactFlatColumn(key, value, hideKey)
+        changed = redactFlatColumn(key, value, hideKey, redactText)
       }
       if (changed !== value) (changes ??= []).push([key, changed])
     }
@@ -272,7 +276,7 @@ export function createRowRedactor(config = {}, customOnly = false, record) {
  */
 export function createRecordRedactor() {
   let overBudget = 0
-  const redactRow = createRowRedactor({}, false, { overBudget() { overBudget++ } })
+  const redactRow = createRowRedactor({}, false, { record: true, overBudget() { overBudget++ } })
   /**
    * @param {Record<string, unknown>[]} rows
    * @param {Set<Record<string, unknown>>} [done] rows already redacted, passed through
@@ -295,51 +299,96 @@ export function createRecordRedactor() {
   }
 }
 
+/** @param {ExportRedactionConfig} config @param {number} heapMb */
+function startWorker(config, heapMb) {
+  const worker = new Worker(new URL('./redaction_worker.js', import.meta.url), {
+    workerData: config, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: heapMb },
+  })
+  // Keep an idle-worker error from becoming an uncaught process error.
+  worker.on('error', () => {})
+  return worker
+}
+
+/**
+ * Upper bound on the UTF-16 bytes a row carries into the worker. After the
+ * built-in pass a column past the budget is flat text, and a nested column
+ * was walked within it.
+ * @param {Record<string, unknown>} row
+ */
+function rowTextBytes(row) {
+  let bytes = 0
+  for (const key in row) {
+    const value = row[key]
+    if (typeof value === 'string') bytes += value.length * 2
+    else if (value && typeof value === 'object') bytes += MAX_BYTES
+  }
+  return bytes
+}
+
+/**
+ * @template {Record<string, unknown>} T
+ * @param {Worker} current
+ * @param {T} prepared
+ * @param {number} deadlineMs
+ * @returns {Promise<T>}
+ */
+function redactInWorker(current, prepared, deadlineMs) {
+  return new Promise((resolve, reject) => {
+    /** @param {string | undefined} error @param {T} [result] */
+    const finish = (error, result) => {
+      clearTimeout(timer)
+      current.removeListener('message', onMessage)
+      current.removeListener('error', onError)
+      current.removeListener('exit', onExit)
+      if (error) reject(new Error(error))
+      else resolve(/** @type {T} */ (result))
+    }
+    /** @param {{ ok: boolean, changes: [string, unknown][] }} result */
+    const onMessage = result => result.ok
+      ? finish(undefined, result.changes.length ? { ...prepared, ...Object.fromEntries(result.changes) } : prepared)
+      : finish('export redaction failed')
+    const onError = () => finish('export redaction worker failed')
+    const onExit = () => finish('export redaction worker stopped')
+    const timer = setTimeout(() => {
+      finish('export redaction timed out; no unredacted fallback is permitted')
+      void current.terminate()
+    }, deadlineMs)
+    current.once('message', onMessage)
+    current.once('error', onError)
+    current.once('exit', onExit)
+    try { current.postMessage(prepared) } catch { finish('export redaction could not serialize row') }
+  })
+}
+
 /**
  * @param {ExportRedactionConfig} [config]
  * @ref LLP 0503#custom-regex [implements]: user expressions run off the event loop with a hard deadline; failure stops export
  */
 export function createExportRedactor(config = {}) {
-  const builtin = createRowRedactor()
+  let over = false
+  const builtin = createRowRedactor({}, false, { overBudget() { over = true } })
   /** @type {Worker | undefined} */
   let worker
   return {
     /** @template {Record<string, unknown>} T @param {T} row @returns {Promise<T>} */
     async redact(row) {
-      if (!config.custom_patterns?.length) return builtin(row)
-      // Enforce the row budget and apply built-ins before structured cloning.
+      over = false
+      // Apply built-ins, and degrade an over-budget row, before structured cloning.
       const prepared = builtin(row)
-      if (!worker) {
-        worker = new Worker(new URL('./redaction_worker.js', import.meta.url), {
-          workerData: config, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 64 },
-        })
-        // Keep an idle-worker error from becoming an uncaught process error.
-        worker.on('error', () => {})
-      }
-      const current = worker
-      return new Promise((resolve, reject) => {
-        const finish = (error, result) => {
-          clearTimeout(timer)
-          current.removeListener('message', onMessage)
-          current.removeListener('error', onError)
-          current.removeListener('exit', onExit)
-          if (error) reject(new Error(error))
-          else resolve(result)
+      if (!config.custom_patterns?.length) return prepared
+      if (over) {
+        // @ref LLP 0634#custom-oversized [implements]: a one-off worker sized to the row
+        const bytes = rowTextBytes(prepared)
+        const mib = bytes / (1024 * 1024)
+        const big = startWorker(config, 64 + Math.ceil(mib * 4))
+        try {
+          return await redactInWorker(big, prepared, 1000 * Math.ceil(bytes / MAX_BYTES))
+        } finally {
+          await big.terminate()
         }
-        const onMessage = result => result.ok
-          ? finish(undefined, result.changes.length ? { ...prepared, ...Object.fromEntries(result.changes) } : prepared)
-          : finish('export redaction failed')
-        const onError = () => finish('export redaction worker failed')
-        const onExit = () => finish('export redaction worker stopped')
-        const timer = setTimeout(() => {
-          finish('export redaction timed out; no unredacted fallback is permitted')
-          void current.terminate()
-        }, 1000)
-        current.once('message', onMessage)
-        current.once('error', onError)
-        current.once('exit', onExit)
-        try { current.postMessage(prepared) } catch { finish('export redaction could not serialize row') }
-      })
+      }
+      worker ??= startWorker(config, 64)
+      return redactInWorker(worker, prepared, 1000)
     },
     async close() { await worker?.terminate() },
   }
