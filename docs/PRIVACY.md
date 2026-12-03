@@ -127,6 +127,12 @@ view a member's dashboard as that member sees it, read-only and for at most
 an hour at a time. Each such session is recorded in that org's audit trail
 under the operator's name, with the reason they gave.
 
+In HypAware Cloud, each synced row belongs to the owner of the collector that
+uploaded it. Every member of your organization can see every collector with
+its owner's email and host name, including revoked collectors and those of
+people who were removed from the organization. See
+[collectors and who owns them](TEAM_SETUP.md#collectors-and-who-owns-them).
+
 Enrollment also enables [product telemetry](#product-telemetry) for the
 organization unless you saved a preference. It is separate from session recordings.
 

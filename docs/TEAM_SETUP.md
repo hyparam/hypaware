@@ -131,6 +131,44 @@ request one follow-up run rather than building a queue of exports.
 For timeouts, unresolved warnings and retained error history, see
 [export troubleshooting](TROUBLESHOOTING.md#an-export-or-team-sync-is-missing).
 
+## Collectors and who owns them
+
+Each enrolled HypAware install is a collector, with its own collector ID: the
+`gateway_id` column on every synced row, shown as **Collector ID** in the
+dashboard. One host can run several collectors: a different person who signs
+in on the same machine gets a collector of their own.
+
+Every row a collector uploads belongs to the collector's owner:
+
+- Signed in with `hyp remote login`, or with **Sync to the cloud** in
+  `hyp setup`: the person who signed in.
+- Joined with a CI enrollment token from `hyp remote mint`: the person who
+  minted it.
+- Joined with a service-account token (`hsa_`): the service account, not a
+  person.
+- Joined with a bootstrap token from Hyparam: no owner, unless Hyparam has
+  assigned the collector to a member.
+
+Every member of the organization can read the `collectors` dataset, whatever
+the sharing setting: each collector's owner email, host name, labels, the
+managed configuration it last pulled, the token it joined with, and whether it
+was revoked. Revoked collectors stay listed, and so do the collectors of people
+who were removed from the organization, with the person's email if it was
+recorded on the collector before they left. A collector with no person as its
+owner has no email. To find one person's rows, see
+[queries](QUERYING.md#find-one-persons-rows).
+
+A collector signed in as a person should collect only that person's work.
+Traffic that reaches its AI gateway or OpenTelemetry listener from other
+people is attributed to the signed-in person, so `hyp status` warns when either
+listener is bound beyond this machine (see
+[troubleshooting](TROUBLESHOOTING.md#a-collector-listens-beyond-this-machine)).
+For a shared collector, join with a service-account token instead (see
+[CI and headless deployment](integrations/ci-and-headless.md#collect-as-an-organization-service-account)).
+On a machine with several user accounts, the other accounts can also reach a
+listener bound to `127.0.0.1`, and their traffic is attributed to the
+collector's owner.
+
 ## Manage remote access
 
 ```sh
