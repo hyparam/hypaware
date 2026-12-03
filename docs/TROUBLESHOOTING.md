@@ -47,6 +47,9 @@ hyp cache status
    `hyp attach CLIENT --dry-run` and `hyp attach CLIENT`.
 3. Check the daemon is running. Use `hyp daemon start` for an installed service,
    or follow [headless setup](integrations/ci-and-headless.md) when there is no service manager.
+   If `hyp status` says the installed service starts a program that no longer
+   exists, for example after a Node.js upgrade, run `hyp daemon install` to
+   rewrite the service file with the node and hyp on this machine now.
 4. Start a new client process and complete a turn so it uses the managed settings.
    Ollama attach enables recording and prints recipes without editing client files
    or shell/service `OLLAMA_HOST`; use its
@@ -85,7 +88,7 @@ below, show in `hyp status --json` as the `goose` entry's `health.message`.
 | `failed to open goose sessions.db at <path>` | The file exists but SQLite could not open it, for example because it is damaged. Check that Goose itself can still open its sessions. |
 | `database busy, retrying next poll` | Goose was writing when HypAware read. It retries on the next poll; if this persists, check for a stuck Goose process. |
 | `goose sessions.db has no <table>.<column> column` | Your Goose version uses a database schema this HypAware release does not support. Nothing is recorded until you upgrade HypAware to a release that supports it. |
-| `goose source requires Node >= 22.12` | Goose capture reads the database with Node's built-in SQLite. Upgrade the Node.js that runs HypAware, then run `hyp daemon restart`. |
+| `goose source requires Node >= 22.12` | Goose capture reads the database with Node's built-in SQLite. Upgrade the Node.js that runs HypAware, then run `hyp daemon install` so the installed service starts the new Node.js; `hyp daemon restart` can keep the old one. |
 | `no goose installation detected at <path>` | HypAware found no database at that path. If you set `GOOSE_PATH_ROOT` or keep the database elsewhere, set `sessions_db` as shown on the [Goose page](integrations/goose.md#use-a-different-database-location), then run `hyp daemon restart`. Sessions from Goose before 1.10.0 are not supported. |
 | `polling <path> every 60000ms, no sessions yet` | Capture is ready. Finish a Goose turn and wait up to a minute. |
 
@@ -143,7 +146,7 @@ entry's `health.message`.
 | `mastracode database busy, retrying next poll` | Mastra Code was writing when HypAware read. It retries on the next poll; if this persists, check for a stuck Mastra Code process. |
 | `mastra.db has no <table> table` or `mastra.db has no <table>.<column> column` | Your Mastra Code version uses a database schema this HypAware release does not support. Nothing is recorded until you upgrade HypAware to a release that supports it. |
 | `SQLite <version> cannot read Mastra Code's JSONB metadata (needs 3.45 or newer)` | The Node.js that runs HypAware has a built-in SQLite too old to read Mastra Code's thread metadata. Upgrade that Node.js, then run `hyp daemon restart`. |
-| `mastracode source requires Node >= 22.13 (node:sqlite builtin not available)` | Mastra Code capture reads the database with Node's built-in SQLite. Upgrade the Node.js that runs HypAware, then run `hyp daemon restart`. |
+| `mastracode source requires Node >= 22.13 (node:sqlite builtin not available)` | Mastra Code capture reads the database with Node's built-in SQLite. Upgrade the Node.js that runs HypAware, then run `hyp daemon install` so the installed service starts the new Node.js; `hyp daemon restart` can keep the old one. |
 | `MASTRA_DB_URL is set; remote stores are not supported` | Mastra Code writes to a remote Turso or Postgres store, which HypAware cannot read. Nothing is recorded while `MASTRA_DB_URL` is set in the daemon's environment. |
 | `mastracode poll failed: <kind>` | HypAware retries on the next poll. If it persists, run `hyp daemon restart`. |
 | `session exclusions could not be read`, `session exclusions could not be loaded`, or `Session exclusions could not be loaded; capture is disabled. ...` | HypAware could not read its saved session exclusions under `<HYP_HOME>/hypaware/session-ignores/`, so it records nothing rather than risk recording an ignored thread. `hyp backfill mastracode` fails with `Mastra Code session exclusions are unreadable` for the same reason. Check that the daemon's user can read that directory and its files, then run `hyp daemon restart`. |
