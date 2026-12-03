@@ -34,6 +34,7 @@ export {
 export { withFileLock } from './file_lock.js'
 export { openBrowser } from './open_browser.js'
 export { canonicalOrigin } from '../remote/builtin_remotes.js'
+export { machineIdPathForPlugin, machineName, machineNameAsync, readOrCreateMachineId } from '../remote/machine_identity.js'
 export {
   isServiceStopCode,
   readKeptServiceToken,

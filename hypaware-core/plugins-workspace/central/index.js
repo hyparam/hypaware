@@ -2,6 +2,8 @@
 
 import path from 'node:path'
 
+import { machineIdPathForPlugin } from 'hypaware/core/util'
+
 import { createHeldDatasetStore } from '../../../src/core/sinks/held_datasets.js'
 import { createInstanceWatermarkStore, instanceWatermarkStateDir } from '../../../src/core/sinks/incremental.js'
 
@@ -57,6 +59,7 @@ export async function activate(ctx) {
         centralUrl: config.url,
         bootstrapToken: config.identity.bootstrap_token,
         persistedPath,
+        machineIdPath: machineIdPathForPlugin(sinkCtx.paths.stateDir, '@hypaware/central'),
         log: sinkCtx.log,
       })
       const source = await identityClient.acquire()

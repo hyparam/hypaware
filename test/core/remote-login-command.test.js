@@ -1056,9 +1056,15 @@ test('the host label defaults to the machine hostname and --host overrides it (L
 
   await runRemoteLogin(['prod'], ctx, { login })
   assert.equal(seen.host, os.hostname())
+  // @ref LLP 0630#wire [tests]: every sign-in from one install names the same machine id
+  const machineId = seen.machineId
+  assert.match(machineId, /^col-[0-9a-f-]{36}$/)
+  assert.ok(seen.machineName)
 
   await runRemoteLogin(['prod', '--host', 'lab-box'], ctx, { login })
   assert.equal(seen.host, 'lab-box')
+  assert.equal(seen.machineName, 'lab-box')
+  assert.equal(seen.machineId, machineId)
 })
 
 test('--host as the last arg with no value is a usage error', async () => {

@@ -174,6 +174,7 @@ All paths below are relative to `HYP_HOME`:
 | --- | --- |
 | `hypaware-config.json` | Local configuration |
 | `hypaware/config-control/` | Central enrollment and managed configuration |
+| `hypaware/machine.json` | This machine's random ID, which keeps it one host on your organization's server across updates and re-joins; `hyp leave` keeps it |
 | `hypaware/cache/` | Local query cache |
 | `hypaware/plugins/` | Per-plugin state |
 | `hypaware/sinks/` | Export progress and retained failure diagnostics |

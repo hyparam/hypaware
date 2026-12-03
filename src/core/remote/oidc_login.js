@@ -44,6 +44,8 @@ const FINISHING_LABEL = 'Finishing the sign-in...'
  *   identityBase: string,
  *   org?: string,
  *   host?: string,
+ *   machineId?: string,
+ *   machineName?: string,
  *   noBrowser?: boolean,
  *   openBrowser?: typeof defaultOpenBrowser,
  *   fetchImpl?: typeof fetch,
@@ -63,6 +65,8 @@ export async function loginWithBrowser({
   identityBase,
   org,
   host,
+  machineId,
+  machineName,
   noBrowser = false,
   openBrowser = defaultOpenBrowser,
   fetchImpl,
@@ -143,7 +147,7 @@ export async function loginWithBrowser({
     // bounds its /token POST at 30s, and a wedged endpoint spends all of it
     // here. So it gets its own phase, announced in each lane the way the poll
     // above is, rather than a cleared spinner and a blank terminal.
-    const redeem = () => exchangeCode({ identityBase, code, codeVerifier: verifier, host, fetchImpl })
+    const redeem = () => exchangeCode({ identityBase, code, codeVerifier: verifier, host, machineId, machineName, fetchImpl })
     if (!compact) print(FINISHING_LABEL)
     const session = compact
       ? await withSpinner({ stdout, env, label: FINISHING_LABEL }, redeem)

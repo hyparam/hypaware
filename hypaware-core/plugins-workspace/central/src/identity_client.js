@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import { centralLifetime, readCentralJson, readErrorDetail, readStopCode } from './backoff.js'
 
-import { atomicWriteJsonSync, canonicalOrigin, isPlainObject, readKeptServiceToken, serviceTokenPath, sha256Hex, writeKeptServiceToken } from 'hypaware/core/util'
+import { atomicWriteJsonSync, canonicalOrigin, isPlainObject, machineNameAsync, readKeptServiceToken, readOrCreateMachineId, serviceTokenPath, sha256Hex, writeKeptServiceToken } from 'hypaware/core/util'
 
 /**
  * @import fsp from 'node:fs/promises'
@@ -70,6 +70,7 @@ export class IdentityClient {
    *   centralUrl: string,
    *   bootstrapToken?: string,
    *   persistedPath: string,
+   *   machineIdPath?: string,
    *   fetchFn?: typeof fetch,
    *   now?: () => number,
    *   log?: PluginLogger,
@@ -89,6 +90,8 @@ export class IdentityClient {
     this.bootstrapToken = opts.bootstrapToken
     /** @type {string} */
     this.persistedPath = opts.persistedPath
+    /** @type {string | undefined} */
+    this.machineIdPath = opts.machineIdPath
     /** @type {typeof fetch} */
     this.fetchFn = opts.fetchFn ?? fetch
     /** @type {() => number} */
@@ -299,7 +302,13 @@ export class IdentityClient {
       )
     }
     const url = joinUrl(this.centralUrl, '/v1/identity/bootstrap')
-    const body = JSON.stringify({ bootstrap_token: token })
+    // @ref LLP 0630#wire [implements]: a join names the machine too, so a second exchange of one token lands on the gateway the first one made
+    const body = JSON.stringify({
+      bootstrap_token: token,
+      ...(this.machineIdPath
+        ? { machine_id: readOrCreateMachineId(this.machineIdPath), labels: { hostname: await machineNameAsync() } }
+        : {}),
+    })
 
     let response
     try {
