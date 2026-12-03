@@ -65,10 +65,10 @@ export async function runProposeTick(runtime, opts = {}) {
       /** @type {Record<string, SessionMark>} */
       const newMarks = {}
       let extracted = 0
+      let oversized = 0
       for (const sid of sessionIds) {
         if (opts.deadlineMs && Date.now() > opts.deadlineMs) break
         const partRows = await runSql(runtime, buildSessionPartsQuery(cfg, sid))
-        if (partRows.length > MAX_SESSION_PARTS) throw new Error('enrichment session exceeds 10000-part budget')
         const ordered = orderSessionParts(partRows, cfg)
         if (ordered.length === 0) continue
         const mark = sessionMark(ordered, cfg)
@@ -82,8 +82,15 @@ export async function runProposeTick(runtime, opts = {}) {
           if (prev && cmpMark(mark, prev) <= 0) continue
         }
 
-        const { text } = buildTranscript(ordered, cfg)
-        if (text) {
+        // An oversized session is marked without extraction, so it drains from
+        // the pool. Refusing it by throwing failed the whole tick and selected
+        // it first again on every tick, discarding the completions already paid
+        // for. The parts query reads newest first, so the mark is still exact.
+        const text = partRows.length > MAX_SESSION_PARTS ? undefined : buildTranscript(ordered, cfg)?.text
+        if (text === undefined) {
+          oversized++
+          runtime.log?.warn('enrich.propose_session_oversized', { session_id: sid, parts: partRows.length })
+        } else if (text) {
           const result = await getCompletion(runtime).complete(
             buildProposeRequest({ text, model: p.t1_model, maxTokens: t1MaxTokens(p), maxCandidates: Math.min(p.max_candidates, MAX_CANDIDATES) }),
             { signal: opts.signal }
@@ -123,6 +130,7 @@ export async function runProposeTick(runtime, opts = {}) {
 
       span.setAttribute('candidate_sessions', sessionIds.length)
       span.setAttribute('sessions_extracted', extracted)
+      span.setAttribute('sessions_oversized', oversized)
       span.setAttribute('sessions_marked', advanced.length)
       span.setAttribute('prospects_written', newRows.length)
       return { regime, candidates: sessionIds.length, sessions: extracted, prospects: newRows.length }
@@ -216,8 +224,9 @@ export function buildSessionAggregateQuery(cfg) {
 }
 
 /**
- * Read one full session or refuse it when it exceeds the part budget. The
- * extra row detects overflow; a partial transcript is never submitted. The shared content filter
+ * Read one full session, newest first, with one row past the part budget to
+ * detect overflow. An overflowing session is not extracted (a partial
+ * transcript is never submitted), and its newest rows still give its mark. The shared content filter
  * keeps the proposer on signal, and the anchor value is `sqlQuote`'d (the only
  * interpolated value; column names are validated identifiers). Ordering is done
  * in JS ({@link orderSessionParts}) so the watermark and transcript are computed
@@ -230,7 +239,7 @@ export function buildSessionAggregateQuery(cfg) {
 export function buildSessionPartsQuery(cfg, sessionId) {
   const cols = [...new Set([cfg.anchor_key_column, cfg.timestamp_column, cfg.tiebreak_column, cfg.id_column, cfg.text_column])]
   const clauses = [`${cfg.anchor_key_column} = '${sqlQuote(sessionId)}'`, ...contentFilterClauses(cfg)]
-  return `SELECT ${cols.join(', ')} FROM ${cfg.source_dataset} WHERE ${clauses.join(' AND ')} LIMIT ${MAX_SESSION_PARTS + 1}`
+  return `SELECT ${cols.join(', ')} FROM ${cfg.source_dataset} WHERE ${clauses.join(' AND ')} ORDER BY ${cfg.timestamp_column} DESC, ${cfg.tiebreak_column} DESC LIMIT ${MAX_SESSION_PARTS + 1}`
 }
 
 /**
@@ -266,7 +275,7 @@ export function orderSessionParts(rows, cfg) {
  *
  * @param {Record<string, unknown>[]} orderedRows
  * @param {EnrichConfig} cfg
- * @returns {{ text: string, keys: string[] }}
+ * @returns {{ text: string, keys: string[] } | undefined} undefined past the character budget: a partial transcript is never submitted
  */
 export function buildTranscript(orderedRows, cfg) {
   let text = ''
@@ -274,7 +283,7 @@ export function buildTranscript(orderedRows, cfg) {
   const keys = new Set()
   for (const r of orderedRows) {
     const t = textField(r[cfg.text_column])
-    if (text.length + t.length + 1 > MAX_TRANSCRIPT_CHARS) throw new Error('enrichment transcript exceeds 2000000-character budget')
+    if (text.length + t.length + 1 > MAX_TRANSCRIPT_CHARS) return undefined
     if (t) text += (text ? '\n' : '') + t
     const idVal = strField(r[cfg.id_column])
     if (idVal) keys.add(idVal)

@@ -95,7 +95,7 @@ test('unmatched and ambiguous claim evidence fails closed; oversized transcripts
   assert.equal(evidenceKeys(source, 'invented quote', cfg), null)
   assert.equal(evidenceKeys(source, '', cfg), null)
   assert.equal(evidenceKeys([...source, { ...source[60], part_id: 'another-part' }], quote, cfg), null)
-  assert.throws(() => buildTranscript([{ content_text: 'x'.repeat(2_000_001) }], cfg), /budget/)
+  assert.equal(buildTranscript([{ content_text: 'x'.repeat(2_000_001) }], cfg), undefined)
 })
 
 test('same-batch claims for one item retain distinct evidence locators', async () => {
