@@ -35,6 +35,9 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
 - JSON encoding only. Protobuf and gRPC requests are refused.
 - The receiver binds loopback (`127.0.0.1`) by default, so exporters run on the
   same host. The `@hypaware/otel` plugin's `listen_host` setting can bind another
-  address.
+  address. On a collector signed in as a person, telemetry from other people
+  through that address is attributed to that person, and `hyp status` warns
+  (see [troubleshooting](../TROUBLESHOOTING.md#a-collector-listens-beyond-this-machine)).
+  Other user accounts on the same machine can reach the loopback receiver too.
 - Attributes are stored as JSON and not interpreted: there is no session, token,
   or cost view for this data.

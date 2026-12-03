@@ -224,8 +224,8 @@ hyp sql "select date, client_name, count(*) as user_rows,
 ```
 
 A day with user rows but no typed turns most likely predates the label. On a
-remote target, add `gateway_id` to the grouping to find the machines that have
-not upgraded.
+remote target, add `gateway_id` to the grouping to find the collectors that
+have not upgraded.
 
 For those days, estimate Claude Code typed turns from the text. This keeps
 main-thread rows and drops the common injected prefixes:
@@ -313,6 +313,28 @@ permissions; query it directly to establish what is available. To see a remote
 dataset's columns, add `--remote` to `hyp query schema`, which resolves the
 target the same way `hyp sql` does. The remote enforces visibility and
 rejects `--include-local-only`.
+
+## Find one person's rows
+
+On a remote target, each row's `gateway_id` names the collector that uploaded
+it, and the server's `collectors` dataset names that collector's owner. Join the
+two to filter by person:
+
+<!-- agent: Use HypAware to count each person's sessions on our team's server since 2026-11-01 by joining ai_gateway_messages to collectors. Over MCP, run the same SQL with query_sql. -->
+```sh
+hyp sql "select c.email, count(distinct m.session_id) as sessions
+  from ai_gateway_messages m
+  join collectors c on m.gateway_id = c.gateway_id
+  where m.date >= '2026-11-01'
+  group by c.email
+  order by sessions desc" --remote team --format markdown
+```
+
+Add `where c.email = 'alice@example.com'` to read one person's rows. A
+collector joined with a service-account token has no email; its `account_id`
+names the service account instead. A collector with no owner has neither. The `user_id` column on `ai_gateway_messages` is the AI
+provider's account ID, not a HypAware member, and is empty on many rows. See
+[collectors and who owns them](TEAM_SETUP.md#collectors-and-who-owns-them).
 
 ## Follow relationships in the activity graph
 

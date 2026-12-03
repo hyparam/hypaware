@@ -464,6 +464,25 @@ set it where the login session environment is built: an
 restart the daemon again. A foreground `hyp daemon run` takes the environment of
 the shell that started it, so it needs neither step.
 
+## A collector listens beyond this machine
+
+`hyp status` warns, and the daemon log records `daemon.shared_listener` at
+start, when this collector is signed in as a person and its AI gateway or
+OpenTelemetry listener is bound to an address other than this machine's
+loopback:
+
+```text
+listening beyond this machine (<source> on <address>): traffic from other people through it is attributed to the signed-in person
+```
+
+Every row the collector uploads belongs to the person who signed in (see
+[collectors and who owns them](TEAM_SETUP.md#collectors-and-who-owns-them)).
+The listener keeps running. To fix it, bind the listener to `127.0.0.1`, or run
+the shared collector with a
+[service-account token](integrations/ci-and-headless.md#collect-as-an-organization-service-account).
+Collectors joined with a CI enrollment token, a service-account token or a
+bootstrap token do not get this warning.
+
 ## Find diagnostic logs
 
 With the default `HYP_HOME`, start with the structured log at
