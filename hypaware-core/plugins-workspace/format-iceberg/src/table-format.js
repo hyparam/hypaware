@@ -103,6 +103,8 @@ function buildSink(ctx) {
             let partitionsExported = 0
             /** @type {QueryPartition[]} */
             const failures = []
+            /** @type {string | undefined} */
+            let firstError
 
             for (const [dataset, partitions] of grouped) {
               try {
@@ -121,6 +123,9 @@ function buildSink(ctx) {
                 for (const partition of partitions) failures.push(partition)
                 const errorKind = readErrorKind(err) ?? 'iceberg_commit_failed'
                 const message = err instanceof Error ? err.message : String(err)
+                // The caller may not see this plugin's log, so the reason also
+                // rides the result: a bare 'failed' cannot be diagnosed.
+                firstError ??= `${dataset}: ${errorKind}: ${message}`
                 log.warn('iceberg.export_dataset.failed', {
                   hyp_plugin: PLUGIN_NAME,
                   hyp_sink_instance: ctx.name,
@@ -145,6 +150,7 @@ function buildSink(ctx) {
               partitionsExported,
               bytesWritten,
               retryPartitions: failures.length > 0 ? failures : undefined,
+              ...(firstError === undefined ? {} : { error: firstError }),
             }
           } catch (err) {
             const errorKind = readErrorKind(err) ?? 'iceberg_commit_failed'
