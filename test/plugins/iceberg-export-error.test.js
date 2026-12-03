@@ -28,10 +28,9 @@ test('an export that fails reading its rows returns the reason, not only the sta
     const cacheRoot = path.join(baseDir, 'cache')
     await fs.mkdir(cacheRoot, { recursive: true })
     const storage = createQueryStorageService({ cacheRoot })
-    // Past the export redactor's text budget, so reading the row for export throws.
     await storage.appendRows(storage.cacheTablePath(DATASET), /** @type {any} */ (COLUMNS), [
-      { id: 1n, content_text: 'small' },
-      { id: 2n, content_text: 'x'.repeat(9 * 1024 * 1024) },
+      { id: 1n, content_text: 'first' },
+      { id: 2n, content_text: 'second' },
     ])
     await storage.flushAll({ force: true })
     const [partition] = await storage.discoverCachePartitions({ datasets: [DATASET] })
@@ -45,7 +44,16 @@ test('an export that fails reading its rows returns the reason, not only the sta
       log: { debug: noop, info: noop, warn: noop, error: noop },
       sinkInstanceConfig: { schedule: '* * * * *' },
       query: { listDatasets: () => [DATASET], getDataset: () => ({ schema: { columns: COLUMNS } }), registerDataset() {} },
-      storage,
+      // Reading fails after the first row, as a row the reader cannot export would.
+      storage: Object.assign(Object.create(storage), {
+        /** @param {Parameters<typeof storage.readRowsSince>} args */
+        async * readRowsSince(...args) {
+          for await (const entry of storage.readRowsSince(...args)) {
+            yield entry
+            throw new Error('synthetic row read failure')
+          }
+        },
+      }),
       blobStore: createLocalFsBlobStore({ baseDir: path.join(baseDir, 'export') }),
       encoder: { format: 'parquet', extension: 'parquet', supports: ['queryable'], async encodePartition() { return { filename: 'f', bytes: new Uint8Array() } } },
     }))
@@ -55,7 +63,7 @@ test('an export that fails reading its rows returns the reason, not only the sta
     )
 
     assert.equal(result.status, 'failed')
-    assert.match(result.error ?? '', /iceberg_export_error_rows: .*export redaction row exceeds text budget/)
+    assert.match(result.error ?? '', /iceberg_export_error_rows: .*synthetic row read failure/)
   } finally {
     await fs.rm(baseDir, { recursive: true, force: true })
   }
