@@ -56,7 +56,7 @@
 
 - **The steps:** in the detached run, behind an exclusive lock that a dead run gives up after ten minutes:
   1. re-check;
-  2. keep the old file as `<file>.pre-repair`;
+  2. keep the old file as `<stateRoot>/run/<name>.pre-repair`, next to the lock, never beside the service file (a job definition with the same Label in `~/Library/LaunchAgents` is where launchd and the background-items list look);
   3. reload through the same `installLaunchAgent` / `installSystemdUnit` that `hyp daemon install` uses, with only the node changed: bootout, wait for release, bootstrap with the EIO retries, kickstart, wait for a pid; or write, daemon-reload, enable, restart and wait for a pid.
 - **The restart:** the daemon restarts once.
 - **After a success:** the first program is no longer a versioned path, so the check never fires again.
@@ -76,7 +76,7 @@
 ### What a person sees {#visible}
 
 - **Interactive:** nothing.
-- **For a day after a repair,** `hyp status` prints, under the self-update line, "repaired the service file: it named a versioned Node path (from -> to)", and `--json` carries `self_update.service_repair`.
+- **For a day after a repair,** `hyp status` prints, under the self-update line, "repaired the service file: it named a versioned Node path (from -> to); the old file is kept at <backup>", and `--json` carries `self_update.service_repair`.
 - **Logged, in the daemon log:**
   - `daemon.service_repair_check` (recognized, pinned, shape) and `daemon.service_repair_decision` (from, to);
   - `daemon.service_repair_skipped` (reason);
@@ -86,7 +86,7 @@
 
 ## Decisions the design text did not state {#design-differences}
 
-These five come from building the design Phil approved on 2026-12-04, which said "checks at most once an hour".
+These six come from building the design Phil approved on 2026-12-04, which said "checks at most once an hour".
 
 1. **A `no_session` skip keeps the hourly cadence.**
    - The design's sentence "leave the hourly marker unset" would have started a detached process on every hook of a host used only over SSH: every prompt and tool call.
@@ -95,6 +95,7 @@ These five come from building the design Phil approved on 2026-12-04, which said
 3. **Permanent skips wait a day,** like failures: `not_ours`, `no_stable_node` and `auto_update_off`. A file that will not change by itself is not re-read every hour by a new process.
 4. **Only a global install repairs** (#consent). This keeps a developer's source checkout, and a hermetic smoke booted from one, from rewriting the machine's real service file.
 5. **A dry run, and a machine with no service file, never write the hourly marker** (#check). `hyp setup --dry-run` promises to change nothing, and the suite holds it to that.
+6. **The old file is kept in the run dir, not beside the service file** (#repair). Phil was shown "keeps the old file beside it". A copy in `~/Library/LaunchAgents` is a second job definition with the same Label, in the directory launchd and macOS's background-items list read, and nothing says launchd skips a file without the `.plist` extension at login. The copy is still kept, and `hyp status` names where.
 
 ## Consequences {#consequences}
 

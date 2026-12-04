@@ -94,7 +94,7 @@ export function serviceRepairCheckDue(opts) {
  *
  * @param {string} stateRoot
  * @param {number} nowMs
- * @returns {{ at: string, from: string, to: string, platform: string } | null}
+ * @returns {{ at: string, from: string, to: string, platform: string, backup?: string } | null}
  */
 export function recentServiceRepair(stateRoot, nowMs) {
   try {
@@ -102,7 +102,7 @@ export function recentServiceRepair(stateRoot, nowMs) {
     const at = Date.parse(record?.at)
     if (!Number.isFinite(at) || nowMs - at > SERVICE_REPAIR_NOTE_MS || at > nowMs + 60_000) return null
     if (typeof record.from !== 'string' || typeof record.to !== 'string') return null
-    return { at: record.at, from: record.from, to: record.to, platform: String(record.platform ?? '') }
+    return { at: record.at, from: record.from, to: record.to, platform: String(record.platform ?? ''), ...(typeof record.backup === 'string' ? { backup: record.backup } : {}) }
   } catch {
     return null
   }

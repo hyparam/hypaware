@@ -414,7 +414,11 @@ export async function repairPinnedServiceFile(opts) {
     }
     if (blocked) return skip(blocked, { from, to })
 
-    const backup = `${file}.pre-repair`
+    // The old file is kept in the run dir, not beside the service file: a
+    // job definition with the same Label inside ~/Library/LaunchAgents is
+    // where launchd and the background-items list look.
+    // @ref LLP 0636#repair [implements]: the old file is kept outside the service manager's directory
+    const backup = path.join(daemonRunDir(opts.stateRoot), `${path.posix.basename(file)}.pre-repair`)
     try {
       atomicWriteFileSync(backup, text, { mode: 0o644 })
     } catch (err) {
@@ -462,7 +466,7 @@ export async function repairPinnedServiceFile(opts) {
     }
 
     try {
-      atomicWriteJsonSync(serviceRepairRecordPath(opts.stateRoot), { at: new Date(now()).toISOString(), from, to, platform })
+      atomicWriteJsonSync(serviceRepairRecordPath(opts.stateRoot), { at: new Date(now()).toISOString(), from, to, platform, backup })
     } catch { /* the status note is a courtesy; the repair stands */ }
     log.info('daemon.service_repaired', { ...fields, from, to, shape: values.shape, backup })
     setNextServiceRepairCheck(opts.stateRoot, now() + SERVICE_REPAIR_CHECK_INTERVAL_MS)

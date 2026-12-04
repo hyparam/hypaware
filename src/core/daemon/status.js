@@ -2104,7 +2104,7 @@ export async function collectHypAwareStatus(opts = {}) {
   // @ref LLP 0636#visible [implements]: one status note for a day after a repair
   const repaired = recentServiceRepair(stateRoot, Date.now())
   if (repaired) {
-    selfUpdate.note = `repaired the service file: it named a versioned Node path (${sanitizeLabel(repaired.from) ?? ''} -> ${sanitizeLabel(repaired.to) ?? ''})`
+    selfUpdate.note = `repaired the service file: it named a versioned Node path (${sanitizeLabel(repaired.from) ?? ''} -> ${sanitizeLabel(repaired.to) ?? ''})${repaired.backup ? `; the old file is kept at ${sanitizeLabel(repaired.backup, 240) ?? ''}` : ''}`
     selfUpdate.json.service_repair = repaired
   }
   if (selfUpdate.restartOwed) {
