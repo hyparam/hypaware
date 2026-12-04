@@ -240,6 +240,8 @@ export interface PickerBackfillRunner {
     dryRun: boolean
     retentionDays: number
     until: string
+    /** Called as the provider reports files read out of its total, for the spinner. */
+    onProgress?: (progress: { done: number, total: number }) => void
   }): Promise<BackfillFinaleResult>
 }
 

@@ -248,6 +248,24 @@ test('provider advertises a stable contribution shape', async () => {
 // read must not cost the sweep its rows, or one bad permission bit silently
 // stops Codex recording altogether and retries that failure every minute.
 // @ref LLP 0429#migration [tests]: a failed settings write fails visibly, it does not disable capture
+test('each rollout file is preceded by a progress event naming the total', async () => {
+  const env = await stageEnv()
+  try {
+    await writeModernRollout(env, 'rollout-a.jsonl', modernConversation('a'))
+    await writeModernRollout(env, 'rollout-b.jsonl', modernConversation('b'))
+    const provider = createCodexBackfillProvider({ homeDir: env.homeDir })
+    const { ctx } = runContext()
+    const { items, events } = await collect(provider.run(ctx))
+    assert.equal(items.length, 2)
+    assert.deepEqual(
+      events.filter((e) => e.event === 'progress').map((e) => e.attributes),
+      [{ files_done: 0, files_total: 2 }, { files_done: 1, files_total: 2 }]
+    )
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('a config.toml the sweep cannot read is reported, and capture still runs', async () => {
   const env = await stageEnv()
   try {

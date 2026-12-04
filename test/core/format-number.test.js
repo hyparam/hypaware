@@ -101,6 +101,7 @@ const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const COUNT_RENDERERS = [
   'hypaware-core/plugins-workspace/crush/src/source.js',
   'hypaware-core/smoke/flows/cache_lifecycle_maintenance.js',
+  'src/core/cli/spinner.js',
   'src/core/cli/walkthrough.js',
   'src/core/commands/query.js',
   'src/core/commands/sync.js',

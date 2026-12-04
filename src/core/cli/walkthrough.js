@@ -24,7 +24,7 @@ import { clientAssetStateRoot } from '../runtime/client_asset_ledger.js'
 import { buildPluginCatalog } from '../plugin_catalog.js'
 import { detectPickerSources } from './detect.js'
 import { queuedLineAsker } from './line_asker.js'
-import { withSpinner } from './spinner.js'
+import { importProgressStatus, withSpinner } from './spinner.js'
 import { joinNames } from './wizard/express.js'
 import { groupThousands } from '../util/format_number.js'
 import { multiselect, select } from './tui/index.js'
@@ -2242,13 +2242,15 @@ async function runFinaleBackfill(args) {
           // the announce line animates with elapsed time and clears when
           // the result line below replaces it; elsewhere it prints once.
           const startTag = dryRun ? '(dry-run) ' : ''
+          const { status, onProgress } = importProgressStatus()
           const entry = await withSpinner(
             {
               stdout,
               env,
               label: `${startTag}Importing ${label(provider)} history…`,
+              status,
             },
-            () => backfill.run({ provider, dryRun, retentionDays, until })
+            () => backfill.run({ provider, dryRun, retentionDays, until, onProgress })
           )
           summary.backfill.push(entry)
           const tag = entry.dryRun ? '(dry-run) ' : ''
