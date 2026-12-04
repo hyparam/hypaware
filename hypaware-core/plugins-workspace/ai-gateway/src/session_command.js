@@ -8,14 +8,16 @@ import path from 'node:path'
 
 import {
   claudeTranscriptPathForSession,
-  readTranscriptHeadUuids,
+  claudeTranscriptPaths,
+  computeSessionForkFingerprint,
+  forkAncestorIds,
 } from '../../../../src/core/claude/transcript_fingerprint.js'
 import { readRolloutSessionMeta } from '../../../../src/core/codex/rollout_session_meta.js'
 import { configuredGatewayEndpoint } from '../../../../src/core/config/gateway_endpoint.js'
 import { SESSION_IGNORE_ROUTE } from '../../../../src/core/control/session_ignore.js'
 import {
+  hasOwnSessionForkFingerprint,
   hasSessionIgnoreMarker,
-  sessionForkSiblings,
   writeSessionForkFingerprint,
 } from '../../../../src/core/control/session_ignore_store.js'
 import {
@@ -61,7 +63,7 @@ const SESSION_IGNORE_NOTE =
  * @ref LLP 0637#receipt [implements]
  */
 const FORK_ARMED_NOTE =
-  'fork:    a fork of this session (`claude --fork-session`, `/branch`) is excluded automatically - the managed hook recognises the copied transcript and ignores the new session id before its first exchange.'
+  'fork:    a fork of this session (`claude --fork-session`, `/branch`) is excluded automatically where the managed hook runs - it recognises lines this session wrote and ignores the new session id before its first exchange; the session it was forked from and its other forks are not affected.'
 
 /**
  * Printed instead when nothing could be fingerprinted. Same fail-closed shape
@@ -71,7 +73,7 @@ const FORK_ARMED_NOTE =
  * @ref LLP 0637#receipt [implements]
  */
 const FORK_UNCONFIRMED_NOTE =
-  'fork:    fork protection is UNCONFIRMED for this id - no client transcript is on record for it, so a fork would mint a new session id this opt-out does not cover. Re-check inside the fork with `hyp session status`.'
+  'fork:    fork protection is UNCONFIRMED for this id - no Claude transcript with lines of its own is on record for it, so a fork would mint a new session id this opt-out does not cover. Re-check inside the fork with `hyp session status`.'
 
 /**
  * The opt-out is prospective: rows captured before it stay in the cache (and
@@ -151,6 +153,15 @@ export const SESSION_EXIT_NOT_IGNORED = 1
 
 /** Usage error (bad flag / stray argument). Matches the house convention. */
 export const SESSION_EXIT_USAGE = 2
+
+/**
+ * `hyp session unignore` refused, and removed nothing: a session it was asked
+ * to release is a copy of an ignored session it was not asked to release, so
+ * the release would not last. Its own code, so a script can tell it from a
+ * usage error (2) without `--json`.
+ * @ref LLP 0637#unignore-family [implements]
+ */
+export const SESSION_EXIT_REFUSED = 4
 
 /**
  * The fail-closed exit code: the gateway could not be reached, no endpoint
@@ -414,16 +425,14 @@ async function runMutation(argv, ctx, method, usage) {
  * `hyp session unignore [session-id...]`: refuse a release that would not
  * hold, then remove each id through the same path as a single one.
  *
- * Once an ignored session has been forked, its forks are excluded too and
- * share its leading transcript uuids. Removing one of them alone does not
- * last: the managed hook sees that session's transcript still matching a
- * sibling's fingerprint and adds it back on the next prompt, while the receipt
- * said it was out. So the verb names the siblings and removes nothing. Naming
- * every member in one command releases the family, because no fingerprint is
- * left to match.
+ * A session that is a copy of an ignored conversation (a fork of it, or of a
+ * fork of it) is ignored again by the managed hook on its next prompt, while
+ * the receipt said it was out. So when an ignored ancestor is not among the
+ * ids, the verb names it and removes nothing. Releasing an ancestor is never
+ * refused: its copies stay ignored, each now under a fingerprint of its own.
  *
- * @ref LLP 0637#unignore-family [implements]: refuse and name the siblings;
- * one command naming the whole family releases it
+ * @ref LLP 0637#unignore-family [implements]: refuse and name the ignored
+ * ancestors; one command naming them releases the copy
  * @param {string[]} argv
  * @param {CommandRunContext} ctx
  * @returns {Promise<number>}
@@ -448,27 +457,29 @@ async function runUnignore(argv, ctx) {
   }
   const ids = resolved.map((r) => r.sessionId)
 
-  const siblings = forkSiblings(ctx, ids)
-  if (siblings.length > 0) {
-    const command = `hyp session unignore -- ${[...ids, ...siblings].map(shellArg).join(' ')}`
+  const stateRoot = readObservabilityEnv(ctx.env).stateDir
+  const transcripts = claudeTranscriptPaths(stateRoot)
+  const ancestors = ignoredAncestors(stateRoot, transcripts, ids)
+  if (ancestors.length > 0) {
+    const command = `hyp session unignore -- ${[...ids, ...ancestors].map(shellArg).join(' ')}`
     if (parsed.json) {
       ctx.stdout.write(JSON.stringify({
         status: 'refused',
-        reason: 'fork_family',
+        reason: 'fork_of_ignored_session',
         session_ids: ids,
-        fork_siblings: siblings,
+        ignored_ancestors: ancestors,
         command,
       }) + '\n')
     } else {
       ctx.stderr.write(
-        `hyp session: not unignored: ${ids.length === 1 ? `session ${ids[0]} shares its` : 'these sessions share their'} start with ${siblings.length} other ignored ${siblings.length === 1 ? 'session' : 'sessions'} (a fork, or the session it was forked from): ${siblings.join(', ')}.\n` +
-        'Releasing only part of them would not last: the next prompt in a released session matches a sibling\'s record and is ignored again.\n' +
-        `Release them together: ${command}\n`
+        `hyp session: not unignored: ${ids.length === 1 ? `session ${ids[0]} is a copy` : 'these sessions are copies'} of ${ancestors.length === 1 ? 'ignored session' : 'ignored sessions'} ${ancestors.join(', ')} (a fork of it, or a fork of a fork).\n` +
+        `On its next prompt it would be ignored again, because it carries that conversation. To record it, release them together: ${command}\n`
       )
     }
-    return SESSION_EXIT_USAGE
+    return SESSION_EXIT_REFUSED
   }
 
+  await rehomeForkFingerprints(stateRoot, transcripts, ids)
   let exit = 0
   for (const resolvedId of resolved) {
     const code = await mutateSession(ctx, 'DELETE', parsed.json, resolvedId)
@@ -478,27 +489,65 @@ async function runUnignore(argv, ctx) {
 }
 
 /**
- * The excluded sessions that share a fork start with `ids` and are not among
- * them. Each id's transcript head counts as well as its stored fingerprint,
- * because a session ignored with no transcript on record has no fingerprint of
- * its own yet still matches its siblings' on its next prompt.
+ * The ignored sessions, outside `ids`, that some session in `ids` is a copy
+ * of, followed up the chain: the managed hook would add a released copy back
+ * on its next prompt while any of them stays ignored. The same match the hook
+ * runs, so the refusal says exactly what the hook would do.
  *
- * @param {CommandRunContext} ctx
+ * @param {string} stateRoot
+ * @param {Map<string, string>} transcripts
  * @param {string[]} ids
  * @returns {string[]}
  */
-function forkSiblings(ctx, ids) {
+function ignoredAncestors(stateRoot, transcripts, ids) {
   try {
-    const stateRoot = readObservabilityEnv(ctx.env).stateDir
+    const requested = new Set(ids)
     /** @type {string[]} */
-    const heads = []
-    for (const id of ids) {
-      const transcript = claudeTranscriptPathForSession(stateRoot, id)
-      if (transcript) heads.push(...readTranscriptHeadUuids(transcript))
+    const found = []
+    const queue = [...ids]
+    while (queue.length > 0) {
+      const id = /** @type {string} */ (queue.pop())
+      const transcript = transcripts.get(id) ?? claudeTranscriptPathForSession(stateRoot, id)
+      if (!transcript) continue
+      for (const ancestor of forkAncestorIds(stateRoot, transcript, id)) {
+        if (requested.has(ancestor) || found.includes(ancestor)) continue
+        found.push(ancestor)
+        queue.push(ancestor)
+      }
     }
-    return sessionForkSiblings(stateRoot, ids, heads)
+    return found.sort()
   } catch {
     return []
+  }
+}
+
+/**
+ * Before the sessions in `ids` are released, give each still-ignored copy of
+ * them a fingerprint of its own. A fork closed by the hook gets none while an
+ * ignored session above it covers its forks; once that one is released, the
+ * copy's own lines are what its later forks carry. A copy that has written
+ * nothing of its own yet holds only the released conversation, so it gets
+ * nothing, and its forks are recorded like the conversation now is.
+ *
+ * @ref LLP 0637#unignore-family [implements]: a release keeps the forks below it closed
+ * @param {string} stateRoot
+ * @param {Map<string, string>} transcripts
+ * @param {string[]} ids
+ * @returns {Promise<void>}
+ */
+async function rehomeForkFingerprints(stateRoot, transcripts, ids) {
+  const released = new Set(ids.filter((id) => hasOwnSessionForkFingerprint(stateRoot, id)))
+  if (released.size === 0) return
+  for (const [sessionId, transcript] of transcripts) {
+    try {
+      if (released.has(sessionId) || ids.includes(sessionId)) continue
+      if (!hasSessionIgnoreMarker(stateRoot, sessionId) || hasOwnSessionForkFingerprint(stateRoot, sessionId)) continue
+      if (!forkAncestorIds(stateRoot, transcript, sessionId).some((id) => released.has(id))) continue
+      const fingerprint = await computeSessionForkFingerprint(transcript)
+      if ('own' in fingerprint) writeSessionForkFingerprint(stateRoot, sessionId, fingerprint)
+    } catch {
+      /* one copy that cannot be read loses its own fork protection, never the release */
+    }
   }
 }
 
@@ -567,7 +616,7 @@ async function mutateSession(ctx, method, json, resolvedId) {
   // a fingerprint never outlives an exclusion that was never taken. A DELETE
   // needs nothing here: each recorder's own `delete` removes the fingerprint
   // beside the marker it removes.
-  const forkArmed = method === 'POST' ? recordForkFingerprint(ctx, resolvedId.sessionId) : undefined
+  const forkArmed = method === 'POST' ? await recordForkFingerprint(ctx, resolvedId.sessionId) : undefined
 
   if (parsed.json) {
     ctx.stdout.write(
@@ -650,10 +699,12 @@ async function mutateSession(ctx, method, json, resolvedId) {
 /**
  * Record what a fork of this session will look like, so the managed client
  * hook can recognise one: Claude rewrites `sessionId` on every line it copies
- * but leaves each line's `uuid` alone, so the parent's leading uuids identify
- * its forks.
+ * but leaves each line's `uuid` alone, so the first lines this session wrote
+ * itself identify every later copy of it, and nothing it was copied from.
  *
- * Returns whether a fingerprint was stored. `false` is the ordinary answer for
+ * Returns whether its forks are closed: a fingerprint was stored, or it has
+ * nothing of its own yet and is itself a copy of an ignored session whose
+ * fingerprint covers its forks. `false` is the ordinary answer for
  * every id with no Claude transcript on record - a Codex container, an id
  * typed by hand, a Claude session whose managed hook never ran - and the
  * caller says so out loud rather than implying protection it does not have.
@@ -671,15 +722,19 @@ async function mutateSession(ctx, method, json, resolvedId) {
  * transcript path the session-context channel already records
  * @param {CommandRunContext} ctx
  * @param {string} sessionId
- * @returns {boolean}
+ * @returns {Promise<boolean>}
  */
-function recordForkFingerprint(ctx, sessionId) {
+async function recordForkFingerprint(ctx, sessionId) {
   try {
     const stateRoot = readObservabilityEnv(ctx.env).stateDir
     if (!hasSessionIgnoreMarker(stateRoot, sessionId)) return false
     const transcript = claudeTranscriptPathForSession(stateRoot, sessionId)
     if (!transcript) return false
-    return writeSessionForkFingerprint(stateRoot, sessionId, readTranscriptHeadUuids(transcript))
+    const fingerprint = await computeSessionForkFingerprint(transcript)
+    if ('own' in fingerprint) return writeSessionForkFingerprint(stateRoot, sessionId, fingerprint)
+    // Nothing of its own yet (a fork closed at its first SessionStart): its
+    // forks are closed by the ignored session it was copied from.
+    return forkAncestorIds(stateRoot, transcript, sessionId).length > 0
   } catch {
     return false
   }

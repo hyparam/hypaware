@@ -310,11 +310,17 @@ relying on capture again.
 A resumed session keeps its ID. A fork creates a new ID and needs its own
 exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
 parent's. On Claude (`claude --fork-session`, `/branch`), `hyp session ignore`
-records the leading line uuids of the session's transcript, and the managed hook
-recognises them in a forked copy and ignores the new ID before its first
-exchange (LLP 0637). Unignoring such a conversation means naming all of its
-ignored IDs in one `hyp session unignore` command; given only some of them, the
-command refuses and lists the rest.
+records the first lines the session wrote itself (their IDs, not their text).
+A later session that carries one of those lines is a copy of it: where the
+managed Claude hook runs, the copy is ignored before its first exchange, and
+the transcript backfill does not import it whether or not the hook ran (LLP
+0637). Without the hook, the live gateway still records such a copy. Only
+copies are matched: ignoring a fork never affects the session it was forked
+from or that session's other forks. A fork made before the session was ignored
+is ignored at its next prompt if it carries lines the session wrote; what it
+recorded before that stays. To unignore a fork while the session it was copied
+from stays ignored, `hyp session unignore` refuses and names that session,
+because the fork would be ignored again at its next prompt.
 For attached Claude Desktop Code sessions, the managed SessionStart hook
 supplies the ID to later Bash commands. Hosts without hooks or `CLAUDE_ENV_FILE`
 require an explicitly verified ID; a matching directory or recent transcript is

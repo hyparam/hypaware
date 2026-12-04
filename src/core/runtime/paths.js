@@ -387,6 +387,18 @@ export function sessionIgnoresDir(stateRoot) {
 }
 
 /**
+ * Fork fingerprints of ignored Claude sessions, one file per ignored session,
+ * kept out of `session-ignores/` so the managed hook can ask "is any stored"
+ * with one directory read, whatever the number of markers.
+ * @ref LLP 0637#fingerprint [implements]: a directory of its own beside the markers
+ * @param {string} stateRoot
+ * @returns {string}
+ */
+export function sessionForkFingerprintsDir(stateRoot) {
+  return path.join(stateRoot, 'session-fork-fingerprints')
+}
+
+/**
  * Product telemetry: the opt-in policy, the delivery record and the outbox
  * queue, all below one root (`product_telemetry/outbox.js` names the children).
  * @param {string} stateRoot

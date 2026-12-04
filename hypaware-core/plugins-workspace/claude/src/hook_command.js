@@ -6,11 +6,10 @@ import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { readTranscriptHeadUuids } from '../../../../src/core/claude/transcript_fingerprint.js'
+import { forkAncestorIds } from '../../../../src/core/claude/transcript_fingerprint.js'
 import {
   hasSessionForkFingerprint,
   hasSessionIgnoreMarker,
-  sessionForkFingerprintMatches,
 } from '../../../../src/core/control/session_ignore_store.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { pluginStateDir, stateRootOf } from '../../../../src/core/runtime/paths.js'
@@ -225,22 +224,22 @@ async function recordSessionContext(argv, ctx, deps) {
  * recorder keys on that id alone - covers none of the copied conversation.
  * Claude hands a hook no parent id and has declined to add one, so the parent
  * is identified by what the copy carries unchanged: each copied line keeps its
- * `uuid` while `sessionId` is rewritten. `hyp session ignore` stored the
- * parent's leading uuids; a match here means this session is a copy of one.
+ * `uuid` while `sessionId` is rewritten. `hyp session ignore` stored the first
+ * lines the ignored session wrote itself; a session carrying one of them is a
+ * copy of it. Its parent and siblings never carry them, so they are untouched.
  *
  * The new id is added through the CLI verb rather than by writing the store
  * directly, so the fork lands in the persistent marker AND in the in-memory set
  * of every live recorder by exactly the path a hand-typed `hyp session ignore`
- * takes (LLP 0256#cli-posts-to-both). Hooks cannot block a session on either
- * client, so arriving before the first exchange is what is possible.
+ * takes (LLP 0256#cli-posts-to-both).
  *
  * Cost on the ordinary path: one `stat` (is this session already excluded) plus
- * one `readdir` that stops at its first entry (has anything ever been
- * excluded). The transcript is read, and the CLI is spawned, only for a session
- * that is neither.
+ * one read of a directory that holds only fingerprints, stopping at its first
+ * entry. The transcript head is read only while a fingerprint exists, and a
+ * window more only for a session that shares a head with an ignored one.
  *
- * @ref LLP 0637#hook-closes-the-fork [implements]: any-match on the parent's
- * leading uuids, then the ordinary ignore path
+ * @ref LLP 0637#hook-closes-the-fork [implements]: a copy of an ignored
+ * session's own lines, then the ordinary ignore path
  * @param {Record<string, unknown>} event
  * @param {string} sessionId
  * @param {string | undefined} transcriptPath
@@ -255,8 +254,7 @@ async function applyForkGuard(event, sessionId, transcriptPath, ctx, deps) {
   // repeats that follow have nothing left to do.
   if (hasSessionIgnoreMarker(stateRoot, sessionId)) return
   if (!hasSessionForkFingerprint(stateRoot)) return
-  const uuids = readTranscriptHeadUuids(transcriptPath)
-  if (uuids.length === 0 || !sessionForkFingerprintMatches(stateRoot, uuids)) return
+  if (forkAncestorIds(stateRoot, transcriptPath, sessionId).length === 0) return
   try {
     await (deps.ignoreSession ?? ignoreSessionViaCli)(sessionId, ctx)
     ctx.stderr.write('hyp claude-hook: this session is a fork of an ignored session; its session ID has been added to the drop set\n')

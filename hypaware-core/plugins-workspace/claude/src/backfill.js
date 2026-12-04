@@ -4,7 +4,8 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { isPlainObject } from 'hypaware/core/util'
 import { captureSessionTitle } from '../../../../src/core/backfill/session_title.js'
-import { refreshSessionIgnores } from '../../../../src/core/control/session_ignore_store.js'
+import { forkAncestorIdsOfUuids } from '../../../../src/core/claude/transcript_fingerprint.js'
+import { SessionIgnoreSet, loadSessionForkFingerprints, refreshSessionIgnores } from '../../../../src/core/control/session_ignore_store.js'
 
 import {
   assignTranscriptIdentity,
@@ -203,6 +204,11 @@ async function* runClaudeBackfill(args) {
   const { ctx, projectsDir, extraProjectsDirs, stateFile, clientName, pluginName, deriveRepo, resolver, sweepFingerprints } = args
   const { ignoredSessions } = args
   refreshSessionIgnores(ignoredSessions)
+  // The fork fingerprints of the ignored sessions, read once per run: a fork
+  // the managed hook never saw (hooks off, a fork made before this release)
+  // carries an ignored conversation under an id the drop set does not hold.
+  // @ref LLP 0637#backfill [implements]: the import applies the hook's match
+  const forkFingerprints = ignoredSessions instanceof SessionIgnoreSet ? loadSessionForkFingerprints(ignoredSessions.stateDir) : []
   const log = ctx.log
   const window = resolveWindow(ctx)
   // Many sessions share a cwd (the same repo, often the same checkout), and
@@ -461,6 +467,18 @@ async function* runClaudeBackfill(args) {
         })
         continue
       }
+      if (forkFingerprints.length > 0 && isForkOfIgnoredSession(forkFingerprints, sessionEntries, sessionId)) {
+        sessionsIgnored += 1
+        log.info('claude.backfill.session_ignore_drop', {
+          component: 'plugin.claude.backfill',
+          operation: 'usage_policy_drop',
+          policy_source: 'fork_of_ignored_session',
+          session_id: sessionId,
+          sweep: ctx.sweep === true,
+          status: 'ok',
+        })
+        continue
+      }
 
       const windowed = filterByWindow(sessionEntries, window)
       const record = pickLatestMatching(sessionRecords, { sessionId, transcriptPath: filePath })
@@ -642,6 +660,23 @@ function sameFingerprint(a, b) {
 function* walkRootsWithOrigin(projectsDir, extraProjectsDirs) {
   for (const filePath of walkTranscriptRoots([projectsDir])) yield { filePath, inContainer: false }
   for (const filePath of walkTranscriptRoots(extraProjectsDirs ?? [])) yield { filePath, inContainer: true }
+}
+
+/**
+ * Is this session a copy of an ignored one: does it carry a line an ignored
+ * session wrote itself? The hook's test, on lines already parsed, so a fork
+ * the hook never saw is not imported with the conversation it copied.
+ *
+ * @param {Array<{ id: string, head: string[], own: string[] }>} fingerprints
+ * @param {TranscriptEntry[]} entries
+ * @param {string} sessionId
+ * @returns {boolean}
+ */
+function isForkOfIgnoredSession(fingerprints, entries, sessionId) {
+  /** @type {Set<string>} */
+  const uuids = new Set()
+  for (const entry of entries) if (entry.provider_uuid) uuids.add(entry.provider_uuid)
+  return forkAncestorIdsOfUuids(fingerprints, uuids, sessionId).length > 0
 }
 
 /**

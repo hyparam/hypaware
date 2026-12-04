@@ -954,8 +954,9 @@ Codex context. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
 and daemon restarts until you unignore it. The Cursor recorder is the
 exception: it advertises the control route but still holds its set in memory,
-so a restart clears Cursor's exclusions. A fork has a new session ID and needs
-its own ignore. Supported routes include the gateway, Claude telemetry,
+so a restart clears Cursor's exclusions. A fork has a new session ID. A Claude
+fork of an ignored session is ignored automatically (see below); a Codex fork
+needs its own ignore. Supported routes include the gateway, Claude telemetry,
 OpenCode, Pi, Droid, and Cursor. Droid requires an explicitly verified native
 session ID. Goose has no live route: pass its session ID, such as
 `20261103_4` from `goose session list`, and Goose reads the saved ignore on its
@@ -1007,11 +1008,14 @@ The default form also deletes the session's rows from configured remotes. With `
 `local_only_command`.
 
 A Claude fork (`claude --fork-session`, `/branch`) of an ignored session is
-ignored automatically before its first exchange: the receipt says
-`fork: ... excluded automatically` when that protection is armed, and
-`fork protection is UNCONFIRMED` when no Claude transcript is on record for
-the id. With `--json` this is `fork_protection` (`armed` or `unconfirmed`). A
-Codex fork still needs its own exclusion.
+ignored automatically before its first exchange where the managed Claude hook
+runs, and the transcript backfill does not import it. Only copies are matched:
+the session it was forked from and that session's other forks are not
+affected. The receipt says `fork: ... excluded automatically` when that
+protection is armed, and `fork protection is UNCONFIRMED` when no Claude
+transcript with lines of its own is on record for the id. With `--json` this is
+`fork_protection` (`armed` or `unconfirmed`). A Codex fork still needs its own
+exclusion.
 
 ```sh
 hyp session ignore
@@ -1026,12 +1030,18 @@ hyp session unignore [session-id...] [--json]
 Removes the saved ignore and the exact session ID from the live recorder sets.
 Folder policy can still prevent recording.
 
-A Claude session forked from an ignored one is ignored too, so the two share a
-start. Releasing only one of them would not last, so `unignore` refuses,
-removes nothing, and names the others with the one command that releases them
-all: `hyp session unignore -- <id> <id>...`. With `--json` the refusal is
-`status: "refused"`, `reason: "fork_family"`, `fork_siblings` and `command`,
-and a release of several ids prints one object per id.
+A Claude fork of an ignored session is ignored too, because it carries that
+conversation. Releasing the fork while the session it was copied from stays
+ignored would not last: it is ignored again at its next prompt. So `unignore`
+refuses, removes nothing, exits `4`, and names the ignored session with the one
+command that releases both: `hyp session unignore -- <id> <id>...`. With
+`--json` the refusal is `status: "refused"`, `reason: "fork_of_ignored_session"`,
+`ignored_ancestors` and `command`. Releasing the session a fork was copied from
+is never refused; its forks stay ignored. A release of several ids prints one
+receipt per id (one JSON object per line).
+
+Exit codes: `0` released, `2` usage error, `3` no recorder could confirm,
+`4` refused (nothing removed).
 
 ```sh
 hyp session unignore
