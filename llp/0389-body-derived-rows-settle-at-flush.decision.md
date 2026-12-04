@@ -11,7 +11,10 @@
 closing consequence that a subagent's never settles);
 [LLP 0560](./0560-otel-prompt-rows-take-provenance-at-flush.decision.md)
 (the same flush pass also stamps an event-derived user-prompt row with its
-line's provenance, without touching the identity #scope-of-0254 keeps final)
+line's provenance, without touching the identity #scope-of-0254 keeps final);
+[LLP 0635](./0635-a-body-thinking-block-settles-by-its-signature.decision.md)
+(a thinking block, whose redacted body text no content key can join, settles
+by its signature)
 **Tracker:** hyparam/hypaware#1464
 
 > LLP 0254 retired flush-time settlement on the OTEL path because events carry
