@@ -2,6 +2,7 @@
 
 import process from 'node:process'
 
+import { groupThousands } from '../util/format_number.js'
 import { isTty } from './stdio.js'
 import { createLiveRegion } from './tui/live_region.js'
 
@@ -156,4 +157,25 @@ function clampToWidth(head, label, suffix, stdout) {
   const room = width - [...head].length - [...suffix].length
   if (room < 1) return chars.slice(0, width).join('')
   return `${head}${[...label].slice(0, room - 1).join('')}…${suffix}`
+}
+
+/**
+ * A `withSpinner` status for a history import: files read out of the total
+ * once the provider has reported them, beside the elapsed seconds so the line
+ * keeps moving even on one slow file.
+ *
+ * @returns {{ onProgress: (progress: { done: number, total: number }) => void, status: () => string }}
+ */
+export function importProgressStatus() {
+  const started = Date.now()
+  /** @type {{ done: number, total: number } | undefined} */
+  let progress
+  return {
+    onProgress: (p) => { progress = p },
+    status: () => {
+      const elapsed = `(${Math.floor((Date.now() - started) / 1000)}s)`
+      if (!progress || progress.total === 0) return elapsed
+      return `${groupThousands(progress.done)} of ${groupThousands(progress.total)} transcripts ${elapsed}`
+    },
+  }
 }

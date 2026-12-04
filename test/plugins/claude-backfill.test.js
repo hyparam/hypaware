@@ -577,6 +577,27 @@ test('a scheduled pass the runner could not write re-reads the file next tick', 
   }
 })
 
+test('the runner hands per-file import progress to the caller', async () => {
+  const env = await stageEnv()
+  try {
+    await writeTranscript(env, 'repo-a', 'sess-1', conversationRows('sess-1'))
+    await writeTranscript(env, 'repo-b', 'sess-2', conversationRows('sess-2'))
+    const provider = createClaudeBackfillProvider({ homeDir: env.homeDir, stateFile: env.stateFile, deriveRepo: async () => ({}) })
+    const runner = stageRunner(env, provider)
+    runner.materializers.register(aiGatewayBackfillMaterializer())
+    /** @type {Array<{ done: number, total: number }>} */
+    const seen = []
+    const result = await runBackfillProvider({
+      ctx: runner.ctx, provider: 'claude', dryRun: true, onProgress: (p) => { seen.push(p) },
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.scanned, 2)
+    assert.deepEqual(seen, [{ done: 0, total: 2 }, { done: 1, total: 2 }])
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('fixture transcript projects into canonical ai_gateway_messages rows', async () => {
   const env = await stageEnv()
   try {

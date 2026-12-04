@@ -53,8 +53,8 @@ export function buildPickerBackfillRunner(ctx, skipOptional = false) {
     // @ref LLP 0180#decision [implements]: the finale discloses instead of
     // asking for a provider whose sweep imports history regardless of the answer
     sweeping: contributions.filter((p) => p.sweep !== undefined).map((p) => p.name),
-    async run({ provider, dryRun, retentionDays, until }) {
-      const result = await runBackfillProvider({ ctx, provider, dryRun, retentionDays, until })
+    async run({ provider, dryRun, retentionDays, until, onProgress }) {
+      const result = await runBackfillProvider({ ctx, provider, dryRun, retentionDays, until, onProgress })
       return {
         provider,
         dryRun,
