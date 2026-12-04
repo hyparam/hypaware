@@ -15,6 +15,7 @@ the three channels close concurrently, so a hung close costs one budget rather
 than three; the dev flush and the flush-before-close order within a channel
 stand)
 **Extended-by:** LLP 0430 (manual acceptance procedures are retired; references to them are removed)
+**Extended-by:** LLP 0638 (a CLI process other than the daemon and the client hooks also writes its logs and spans to a bounded local `cli.log`)
 
 > How HypAware instruments itself. Lifts the "Self-Instrumentation Contract" from
 > the tombstoned implementation plan ([LLP 0018](./tombstones/0018-implementation-plan.plan.md))

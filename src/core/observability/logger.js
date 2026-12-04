@@ -2,6 +2,7 @@
 
 import { JsonlLogRecordExporter } from './jsonl_exporters.js'
 import { devTelemetryDir } from '../runtime/paths.js'
+import { CliLogRecordExporter } from './cli_log.js'
 import { Attr, buildAttrs } from './attrs.js'
 import {
   currentLoggerProviderGeneration,
@@ -15,6 +16,7 @@ import { OtlpLogExporter, OTLP_EXPORT_TIMEOUT_MS } from './otlp_exporters.js'
 
 /**
  * @import { ObservabilityEnv } from '../../../src/core/observability/types.js'
+ * @import { CliLogFile } from './cli_log.js'
  */
 
 /**
@@ -78,11 +80,14 @@ const SEVERITY_TEXT = Object.freeze({
  *
  * @param {object} args
  * @param {ObservabilityEnv} args.env
+ * @param {CliLogFile} [args.cliLog]
  * @param {{ attributes: Record<string, string|number|boolean> }} args.resource
  * @returns {{ provider: LoggerProvider|null, exporters: object[] }}
  */
-export function installLoggerProvider({ env, resource }) {
+export function installLoggerProvider({ env, resource, cliLog }) {
   const exporters = []
+  // @ref LLP 0638#beside-the-exporters [implements]: a local file, so it never loops into an OTLP listener and runs beside either exporter
+  if (cliLog) exporters.push(new CliLogRecordExporter(cliLog))
 
   if (env.devTelemetry) {
     const dir = devTelemetryDir(env.stateDir)

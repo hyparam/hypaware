@@ -484,6 +484,16 @@ export function daemonLogPath(stateRoot) {
 }
 
 /**
+ * The CLI's own log: every command's logs and spans except the daemon's and
+ * the client hooks', beside the daemon's log (LLP 0638).
+ * @param {string} stateRoot
+ * @returns {string}
+ */
+export function cliLogPath(stateRoot) {
+  return path.join(daemonLogDir(stateRoot), 'cli.log')
+}
+
+/**
  * The state root the supervised processing daemon keeps its own runtime files
  * under. Its pid, status, control and log paths are the ordinary ones rooted
  * here, so a reader that wants the processor's copy of one derives it through
