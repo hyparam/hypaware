@@ -37,7 +37,7 @@ import { readBackfillPolicy } from '../../../../src/core/config/backfill_policy.
 import { openCodeToolEvidenceApplies, openCodeTranscriptSession, readOpenCodeClaudeSessions } from './opencode_ownership.js'
 
 /**
- * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { SessionContextRecord, TranscriptEntry } from './types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  */
@@ -197,7 +197,7 @@ function resolveSweepCron(config) {
  *   sweepFingerprints: Map<string, { ino: number, size: number, mtimeMs: number }>,
  *   ignoredSessions?: Set<string>,
  * }} args
- * @returns {AsyncGenerator<BackfillItem>}
+ * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runClaudeBackfill(args) {
   const { ctx, projectsDir, extraProjectsDirs, stateFile, clientName, pluginName, deriveRepo, resolver, sweepFingerprints } = args
@@ -371,6 +371,8 @@ async function* runClaudeBackfill(args) {
 
   for (const { filePath, inContainer, fingerprint } of orderedCandidates()) {
     if (ctx.signal?.aborted) break
+    // Lets an interactive caller show how far a large import has got.
+    yield { type: 'event', event: 'progress', attributes: { files_done: filesRead, files_total: candidates.length } }
     filesRead += 1
     // Read before this file yields anything, so the stamp below can tell a
     // written session from a consumed and dropped one.

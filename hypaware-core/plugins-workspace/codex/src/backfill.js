@@ -374,6 +374,8 @@ async function* runCodexBackfill(args) {
 
   for (const filePath of files) {
     if (ctx.signal?.aborted) break
+    // Lets an interactive caller show how far a large import has got.
+    yield { type: 'event', event: 'progress', attributes: { files_done: filesSeen, files_total: files.length } }
     filesSeen += 1
     let fileDeferred = 0
     const projectedThreads = new Set()

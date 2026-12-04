@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseCoreCommandArgv } from '../cli/command_args.js'
+import { importProgressStatus, withSpinner } from '../cli/spinner.js'
 import { parseCommandArgv, STRICT_SHORT_FLAGS } from '../cli/verb_codec.js'
 
 import { Attr, getLogger, withSpan } from '../observability/index.js'
@@ -122,7 +123,8 @@ export async function runBackfill(argv, ctx) {
       })
       const runProviders = async () => {
         for (const provider of selected.providers) {
-          const result = await runProvider({
+          const { status, onProgress } = importProgressStatus()
+          const run = () => runProvider({
             provider,
             ctx,
             devRunId,
@@ -132,7 +134,12 @@ export async function runBackfill(argv, ctx) {
             // Resolved against the command's cwd, like every other path argument.
             ...(parsed.folder !== undefined ? { folder: path.resolve(ctx.cwd ?? process.cwd(), parsed.folder) } : {}),
             dryRun: parsed.dryRun,
+            onProgress,
           })
+          // Animates on a TTY only; scripted and --json output stay unchanged.
+          const result = parsed.json
+            ? await run()
+            : await withSpinner({ stdout: ctx.stdout, env: ctx.env, label: `Importing ${provider.name} history…`, status, quietWhenPlain: true }, run)
           results.push(result)
         }
       }
@@ -230,6 +237,7 @@ export async function runBackfillList(argv, ctx) {
  *   until?: string,
  *   devRunId?: string,
  *   sweep?: boolean,
+ *   onProgress?: (progress: { done: number, total: number }) => void,
  * }} args
  * @returns {Promise<{ ok: boolean, scanned: number, rowsWritten: number, skipped: number, errorKind?: string, note?: string }>}
  */
@@ -249,6 +257,7 @@ export async function runBackfillProvider(args) {
     until: args.until,
     dryRun,
     sweep: args.sweep,
+    onProgress: args.onProgress,
   })
   return {
     ok: result.status === 'ok',
@@ -322,11 +331,12 @@ function markItemFailed(runCtx, result, error, errorKind) {
  *   folder?: string,
  *   dryRun: boolean,
  *   sweep?: boolean,
+ *   onProgress?: (progress: { done: number, total: number }) => void,
  * }} args
  * @returns {Promise<BackfillProviderResult>}
  */
 async function runProvider(args) {
-  const { provider, ctx, devRunId, retentionDays, since, until, dryRun, sweep, folder } = args
+  const { provider, ctx, devRunId, retentionDays, since, until, dryRun, sweep, folder, onProgress } = args
   /** @type {BackfillProviderResult} */
   const result = {
     provider: provider.name,
@@ -412,7 +422,7 @@ async function runProvider(args) {
       try {
         for await (const yielded of provider.run(runCtx)) {
           if (isEvent(yielded)) {
-            handleEvent({ provider: provider.name, devRunId, event: yielded, log, result })
+            handleEvent({ provider: provider.name, devRunId, event: yielded, log, result, onProgress })
             continue
           }
           if (!isItem(yielded)) {
@@ -735,10 +745,18 @@ async function flushDataset(args) {
  *   event: BackfillEvent,
  *   log: PluginLogger,
  *   result: BackfillProviderResult,
+ *   onProgress?: (progress: { done: number, total: number }) => void,
  * }} args
  */
 function handleEvent(args) {
-  const { provider, devRunId, event, log, result } = args
+  const { provider, devRunId, event, log, result, onProgress } = args
+  // One per transcript file: hand it to the caller's display, never the log.
+  if (event.event === 'progress') {
+    const done = Number(event.attributes?.files_done)
+    const total = Number(event.attributes?.files_total)
+    if (onProgress && Number.isFinite(done) && Number.isFinite(total)) onProgress({ done, total })
+    return
+  }
   if (event.event === 'scan_started' || event.event === 'scan') {
     const sessions = Number(event.attributes?.sessions_seen)
     if (Number.isFinite(sessions)) result.sessions_seen += sessions
