@@ -298,6 +298,18 @@ test('auto_update off, a file we did not write, a non-global install and a held 
   /** @type {[string, (env: ReturnType<typeof tempHome>) => Record<string, unknown>, string | null][]} */
   const cases = [
     ['auto_update_off', (env) => { fs.writeFileSync(env.configPath, JSON.stringify({ auto_update: false })); return {} }, null],
+    // A config edit wins over the daemon's stale cached flag.
+    ['auto_update_off', (env) => {
+      fs.writeFileSync(env.configPath, JSON.stringify({ auto_update: false }))
+      fs.mkdirSync(path.join(env.stateRoot, 'run'), { recursive: true })
+      fs.writeFileSync(path.join(env.stateRoot, 'run', 'self-update.json'), JSON.stringify({ auto_update: true }))
+      return {}
+    }, null],
+    ['auto_update_off', (env) => {
+      fs.mkdirSync(path.join(env.stateRoot, 'run'), { recursive: true })
+      fs.writeFileSync(path.join(env.stateRoot, 'run', 'self-update.json'), JSON.stringify({ auto_update: false }))
+      return {}
+    }, null],
     ['not_ours', () => ({}), '  <key>Nice</key>\n  <integer>5</integer>'],
     ['not_global_install', () => ({ provenance: 'checkout' }), null],
     ['locked', (env) => { fs.mkdirSync(path.join(env.stateRoot, 'run'), { recursive: true }); fs.writeFileSync(path.join(env.stateRoot, 'run', 'service-repair.lock'), ''); return { now: () => Date.now() } }, null],

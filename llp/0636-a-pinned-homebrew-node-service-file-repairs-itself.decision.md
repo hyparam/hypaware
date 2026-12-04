@@ -69,7 +69,7 @@
 
 ### Consent and the switch {#consent}
 
-- **Where it runs:** only where `auto_update` is on, read the way the updater reads it: the cached flag, then the `--config` file the service names, default on. This is the key that already lets HypAware change its own install unasked. `"auto_update": false` turns the repair off.
+- **Where it runs:** only where `auto_update` is on. It is off if either the daemon's cached flag or the `--config` file the service names says `false`, and on by default. The cache alone would not do: the daemon rewrites it only when it starts or reloads, so a config edit stays unseen, and on a host whose daemon cannot start, this repair's own case, it never catches up. This is the key that already lets HypAware change its own install unasked. `"auto_update": false` in the config turns the repair off at once.
 - **No new config key.**
 - **Only a global install repairs.** A source checkout or an `npx` run skips with `not_global_install`, as the self-update lane skips them.
 

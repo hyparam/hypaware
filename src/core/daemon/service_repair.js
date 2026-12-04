@@ -383,10 +383,14 @@ export async function repairPinnedServiceFile(opts) {
     if (!values) return skip('not_ours')
     if (!pinned) return skip('not_pinned')
 
-    // @ref LLP 0636#consent [implements]: auto_update is the switch, read the way the updater reads it
+    // Off if either says off: the daemon's cached flag, or the config file
+    // the service names. The cache is rewritten only when the daemon starts or
+    // reloads, so after a config edit it stays stale, and on a host whose
+    // daemon cannot start (this repair's own case) it never catches up.
+    // @ref LLP 0636#consent [implements]: auto_update false in the cache or in the config stops the repair
     const state = readSelfUpdateState(opts.stateRoot)
-    const autoUpdate = state.auto_update ?? readLocalConfigAutoUpdate({ stateRoot: opts.stateRoot, env: opts.env, configPath: values.configPath }) ?? true
-    if (!autoUpdate) return skip('auto_update_off')
+    const configFlag = readLocalConfigAutoUpdate({ stateRoot: opts.stateRoot, env: opts.env, configPath: values.configPath })
+    if (state.auto_update === false || configFlag === false) return skip('auto_update_off')
     const provenance = opts.provenance ?? classifySelfProvenance({ env: opts.env })
     if (provenance !== 'global-candidate') return skip('not_global_install', { provenance })
 
