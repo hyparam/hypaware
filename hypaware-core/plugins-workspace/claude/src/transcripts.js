@@ -647,6 +647,8 @@ export function indexTranscriptEntries(entries) {
   const byToolUseId = new Map()
   /** @type {Map<string, TranscriptEntry>} */
   const byToolCallId = new Map()
+  /** @type {Map<string, TranscriptEntry | null>} null marks a signature two lines share */
+  const byThinkingSignature = new Map()
   for (const entry of entries) {
     if (entry.provider_uuid) byUuid.set(entry.provider_uuid, entry)
     if (entry.request_id) {
@@ -669,6 +671,14 @@ export function indexTranscriptEntries(entries) {
         if (id) byToolCallId.set(id, entry)
       }
     }
+    // A thinking block reaches the OTEL lane only through a response body,
+    // with its text redacted, so neither a uuid nor a content key can join it
+    // to its transcript line. Its signature can: it is the same on both. Only
+    // a single-block line is indexed (a standalone OTEL block keeps part_index
+    // 0), and a signature on two lines is ambiguous, so it matches nothing.
+    // @ref LLP 0635#signature [implements]: a thinking block settles by its signature
+    const signature = thinkingSignature(entry)
+    if (signature) byThinkingSignature.set(signature, byThinkingSignature.has(signature) ? null : entry)
   }
   /** @type {Map<string, string> | undefined} */
   let previousByUuid
@@ -679,6 +689,7 @@ export function indexTranscriptEntries(entries) {
     byRequestId,
     byToolUseId,
     byToolCallId,
+    byThinkingSignature,
     ordered: entries,
     /** @param {string} uuid @returns {string | undefined} */
     // @ref LLP 0439#lazy-predecessor-index [implements]: a settle pass that
@@ -689,6 +700,18 @@ export function indexTranscriptEntries(entries) {
       return previousByUuid.get(uuid)
     },
   }
+}
+
+/**
+ * The signature of a transcript line that holds exactly one `thinking` block.
+ *
+ * @param {TranscriptEntry} entry
+ * @returns {string | undefined}
+ */
+function thinkingSignature(entry) {
+  if (!Array.isArray(entry.content) || entry.content.length !== 1) return undefined
+  const block = entry.content[0]
+  return isPlainObject(block) && block.type === 'thinking' ? stringValue(block.signature) : undefined
 }
 
 /**

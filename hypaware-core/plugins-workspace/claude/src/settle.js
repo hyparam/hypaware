@@ -204,7 +204,9 @@ export function createClaudeSettlementEnricher(opts) {
             if (key) {
               const frame = parseMaybeJson(row.raw_frame)
               const eventText = isPlainObject(frame) && frame.type === 'assistant_response'
-              const identityMatch = eventText ? findOtelTextMatch(row, index, key) : findOtelToolMatch(row, index)
+              const identityMatch = eventText
+                ? findOtelTextMatch(row, index, key)
+                : findOtelToolMatch(row, index) ?? findOtelThinkingMatch(row, index)
               // A uuid-less tool match knows less than the content key: fall
               // through instead of letting `match.provider_uuid` below reject
               // the row outright. Event text never falls through to a key
@@ -538,6 +540,12 @@ function settleMissReason(row, index, eventText) {
   // `findOtelToolMatch` looks up no tool id for any other lane (the proxy
   // lane's rows go straight to the content key), so no tool reason applies.
   if (row.conversation_source !== 'claude_code') return 'content_no_match'
+  const signature = row.part_type === 'reasoning' ? stringValue(row.thinking_signature) : undefined
+  if (signature) {
+    const line = index.byThinkingSignature.get(signature)
+    if (line === null) return 'thinking_signature_ambiguous'
+    return line ? 'thinking_line_no_uuid' : 'thinking_signature_not_in_transcript'
+  }
   const id = stringValue(row.tool_call_id)
   if (!id || (row.part_type !== 'tool_call' && row.part_type !== 'tool_result')) return 'content_no_match'
   const entry = row.role === 'assistant' && row.part_type === 'tool_call'
@@ -576,6 +584,22 @@ function findOtelToolMatch(row, index) {
 }
 
 /**
+ * A thinking block's body-derived row and its transcript line share the
+ * block's signature, and nothing else that can join them: the OTEL lane sees
+ * the text redacted, so its content key never equals the line's.
+ *
+ * @ref LLP 0635#signature [implements]: the signature joins a thinking block across the two lanes
+ * @param {Record<string, unknown>} row
+ * @param {ReturnType<typeof indexTranscriptEntries>} index
+ * @returns {TranscriptEntry | undefined}
+ */
+function findOtelThinkingMatch(row, index) {
+  if (row.conversation_source !== 'claude_code' || row.part_type !== 'reasoning') return undefined
+  const signature = stringValue(row.thinking_signature)
+  return signature ? index.byThinkingSignature.get(signature) ?? undefined : undefined
+}
+
+/**
  * Produce an upgraded copy of a fallback row: native identity from the
  * transcript line, a recomputed `part_id`, and a cleaned `attributes`
  * (fallback marker and the now-spent match_key removed).
@@ -604,6 +628,14 @@ function upgradeRow(row, match, resolveAgent = false) {
   if (resolveAgent && (match.agent_id || !match.is_sidechain)) {
     upgraded.agent_id = match.agent_id
     upgraded.is_sidechain = match.is_sidechain ?? (match.agent_id ? true : undefined)
+  }
+  // A thinking row takes the line's text: the OTEL copy holds only the
+  // redaction marker, and once the two share a part_id the copy the dataset
+  // keeps is whichever lane wrote first, so both must say the same.
+  // @ref LLP 0635#survivor [implements]: the settled thinking row carries the transcript's text
+  if (upgraded.part_type === 'reasoning') {
+    const block = Array.isArray(match.content) && match.content.length === 1 ? match.content[0] : undefined
+    if (isPlainObject(block) && block.type === 'thinking') upgraded.content_text = stringValue(block.thinking)
   }
   const partIndex = upgraded.part_index
   if (typeof upgraded.message_id === 'string' &&
