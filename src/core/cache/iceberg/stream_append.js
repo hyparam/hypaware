@@ -623,7 +623,7 @@ async function commitDataFiles({
 async function parquetSchemaForIcebergSchema(schema, codec) {
   const { ByteWriter } = await import('hyparquet-writer')
   const probe = new ByteWriter()
-  await writeParquet({ writer: probe, schema, records: [], codec })
+  await writeParquet({ writer: probe, schema, records: [], parquetOptions: { codec } })
   return parquetMetadata(probe.getBuffer()).schema
 }
 
