@@ -1752,6 +1752,12 @@ only with `--session`. Remote deletion uses your login credential and requires
 the session owner or an organization admin. Physical files remain until
 compaction, and copies in published reports aren't covered.
 
+On an enrolled server, the session's token and message counts leave the
+organization's usage totals at the server's next usage-rollup pass, not at
+once. The pass runs every 15 minutes by default. If the server cannot tell
+which days the session covered, for example soon after it restarts, that pass
+rebuilds every day of the organization's usage totals instead.
+
 With `--json`, each entry in a `--session` purge's `local.cache_cleanup`
 admits background file cleanup for one cache partition; it is not a durable
 deletion certificate. Its `job_id` names the partition (`job_scope:
