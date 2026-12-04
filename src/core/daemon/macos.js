@@ -209,7 +209,9 @@ export function planLaunchAgentInstall(options) {
   const plistDir = options.plistDir ?? defaultPlistDir(options.homeDir)
   const logDir = options.logDir ?? defaultLogDir(options.homeDir)
   const nodePath = options.nodePath ?? stableNodePath(process.execPath)
-  const content = buildPlist({
+  // A self-repair that fails puts the file it replaced back verbatim, which
+  // may be an older shape buildPlist no longer renders (LLP 0636#rollback).
+  const content = options.content ?? buildPlist({
     label,
     nodePath,
     binPath: options.binPath,

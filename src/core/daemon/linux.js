@@ -196,7 +196,9 @@ export function planSystemdInstall(options) {
   const unitDir = options.unitDir ?? defaultUnitDir(options.homeDir)
   const logDir = options.logDir ?? defaultLogDir(options.homeDir)
   const nodePath = options.nodePath ?? stableNodePath(process.execPath)
-  const content = buildUnit({
+  // A self-repair that fails puts the file it replaced back verbatim, which
+  // may be an older shape buildUnit no longer renders (LLP 0636#rollback).
+  const content = options.content ?? buildUnit({
     label,
     description: options.description,
     nodePath,

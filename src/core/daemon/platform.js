@@ -97,9 +97,9 @@ export function defaultUnitDir(homeDir) {
  * @returns {string}
  */
 export function stableNodePath(execPath, fsImpl = fs) {
-  const cellar = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  const cellar = cellarNode(execPath)
   if (!cellar) return execPath
-  const [, prefix, formula] = cellar
+  const { prefix, formula } = cellar
   let real
   try {
     real = fsImpl.realpathSync(execPath)
@@ -112,6 +112,19 @@ export function stableNodePath(execPath, fsImpl = fs) {
     } catch { /* no such link: try the next */ }
   }
   return execPath
+}
+
+/**
+ * The Homebrew prefix and formula of a versioned node path,
+ * `<prefix>/Cellar/<formula>/<version>/bin/node`, or null for any other path.
+ * One version directory of one formula: the path `brew upgrade` deletes.
+ *
+ * @param {string} nodePath
+ * @returns {{ prefix: string, formula: string } | null}
+ */
+export function cellarNode(nodePath) {
+  const cellar = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(nodePath)
+  return cellar ? { prefix: cellar[1], formula: cellar[2] } : null
 }
 
 /**

@@ -18,6 +18,8 @@ import { ANSI, colorizeStderr, paint } from '../src/core/cli/style.js'
 import { useColor } from '../src/core/cli/stdio.js'
 import { exitWhenIdle, flushStream } from '../src/core/cli/flush-streams.js'
 import { handoffTarget, runHandoff } from '../src/core/runtime/entrypoint.js'
+import { stateRootFromEnv } from '../src/core/runtime/paths.js'
+import { serviceRepairCheckDue } from '../src/core/daemon/service_repair_gate.js'
 
 const argv = process.argv.slice(2)
 
@@ -35,6 +37,21 @@ if ((process.env.CURSOR_VERSION || process.env.GROK_HOOK_EVENT) && argv[0] === '
 {
   const target = handoffTarget(argv, process.env)
   if (target) process.exit(runHandoff(target, argv, process.env))
+}
+
+// A service file that names a versioned Homebrew node stops starting at the
+// next `brew upgrade node` (issue #3079). Any process may notice and start
+// the repair, the Claude hooks included, so nobody has to; after the
+// hand-off, so only the copy that owns the machine does. One stat when no
+// check is due; the module that reads the file loads at most once an hour.
+// @ref LLP 0636#check [implements]: every hyp process, at most once an hour, the repair detached
+try {
+  if (serviceRepairCheckDue({ argv, platform: process.platform, stateRoot: stateRootFromEnv(process.env), homeDir: process.env.HOME, nowMs: Date.now() })) {
+    const { startPinnedNodeRepair } = await import('../src/core/daemon/service_repair.js')
+    startPinnedNodeRepair({ platform: process.platform, homeDir: process.env.HOME, env: process.env })
+  }
+} catch {
+  /* a check must never fail the command it rides */
 }
 
 const stderr = colorizeStderr(process.stderr, process.env)
