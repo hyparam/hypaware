@@ -16,7 +16,8 @@
 > first lines the ignored session wrote itself, and the managed Claude hook and
 > the transcript backfill treat a session that carries one of those lines as a
 > copy of it. Only copies match: the session it was forked from and its
-> siblings never carry those lines. The Codex lane of hyparam/hypaware#1891 is
+> siblings never carry those lines, except in the narrow cases #match names.
+> The Codex lane of hyparam/hypaware#1891 is
 > not in this document.
 
 ## Context {#context}
@@ -118,9 +119,30 @@ never opted out of, silently. So every unreadable or absent input resolves to
 **no match**: an unreadable store or transcript, a head with no uuids, a copy
 whose lines moved more than the read window.
 
-The one wrong match left is narrow: a fork made within 2 s of the last line it
-copies would take that copied line as its own, so ignoring that fork would also
-match the session it copied. Forking by hand takes longer than that.
+The rule rests on two clocks: the timestamps in the transcript and the file
+system's creation time. Where either is wrong, it can err. The review of
+2026-12-04 reproduced each case:
+
+- **A fork made within 2 s of the last line it copies** takes that copied line
+  as its own, so ignoring that fork also matches the session it copied, and
+  stops recording it. Forking by hand takes longer; a script
+  (`claude -p --resume ... --fork-session` in a loop) can be that fast.
+- **A clock that was ahead when the parent wrote its lines**, and right again
+  at the fork, makes the copied lines look newer than the fork's file. The
+  effect is the same: ignoring the fork also stops recording its parent.
+- **A file system that reports a creation time equal to the last change**
+  (Node's documented fallback where birth time is unknown) leaves only the
+  lines written in the last 2 s counted as own. Then only a copy carrying those
+  latest lines matches. A copy from an earlier point, or a fork made before the
+  ignore, is recorded. That only narrows protection.
+- **A file system that reports no creation time,** and a transcript re-created
+  before the ignore (a restore, a sync, a copy), give no own lines. Then there
+  is no fingerprint, and the receipt says fork protection is unconfirmed.
+
+The first two stop capture of a session nobody opted out of, and **silently**:
+the hook's message goes to output Claude Code does not show. `hyp session
+status` in that session shows it as ignored, and `hyp session unignore` there
+names the fork it was matched to. Releasing it means releasing that fork too.
 
 ## The hook closes it, through the ordinary path {#hook-closes-the-fork}
 

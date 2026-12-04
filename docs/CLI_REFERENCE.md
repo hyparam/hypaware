@@ -1009,9 +1009,10 @@ The default form also deletes the session's rows from configured remotes. With `
 
 A Claude fork (`claude --fork-session`, `/branch`) of an ignored session is
 ignored automatically before its first exchange where the managed Claude hook
-runs, and the transcript backfill does not import it. Only copies are matched:
-the session it was forked from and that session's other forks are not
-affected. The receipt says `fork: ... excluded automatically` when that
+runs, and the transcript backfill does not import it. The session it was forked
+from and that session's other forks are normally not affected; the rare
+exceptions (a fork made within 2 seconds of the lines it copied, or a clock set
+ahead when they were written) are in the privacy guide. The receipt says `fork: ... excluded automatically` when that
 protection is armed, and `fork protection is UNCONFIRMED` when no Claude
 transcript with lines of its own is on record for the id. With `--json` this is
 `fork_protection` (`armed` or `unconfirmed`). A Codex fork still needs its own

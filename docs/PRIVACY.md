@@ -314,9 +314,15 @@ records the first lines the session wrote itself (their IDs, not their text).
 A later session that carries one of those lines is a copy of it: where the
 managed Claude hook runs, the copy is ignored before its first exchange, and
 the transcript backfill does not import it whether or not the hook ran (LLP
-0637). Without the hook, the live gateway still records such a copy. Only
-copies are matched: ignoring a fork never affects the session it was forked
-from or that session's other forks. A fork made before the session was ignored
+0637). Without the hook, the live gateway still records such a copy.
+Ignoring a fork normally leaves the session it was forked from, and that
+session's other forks, recorded. There are two rare exceptions: the fork was
+made within 2 seconds of the last line it copied (a script can do this), or the
+computer's clock was set ahead when those lines were written. Then ignoring the
+fork also stops recording the session it was forked from, and nothing in
+Claude Code says so. `hyp session status` in that session shows it as ignored,
+and `hyp session unignore` there names the fork it was matched to; recording it
+again means releasing that fork too. A fork made before the session was ignored
 is ignored at its next prompt if it carries lines the session wrote; what it
 recorded before that stays. To unignore a fork while the session it was copied
 from stays ignored, `hyp session unignore` refuses and names that session,
