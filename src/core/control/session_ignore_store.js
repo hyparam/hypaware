@@ -266,7 +266,7 @@ export function writeSessionForkFingerprint(stateDir, id, uuids) {
   })
   if (bytes > 4 * 1024 * 1024) return false
   atomicWriteFileSync(
-    path.join(stateDir, 'session-ignores', fingerprintName(id)),
+    path.join(sessionIgnoresDir(stateDir), fingerprintName(id)),
     JSON.stringify(list),
     { mode: 0o600, dirMode: 0o700 }
   )
@@ -288,7 +288,7 @@ export function writeSessionForkFingerprint(stateDir, id, uuids) {
 export function hasSessionIgnoreMarker(stateDir, id) {
   if (typeof id !== 'string' || !id.trim()) return false
   try {
-    return fs.lstatSync(path.join(stateDir, 'session-ignores', markerName(id))).isFile()
+    return fs.lstatSync(path.join(sessionIgnoresDir(stateDir), markerName(id))).isFile()
   } catch {
     return false
   }
@@ -462,7 +462,7 @@ export function sessionForkSiblings(stateDir, ids, headUuids = []) {
  * @returns {boolean | undefined}
  */
 function walkExclusionDir(stateDir, visit) {
-  const dir = path.join(stateDir, 'session-ignores')
+  const dir = sessionIgnoresDir(stateDir)
   let directory
   try {
     directory = fs.opendirSync(dir)
