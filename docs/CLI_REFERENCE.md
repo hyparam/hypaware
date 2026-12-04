@@ -1006,6 +1006,13 @@ The default form also deletes the session's rows from configured remotes. With `
 `earlier_rows` (`retained`), `command`, `command_deletes_remote` (`true`), and
 `local_only_command`.
 
+A Claude fork (`claude --fork-session`, `/branch`) of an ignored session is
+ignored automatically before its first exchange: the receipt says
+`fork: ... excluded automatically` when that protection is armed, and
+`fork protection is UNCONFIRMED` when no Claude transcript is on record for
+the id. With `--json` this is `fork_protection` (`armed` or `unconfirmed`). A
+Codex fork still needs its own exclusion.
+
 ```sh
 hyp session ignore
 ```
@@ -1013,11 +1020,18 @@ hyp session ignore
 ### `hyp session unignore`
 
 ```text
-hyp session unignore [session-id] [--json]
+hyp session unignore [session-id...] [--json]
 ```
 
 Removes the saved ignore and the exact session ID from the live recorder sets.
 Folder policy can still prevent recording.
+
+A Claude session forked from an ignored one is ignored too, so the two share a
+start. Releasing only one of them would not last, so `unignore` refuses,
+removes nothing, and names the others with the one command that releases them
+all: `hyp session unignore -- <id> <id>...`. With `--json` the refusal is
+`status: "refused"`, `reason: "fork_family"`, `fork_siblings` and `command`,
+and a release of several ids prints one object per id.
 
 ```sh
 hyp session unignore

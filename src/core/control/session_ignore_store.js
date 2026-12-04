@@ -349,6 +349,110 @@ export function sessionForkFingerprintMatches(stateDir, uuids) {
 }
 
 /**
+ * The other excluded sessions that share a fork start with `ids`: every
+ * excluded id whose fingerprint shares a uuid with the fingerprints of `ids`
+ * or with `headUuids` (their transcripts' leading uuids), followed through the
+ * chain, so a fork of a fork is found from either end.
+ *
+ * `unignore` asks this before it removes anything. Releasing one member of
+ * such a family alone does not hold: the fork guard sees the released
+ * session's transcript still matching a sibling's fingerprint and adds it back
+ * on its next prompt, while the receipt said it was out. So the verb refuses
+ * and names the siblings, and a request that names the whole family passes.
+ *
+ * Reads the store once. Its size is already capped (the 4 MiB ceiling
+ * `load` enforces) and each fingerprint holds at most
+ * `FORK_FINGERPRINT_UUIDS` tokens, so the closure is bounded. A fingerprint
+ * whose marker is gone names no session the user could release and is left
+ * out. An unreadable store answers no siblings: every recorder refuses the
+ * removal itself in that state, so nothing is released on the strength of it.
+ *
+ * @ref LLP 0637#unignore-family [implements]: refuse and name the siblings
+ * @param {string} stateDir
+ * @param {readonly string[]} ids
+ * @param {readonly string[]} [headUuids]
+ * @returns {string[]} the sibling ids, sorted, never including `ids`
+ */
+export function sessionForkSiblings(stateDir, ids, headUuids = []) {
+  /** @type {Map<string, string>} */
+  const idByHash = new Map()
+  /** @type {Map<string, string[]>} */
+  const fingerprintByHash = new Map()
+  walkExclusionDir(stateDir, (entry, file) => {
+    const marker = MARKER_FILE.test(entry.name)
+    const fingerprint = FINGERPRINT_FILE.test(entry.name)
+    if (!marker && !fingerprint) return undefined
+    let stat
+    try { stat = fs.lstatSync(file) } catch { return undefined }
+    if (!stat.isFile() || stat.size > 64 * 1024) return undefined
+    let raw
+    try { raw = fs.readFileSync(file, 'utf8') } catch { return undefined }
+    const hash = entry.name.slice(0, 64)
+    if (marker) {
+      /** @type {unknown} */
+      let id
+      try { id = JSON.parse(raw) } catch { return undefined }
+      if (typeof id === 'string' && markerName(id) === entry.name) idByHash.set(hash, id)
+    } else {
+      const list = parseFingerprint(raw)
+      if (list) fingerprintByHash.set(hash, list)
+    }
+    return undefined
+  })
+
+  // Which releasable sessions carry each uuid, so the walk below visits every
+  // fingerprint and every uuid once: linear in the store, never a pass per
+  // family member.
+  /** @type {Map<string, string[]>} */
+  const hashesByUuid = new Map()
+  for (const [hash, list] of fingerprintByHash) {
+    if (!idByHash.has(hash)) continue
+    for (const value of list) {
+      const holders = hashesByUuid.get(value)
+      if (holders) holders.push(hash)
+      else hashesByUuid.set(value, [hash])
+    }
+  }
+
+  /** @type {Set<string>} */
+  const family = new Set()
+  /** @type {Set<string>} */
+  const seen = new Set()
+  /** @type {string[]} */
+  const pending = []
+  /** @param {string} value */
+  const reach = (value) => {
+    if (seen.has(value)) return
+    seen.add(value)
+    pending.push(value)
+  }
+  for (const value of headUuids) if (typeof value === 'string' && FINGERPRINT_TOKEN.test(value)) reach(value)
+  for (const id of ids) {
+    const hash = sessionHash(id)
+    family.add(hash)
+    for (const value of fingerprintByHash.get(hash) ?? []) reach(value)
+  }
+  while (pending.length > 0) {
+    const value = /** @type {string} */ (pending.pop())
+    for (const hash of hashesByUuid.get(value) ?? []) {
+      if (family.has(hash)) continue
+      family.add(hash)
+      for (const next of /** @type {string[]} */ (fingerprintByHash.get(hash))) reach(next)
+    }
+  }
+
+  const requested = new Set(ids.map(sessionHash))
+  /** @type {string[]} */
+  const siblings = []
+  for (const hash of family) {
+    if (requested.has(hash)) continue
+    const id = idByHash.get(hash)
+    if (id !== undefined) siblings.push(id)
+  }
+  return siblings.sort()
+}
+
+/**
  * Walk the exclusion directory with a streamed iterator, stopping as soon as
  * `visit` returns a value. Shared by the writer and the two readers above, so
  * none of them holds a directory listing in memory.

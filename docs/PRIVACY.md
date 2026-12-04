@@ -308,7 +308,13 @@ status report the error. Repair the saved state and restart HypAware before
 relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
-exclusion, except on Grok Build, where a fork or subagent inherits its parent's.
+exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
+parent's. On Claude (`claude --fork-session`, `/branch`), `hyp session ignore`
+records the leading line uuids of the session's transcript, and the managed hook
+recognises them in a forked copy and ignores the new ID before its first
+exchange (LLP 0637). Unignoring such a conversation means naming all of its
+ignored IDs in one `hyp session unignore` command; given only some of them, the
+command refuses and lists the rest.
 For attached Claude Desktop Code sessions, the managed SessionStart hook
 supplies the ID to later Bash commands. Hosts without hooks or `CLAUDE_ENV_FILE`
 require an explicitly verified ID; a matching directory or recent transcript is

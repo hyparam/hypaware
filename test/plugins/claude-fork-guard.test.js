@@ -175,6 +175,82 @@ test('unignore removes the fingerprint, so later forks of that session are recor
   } finally { cleanup(env) }
 })
 
+test('unignore of one member of a fork family is refused and names the rest; the whole family in one command is released for good', async () => {
+  const env = stage()
+  try {
+    await withRecorder(env, async (harness) => {
+      writeTranscript(env, 'A', headOf('A'))
+      recordSessionContext(env, 'A')
+      assert.equal(await runSessionIgnore(['session-A'], harness.cliCtx), 0)
+      for (const tag of ['B', 'C']) {
+        writeTranscript(env, tag, headOf('A'))
+        await runHook(env, harness, {
+          session_id: `session-${tag}`,
+          cwd: env.cwd,
+          transcript_path: transcriptPath(env, tag),
+          hook_event_name: 'SessionStart',
+          source: 'fork',
+        })
+        assert.equal(harness.store.has(`session-${tag}`), true)
+      }
+      harness.resetCli()
+
+      // The parent alone: refused, nothing removed, the siblings named with
+      // the one command that releases them.
+      assert.equal(await runSessionUnignore(['session-A'], harness.cliCtx), 2)
+      assert.match(harness.cliErr(), /not unignored: session session-A shares its start with 2 other ignored sessions .*: session-B, session-C/)
+      assert.match(harness.cliErr(), /hyp session unignore -- session-A session-B session-C/)
+      assert.equal(harness.store.has('session-A'), true, 'a refusal removes nothing')
+      assert.equal(hasSessionIgnoreMarker(env, 'session-A'), true)
+      harness.resetCli()
+
+      // A fork alone is refused the same way, from the other end of the chain.
+      assert.equal(await runSessionUnignore(['session-C', '--json'], harness.cliCtx), 2)
+      const refusal = JSON.parse(harness.cliOut())
+      assert.equal(refusal.status, 'refused')
+      assert.equal(refusal.reason, 'fork_family')
+      assert.deepEqual(refusal.fork_siblings, ['session-A', 'session-B'])
+      assert.equal(harness.store.has('session-C'), true)
+      harness.resetCli()
+
+      // The whole family in one command: released, and nothing is left for
+      // the guard to match on the next prompt in any of them.
+      assert.equal(await runSessionUnignore(['session-A', 'session-B', 'session-C'], harness.cliCtx), 0)
+      for (const tag of ['A', 'B', 'C']) {
+        assert.equal(harness.store.has(`session-${tag}`), false)
+        assert.equal(hasSessionIgnoreMarker(env, `session-${tag}`), false)
+      }
+      assert.deepEqual(fs.readdirSync(path.join(env.stateRoot, 'session-ignores')), [], 'no marker or fingerprint left')
+      await runHook(env, harness, {
+        session_id: 'session-A',
+        cwd: env.cwd,
+        transcript_path: transcriptPath(env, 'A'),
+        hook_event_name: 'UserPromptSubmit',
+      })
+      assert.equal(harness.store.has('session-A'), false, 'the released parent stays released')
+    })
+  } finally { cleanup(env) }
+})
+
+test('unignore of a session with no fork family is unchanged', async () => {
+  const env = stage()
+  try {
+    await withRecorder(env, async (harness) => {
+      writeTranscript(env, 'A', headOf('A'))
+      recordSessionContext(env, 'A')
+      writeTranscript(env, 'X', headOf('X'))
+      recordSessionContext(env, 'X')
+      assert.equal(await runSessionIgnore(['session-A'], harness.cliCtx), 0)
+      assert.equal(await runSessionIgnore(['session-X'], harness.cliCtx), 0)
+      // Two unrelated ignored conversations share no uuid, so neither is the
+      // other's sibling.
+      assert.equal(await runSessionUnignore(['session-A'], harness.cliCtx), 0)
+      assert.equal(harness.store.has('session-A'), false)
+      assert.equal(harness.store.has('session-X'), true)
+    })
+  } finally { cleanup(env) }
+})
+
 test('the ignore receipt says whether fork protection was armed', async () => {
   const env = stage()
   try {
@@ -304,6 +380,7 @@ function recordSessionContext(env, tag) {
  *   store: SessionIgnoreSet,
  *   cliCtx: any,
  *   cliOut: () => string,
+ *   cliErr: () => string,
  *   resetCli: () => void,
  *   calls: string[],
  * }) => Promise<void>} fn
@@ -325,9 +402,10 @@ async function withRecorder(env, fn, opts = {}) {
   const address = server.address()
   const port = typeof address === 'object' && address ? address.port : 0
   let out = ''
+  let err = ''
   const cliCtx = {
     stdout: { write: (/** @type {string} */ s) => { out += s; return true } },
-    stderr: { write: () => true },
+    stderr: { write: (/** @type {string} */ s) => { err += s; return true } },
     env: { HYP_HOME: env.hypHome },
     cwd: env.cwd,
     config: { version: 2, plugins: [{ name: '@hypaware/ai-gateway', config: { listen: `127.0.0.1:${port}` } }] },
@@ -339,7 +417,8 @@ async function withRecorder(env, fn, opts = {}) {
       store,
       cliCtx: /** @type {any} */ (cliCtx),
       cliOut: () => out,
-      resetCli: () => { out = '' },
+      cliErr: () => err,
+      resetCli: () => { out = ''; err = '' },
       calls,
     })
   } finally {

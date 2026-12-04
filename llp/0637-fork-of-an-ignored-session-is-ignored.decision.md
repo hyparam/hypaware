@@ -146,6 +146,19 @@ Silence would read as the armed case, which is the fail-open shape the rest of
 this verb exists to avoid. A failure to fingerprint is never a failure to
 ignore: the marker is already written and the exclusion stands.
 
+## Unignoring a forked conversation {#unignore-family}
+
+Each auto-ignored fork gets a fingerprint of its own on the way through, and every fingerprint in a chain holds the same leading uuids. So removing one id's marker and fingerprint does not release it while a sibling stays ignored. The guard sees that session's transcript still matching the sibling's fingerprint and adds it back on its next prompt, and the receipt has already said it was out.
+
+- **`unignore` refuses a partial release and names the rest.** Before it removes anything, it finds every excluded id that shares a fork start with the ids it was given. That means every fingerprint sharing a uuid with theirs, or with their transcripts' leading uuids, followed through the chain. If any are left out, it removes nothing, exits 2, and names them along with the one command that releases the family (`--json`: `status: "refused"`, `reason: "fork_family"`, `fork_siblings`, `command`).
+- **`unignore` takes several ids.** Naming the whole family in one command releases it: once every member is removed, no fingerprint is left to match. Each id gets the ordinary receipt (with `--json`, one object per line). `ignore` and `status` still take one.
+- **Why this and not the alternatives.**
+  - Releasing only the named id (the old behavior) prints a receipt the guard then contradicts.
+  - Releasing the whole family from one id would strip fork protection from a parent the user never unignored.
+  - Refusing loses neither the opt-out nor the user's request, and tells them exactly what to run.
+- **Bounds.** The check reads the store once (already capped at 4 MiB) and walks a uuid index, each fingerprint and uuid once. A fingerprint whose marker is gone names no session to release and is left out. An unreadable store reports no siblings, and every recorder then refuses the removal itself.
+- **Not settled here.** The maintainers may still choose otherwise, in which case this section changes before the doc is accepted.
+
 ## What this does not do {#scope}
 
 - **Content recorded before the ignore is not purged.** Unchanged from
@@ -160,18 +173,6 @@ ignore: the marker is already written and the exclusion stands.
   single-file today, and its match key has a container-versus-thread grain that
   no fixture on this machine can settle. It is deliberately left to its own
   change rather than landed unproven, and remains open.
-- **Unignoring one member of a fork family does not release the others.** Each
-  auto-ignored fork is given a fingerprint of its own on the way through, and
-  every fingerprint in a chain holds the same leading uuids. `unignore` removes
-  the pair belonging to the id it is given, so a sibling's surviving
-  fingerprint still matches and the guard re-adds the id on its next prompt.
-  Releasing a forked conversation therefore means unignoring every id in it,
-  and the verb does not yet name which those are. The direction is closed, not
-  open: the residue is over-exclusion, never a recorded conversation the user
-  opted out of. What `unignore` should mean for a conversation filed under
-  several ids is a question LLP 0403 did not settle either, and it is left to
-  its own change rather than decided in passing here.
-
 - **Other clients are unchanged.** OpenCode, Cursor and OpenClaw forks, where
   they exist, are outside this document.
 
@@ -180,7 +181,9 @@ ignore: the marker is already written and the exclusion stands.
 Traditional tests cover the store and the lane end to end: a directory of
 markers and fingerprints loading while any other filename is still corruption;
 fingerprint bytes counted against the ceiling; `unignore` removing both files;
-any-match across a fork chain; and the false-positive direction, which is given
+any-match across a fork chain; `unignore` refusing a partial release of a fork
+family, naming the rest, and releasing the whole family for good when every
+member is named; and the false-positive direction, which is given
 its own case because wrongly ignoring a session destroys capture silently.
 
 The lane tests drive the real verb against a real control route over a real
@@ -190,10 +193,9 @@ anything of the fork is recorded.
 
 Real-client behavior is an acceptance concern: only a real
 `claude --fork-session` can establish that the copy still carries the parent's
-uuids and that the installed hook still receives `source: "fork"`. Both are
-written up as `claude_fork_session_optout` in `docs/ACCEPTANCE.md`, beside
-`claude_otel_shape_check`, which is the existing gate against the same kind of
-upstream drift on the same client.
+uuids and that the installed hook still receives `source: "fork"`. No fixture
+here can settle either, so a real fork on a real Claude Code is the check
+before this ships.
 
 **CPU and memory.** Live capture is untouched: the drop is still an O(1) `Set`
 lookup over id markers, and a fingerprint never enters that set. The write side

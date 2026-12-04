@@ -15,6 +15,7 @@ import { configuredGatewayEndpoint } from '../../../../src/core/config/gateway_e
 import { SESSION_IGNORE_ROUTE } from '../../../../src/core/control/session_ignore.js'
 import {
   hasSessionIgnoreMarker,
+  sessionForkSiblings,
   writeSessionForkFingerprint,
 } from '../../../../src/core/control/session_ignore_store.js'
 import {
@@ -212,7 +213,7 @@ const NOT_IN_SESSION_HINT =
   'This shell does not look like an AI session: run the command inside the Claude Code or Codex session you mean.'
 
 const IGNORE_USAGE = 'usage: hyp session ignore [session-id] [--json]'
-const UNIGNORE_USAGE = 'usage: hyp session unignore [session-id] [--json]'
+const UNIGNORE_USAGE = 'usage: hyp session unignore [session-id...] [--json]'
 const STATUS_USAGE = 'usage: hyp session status [session-id] [--json]'
 
 /**
@@ -234,7 +235,7 @@ export async function runSessionIgnore(argv, ctx) {
  * @returns {Promise<number>}
  */
 export async function runSessionUnignore(argv, ctx) {
-  return runMutation(argv, ctx, 'DELETE', UNIGNORE_USAGE)
+  return runUnignore(argv, ctx)
 }
 
 /**
@@ -406,7 +407,113 @@ async function runMutation(argv, ctx, method, usage) {
     ctx.stderr.write(`hyp session: ${resolvedId.error}\n`)
     return SESSION_EXIT_UNKNOWN
   }
+  return mutateSession(ctx, method, parsed.json, resolvedId)
+}
 
+/**
+ * `hyp session unignore [session-id...]`: refuse a release that would not
+ * hold, then remove each id through the same path as a single one.
+ *
+ * Once an ignored session has been forked, its forks are excluded too and
+ * share its leading transcript uuids. Removing one of them alone does not
+ * last: the managed hook sees that session's transcript still matching a
+ * sibling's fingerprint and adds it back on the next prompt, while the receipt
+ * said it was out. So the verb names the siblings and removes nothing. Naming
+ * every member in one command releases the family, because no fingerprint is
+ * left to match.
+ *
+ * @ref LLP 0637#unignore-family [implements]: refuse and name the siblings;
+ * one command naming the whole family releases it
+ * @param {string[]} argv
+ * @param {CommandRunContext} ctx
+ * @returns {Promise<number>}
+ */
+async function runUnignore(argv, ctx) {
+  const parsed = parseArgv(argv, { many: true })
+  if (!parsed.ok) {
+    ctx.stderr.write(`${parsed.error}\n${UNIGNORE_USAGE}\n`)
+    return SESSION_EXIT_USAGE
+  }
+  /** @type {Array<SessionIdResolution & { ok: true }>} */
+  const resolved = []
+  if (parsed.ids.length === 0) {
+    const one = resolveSessionIdForCli({ env: ctx.env, cwd: ctx.cwd })
+    if (!one.ok) {
+      ctx.stderr.write(`hyp session: ${one.error}\n`)
+      return SESSION_EXIT_UNKNOWN
+    }
+    resolved.push(one)
+  } else {
+    for (const id of parsed.ids) resolved.push({ ok: true, sessionId: id, source: 'argument' })
+  }
+  const ids = resolved.map((r) => r.sessionId)
+
+  const siblings = forkSiblings(ctx, ids)
+  if (siblings.length > 0) {
+    const command = `hyp session unignore -- ${[...ids, ...siblings].map(shellArg).join(' ')}`
+    if (parsed.json) {
+      ctx.stdout.write(JSON.stringify({
+        status: 'refused',
+        reason: 'fork_family',
+        session_ids: ids,
+        fork_siblings: siblings,
+        command,
+      }) + '\n')
+    } else {
+      ctx.stderr.write(
+        `hyp session: not unignored: ${ids.length === 1 ? `session ${ids[0]} shares its` : 'these sessions share their'} start with ${siblings.length} other ignored ${siblings.length === 1 ? 'session' : 'sessions'} (a fork, or the session it was forked from): ${siblings.join(', ')}.\n` +
+        'Releasing only part of them would not last: the next prompt in a released session matches a sibling\'s record and is ignored again.\n' +
+        `Release them together: ${command}\n`
+      )
+    }
+    return SESSION_EXIT_USAGE
+  }
+
+  let exit = 0
+  for (const resolvedId of resolved) {
+    const code = await mutateSession(ctx, 'DELETE', parsed.json, resolvedId)
+    if (code > exit) exit = code
+  }
+  return exit
+}
+
+/**
+ * The excluded sessions that share a fork start with `ids` and are not among
+ * them. Each id's transcript head counts as well as its stored fingerprint,
+ * because a session ignored with no transcript on record has no fingerprint of
+ * its own yet still matches its siblings' on its next prompt.
+ *
+ * @param {CommandRunContext} ctx
+ * @param {string[]} ids
+ * @returns {string[]}
+ */
+function forkSiblings(ctx, ids) {
+  try {
+    const stateRoot = readObservabilityEnv(ctx.env).stateDir
+    /** @type {string[]} */
+    const heads = []
+    for (const id of ids) {
+      const transcript = claudeTranscriptPathForSession(stateRoot, id)
+      if (transcript) heads.push(...readTranscriptHeadUuids(transcript))
+    }
+    return sessionForkSiblings(stateRoot, ids, heads)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * One resolved id through every recorder: the write, the fork fingerprint on
+ * an ignore, and the receipt.
+ *
+ * @param {CommandRunContext} ctx
+ * @param {'POST' | 'DELETE'} method
+ * @param {boolean} json
+ * @param {SessionIdResolution & { ok: true }} resolvedId
+ * @returns {Promise<number>}
+ */
+async function mutateSession(ctx, method, json, resolvedId) {
+  const parsed = { json }
   const resolvedTargets = resolveRecorderTargetsForCli(ctx)
 
   // NO recorder at all is the old no-gateway error: nothing would hold the
@@ -795,14 +902,18 @@ function provenanceNotes(args) {
  * terminator such an id would be unreachable and the user would have no way to
  * check or opt out that session at all.
  *
+ * `many` lets `unignore` take several ids, so a fork family can be released in
+ * one command; every other verb still takes at most one.
+ *
  * @param {string[]} argv
- * @returns {{ ok: true, id: string | null, json: boolean } | { ok: false, error: string }}
+ * @param {{ many?: boolean }} [opts]
+ * @returns {{ ok: true, id: string | null, ids: string[], json: boolean } | { ok: false, error: string }}
  */
-function parseArgv(argv) {
+function parseArgv(argv, opts = {}) {
   let json = false
   let literal = false
-  /** @type {string | null} */
-  let id = null
+  /** @type {string[]} */
+  const ids = []
   for (const arg of argv) {
     if (!literal && arg === '--') {
       literal = true
@@ -813,11 +924,11 @@ function parseArgv(argv) {
       continue
     }
     if (!literal && arg.startsWith('-')) return { ok: false, error: `hyp session: unknown flag ${arg}` }
-    if (id !== null) return { ok: false, error: 'hyp session: at most one session id may be given' }
+    if (ids.length > 0 && !opts.many) return { ok: false, error: 'hyp session: at most one session id may be given' }
     if (arg.trim().length === 0) return { ok: false, error: 'hyp session: session id must not be empty' }
-    id = arg
+    if (!ids.includes(arg)) ids.push(arg)
   }
-  return { ok: true, id, json }
+  return { ok: true, id: ids[0] ?? null, ids, json }
 }
 
 /**
