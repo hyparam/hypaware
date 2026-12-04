@@ -7,6 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { CliLogFile, CliLogRecordExporter, cliLogWanted } from '../../src/core/observability/cli_log.js'
+import { createImportProgress } from '../../src/core/commands/backfill.js'
 
 /** @returns {{ dir: string, filePath: string }} */
 function stage() {
@@ -35,12 +36,21 @@ test('a log record lands as one line, synchronously, with the command and pid', 
     const file = new CliLogFile({ filePath, command: 'init' })
     new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
       hrTime: [1_700_000_000, 0],
+      severityNumber: 9,
       severityText: 'INFO',
       body: 'backfill.scan',
       attributes: { provider: 'claude' },
+    }), /** @type {any} */ ({
+      hrTime: [1_700_000_000, 0],
+      severityNumber: 5,
+      severityText: 'DEBUG',
+      body: 'claude.backfill.session_projected',
+      attributes: {},
     })])
-    // Read before close: a run cut short keeps what it wrote.
-    const [line] = lines(filePath)
+    // Read before close: a run cut short keeps what it wrote. The debug record stays out.
+    const written = lines(filePath)
+    assert.equal(written.length, 1)
+    const [line] = written
     assert.equal(line.kind, 'log')
     assert.equal(line.event, 'backfill.scan')
     assert.equal(line.command, 'init')
@@ -97,6 +107,42 @@ test('an unwritable log location disables the file without throwing', () => {
     file.write({ kind: 'log', event: 'a' })
     assert.equal(file.disabled, true)
     file.close()
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// @ref LLP 0638#import-progress [tests]
+test('an import logs a slow file by name and size, and where it is on an interval', async () => {
+  const { dir } = stage()
+  try {
+    const slow = path.join(dir, 'slow.jsonl')
+    fs.writeFileSync(slow, 'x'.repeat(42))
+    /** @type {Array<{ level: string, message: string, fields: any }>} */
+    const logged = []
+    const record = (/** @type {string} */ level) => (/** @type {string} */ message, /** @type {any} */ fields) => { logged.push({ level, message, fields }) }
+    const log = { debug: record('debug'), info: record('info'), warn: record('warn'), error: record('error') }
+    let clock = 0
+    /** @type {Array<{ done: number, total: number }>} */
+    const shown = []
+    const result = /** @type {any} */ ({ items_seen: 0, rows_written: 0 })
+    const progress = createImportProgress({ provider: 'claude', log, result, onProgress: (p) => { shown.push(p) }, intervalMs: 5, now: () => clock })
+    await progress.file({ files_done: 0, files_total: 2, source_path: path.join(dir, 'fast.jsonl') })
+    clock += 10
+    await progress.file({ files_done: 1, files_total: 2, source_path: slow })
+    clock += 5_000
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    await progress.stop()
+    assert.deepEqual(shown, [{ done: 0, total: 2 }, { done: 1, total: 2 }])
+    const slowLines = logged.filter((l) => l.message === 'backfill.slow_file')
+    assert.equal(slowLines.length, 1)
+    assert.equal(slowLines[0].fields.source_path, slow)
+    assert.equal(slowLines[0].fields.bytes, 42)
+    assert.equal(slowLines[0].fields.duration_ms, 5_000)
+    const tick = logged.find((l) => l.message === 'backfill.progress')
+    assert.ok(tick, 'a progress line is logged on the interval')
+    assert.equal(tick.fields.source_path, slow)
+    assert.equal(tick.fields.files_total, 2)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

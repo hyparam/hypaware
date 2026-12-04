@@ -225,7 +225,7 @@ async function* runGooseBackfill(ctx, opts, resolver) {
         })
         if (item) {
           sessionsProjected += 1
-          log.info('goose.backfill.session_projected', {
+          log.debug('goose.backfill.session_projected', {
             component: COMPONENT,
             operation: 'backfill.project',
             session_id: listed.id,

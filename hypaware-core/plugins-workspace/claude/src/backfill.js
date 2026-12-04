@@ -372,7 +372,7 @@ async function* runClaudeBackfill(args) {
   for (const { filePath, inContainer, fingerprint } of orderedCandidates()) {
     if (ctx.signal?.aborted) break
     // Lets an interactive caller show how far a large import has got.
-    yield { type: 'event', event: 'progress', attributes: { files_done: filesRead, files_total: candidates.length } }
+    yield { type: 'event', event: 'progress', attributes: { files_done: filesRead, files_total: candidates.length, source_path: filePath } }
     filesRead += 1
     // Read before this file yields anything, so the stamp below can tell a
     // written session from a consumed and dropped one.
@@ -560,7 +560,7 @@ async function* runClaudeBackfill(args) {
 
       sessionsProjected += 1
       messagesProjected += exchange.messages.length
-      log.info('claude.backfill.session_projected', {
+      log.debug('claude.backfill.session_projected', {
         component: 'plugin.claude.backfill',
         operation: 'backfill.project',
         session_id: sessionId,

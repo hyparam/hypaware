@@ -10,6 +10,9 @@ import { hrTimeToIso } from './runtime.js'
  * @import { Span } from './runtime.js'
  */
 
+/** OTel's INFO severity number; the file keeps INFO and above. */
+const SEVERITY_INFO = 9
+
 /** A file past this size at process start is rolled to `<file>.1`. */
 export const CLI_LOG_ROTATE_BYTES = 10 * 1024 * 1024
 
@@ -159,6 +162,8 @@ export class CliLogRecordExporter {
   /** @param {LogRecord[]} records */
   exportBatch(records) {
     for (const record of records) {
+      // @ref LLP 0638#import-progress [implements]: per-record chatter (one line per imported session) stays out of the file
+      if ((record.severityNumber ?? 0) < SEVERITY_INFO) continue
       this.file.write({
         ts: hrTimeToIso(record.hrTime || record.hrTimeObserved || [0, 0]),
         kind: 'log',

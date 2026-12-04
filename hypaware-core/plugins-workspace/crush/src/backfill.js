@@ -295,7 +295,7 @@ async function* runCrushBackfill(ctx, opts, resolver) {
           })
           if (item) {
             sessionsProjected += 1
-            log.info('crush.backfill.session_projected', {
+            log.debug('crush.backfill.session_projected', {
               component: COMPONENT,
               operation: 'backfill.project',
               session_id: id,

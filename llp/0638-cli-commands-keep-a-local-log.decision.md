@@ -24,7 +24,7 @@ backfill spans with their durations) were emitted and dropped.
 ## Decision {#decision}
 
 Every CLI process except the daemon and the client hooks appends its logs and
-spans to `<state>/logs/cli.log`, one JSON object per line, beside
+spans at INFO and above to `<state>/logs/cli.log`, one JSON object per line, beside
 `daemon.log`. Each line carries `ts`, `kind` (`log` or `span`), the event or
 span name, a span's `duration_ms` and status, the emitted attributes, `pid`,
 and the command name (never the rest of argv, which can carry a token).
@@ -55,6 +55,19 @@ small append, made only when a record is emitted.
 
 A log location that cannot be created or written turns the file off for the
 rest of the process. It never fails a command.
+
+### Import progress, not one line per session {#import-progress}
+
+The file keeps INFO and above. A history import's per-session line is DEBUG:
+at about 430 bytes it made a 14,000-session import 6 MB, and a 100,000-session
+history would hit the per-process cap partway and lose the end of the run,
+which is where a stall shows. Dev telemetry and OTLP still receive it.
+
+In its place the import runner logs `backfill.progress` every 5 seconds
+(files done out of the total, items, rows, elapsed, and the file it is in and
+for how long) and `backfill.slow_file` for any file that takes over a second,
+with its path and size. A stall names its file within 5 seconds, and the log
+grows with the length of the run, not the size of the history.
 
 ### Never the first write {#never-the-first-write}
 

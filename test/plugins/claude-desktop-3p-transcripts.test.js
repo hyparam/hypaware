@@ -115,6 +115,7 @@ function runContext(overrides = {}) {
     cacheRoot: path.join(os.tmpdir(), 'claude-3p-cache-unused'),
     dryRun: false,
     log: {
+      debug: (m, f) => entries.push({ level: 'debug', message: m, ...f }),
       info: (m, f) => entries.push({ level: 'info', message: m, ...f }),
       warn: (m, f) => entries.push({ level: 'warn', message: m, ...f }),
     },

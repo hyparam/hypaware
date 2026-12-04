@@ -419,10 +419,17 @@ async function runProvider(args) {
       // thrown value, which may be a primitive or frozen. The run still aborts.
       /** @type {'provider_run_failed' | 'materialize_failed' | 'write_failed'} */
       let failingStep = 'provider_run_failed'
+      /** @type {ReturnType<typeof createImportProgress> | undefined} */
+      let progress
       try {
         for await (const yielded of provider.run(runCtx)) {
           if (isEvent(yielded)) {
-            handleEvent({ provider: provider.name, devRunId, event: yielded, log, result, onProgress })
+            if (yielded.event === 'progress') {
+              progress ??= createImportProgress({ provider: provider.name, log, result, onProgress })
+              await progress.file(yielded.attributes)
+              continue
+            }
+            handleEvent({ provider: provider.name, devRunId, event: yielded, log, result })
             continue
           }
           if (!isItem(yielded)) {
@@ -520,6 +527,8 @@ async function runProvider(args) {
           error_kind: failingStep,
           error: message,
         })
+      } finally {
+        await progress?.stop()
       }
 
       // Outside the scan's try, so a provider that throws mid-stream still
@@ -738,6 +747,91 @@ async function flushDataset(args) {
   )
 }
 
+/** How often a running import logs where it is. */
+const PROGRESS_LOG_MS = 5_000
+
+/** A file that takes longer than this, read through written, is logged by name. */
+const SLOW_FILE_MS = 1_000
+
+/**
+ * Track a provider's per-file progress events: hand them to the caller's
+ * display, log where the import is every few seconds (a stall then names the
+ * file it is stuck in), and warn on a slow file with its size. One line per
+ * interval and per slow file, so the log stays small however large the
+ * history.
+ *
+ * @ref LLP 0638#import-progress [implements]: periodic progress and slow-file lines instead of one per session
+ * @param {{
+ *   provider: string,
+ *   log: PluginLogger,
+ *   result: BackfillProviderResult,
+ *   onProgress?: (progress: { done: number, total: number }) => void,
+ *   intervalMs?: number,
+ *   slowFileMs?: number,
+ *   now?: () => number,
+ * }} args
+ */
+export function createImportProgress({ provider, log, result, onProgress, intervalMs = PROGRESS_LOG_MS, slowFileMs = SLOW_FILE_MS, now = Date.now }) {
+  const started = now()
+  let done = 0
+  let total = 0
+  /** @type {string | undefined} */
+  let file
+  let fileStarted = started
+  const timer = setInterval(() => {
+    log.info('backfill.progress', {
+      [Attr.COMPONENT]: 'backfill',
+      provider,
+      files_done: done,
+      files_total: total,
+      items_seen: result.items_seen,
+      rows_written: result.rows_written,
+      elapsed_ms: now() - started,
+      ...(file !== undefined ? { source_path: file, file_elapsed_ms: now() - fileStarted } : {}),
+    })
+  }, intervalMs)
+  timer.unref?.()
+
+  async function finishFile() {
+    if (file === undefined) return
+    const durationMs = now() - fileStarted
+    if (durationMs < slowFileMs) return
+    /** @type {number | undefined} */
+    let bytes
+    try {
+      bytes = (await fsp.stat(file)).size
+    } catch {}
+    log.warn('backfill.slow_file', {
+      [Attr.COMPONENT]: 'backfill',
+      provider,
+      source_path: file,
+      duration_ms: durationMs,
+      ...(bytes !== undefined ? { bytes } : {}),
+    })
+  }
+
+  return {
+    /** @param {Record<string, unknown> | undefined} attributes */
+    async file(attributes) {
+      await finishFile()
+      const nextDone = Number(attributes?.files_done)
+      const nextTotal = Number(attributes?.files_total)
+      if (Number.isFinite(nextDone) && Number.isFinite(nextTotal)) {
+        done = nextDone
+        total = nextTotal
+        onProgress?.({ done, total })
+      }
+      file = typeof attributes?.source_path === 'string' ? attributes.source_path : undefined
+      fileStarted = now()
+    },
+    async stop() {
+      clearInterval(timer)
+      await finishFile()
+      file = undefined
+    },
+  }
+}
+
 /**
  * @param {{
  *   provider: string,
@@ -745,18 +839,10 @@ async function flushDataset(args) {
  *   event: BackfillEvent,
  *   log: PluginLogger,
  *   result: BackfillProviderResult,
- *   onProgress?: (progress: { done: number, total: number }) => void,
  * }} args
  */
 function handleEvent(args) {
-  const { provider, devRunId, event, log, result, onProgress } = args
-  // One per transcript file: hand it to the caller's display, never the log.
-  if (event.event === 'progress') {
-    const done = Number(event.attributes?.files_done)
-    const total = Number(event.attributes?.files_total)
-    if (onProgress && Number.isFinite(done) && Number.isFinite(total)) onProgress({ done, total })
-    return
-  }
+  const { provider, devRunId, event, log, result } = args
   if (event.event === 'scan_started' || event.event === 'scan') {
     const sessions = Number(event.attributes?.sessions_seen)
     if (Number.isFinite(sessions)) result.sessions_seen += sessions
