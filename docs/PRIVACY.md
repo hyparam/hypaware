@@ -440,24 +440,26 @@ payloads for `.env` variants, private-key files, common credential stores and
 shell configuration/history. Template files such as `.env.example` do not
 trigger full-file masking, though credential patterns still apply.
 
-AWS secret access keys and session tokens are recognized by the name AWS
-writes them under: `aws_secret_access_key` and `aws_session_token` in the
-credentials file and the environment, also behind a prefix such as `TF_VAR_`;
+AWS secret access keys and session tokens are recognized by the name AWS writes
+them under: `aws_secret_access_key` and `aws_session_token` in the credentials
+file and the environment, also behind a prefix such as `TF_VAR_`;
 `SecretAccessKey` and `SessionToken` in JSON such as `aws sts` output and the
 AWS CLI's credential cache; a quoted `sessionToken` value, as SDKs print
-credentials; and `X-Amz-Security-Token` in a presigned URL or a request
-header. A secret that follows an access-key ID on the same line, as
+credentials; and `X-Amz-Security-Token` in a presigned URL or a request header.
+A secret that follows an access-key ID on the same line, as
 `aws iam create-access-key --output text` prints it, is masked too: the rule
-masks the first 40-character run within 120 characters after the ID, so on
-such a line it can mask another run of that length, such as a commit SHA,
-instead of the secret. The AWS CLI's credential cache (`.aws/cli/cache`) also
-counts as a credential store for file-tool masking; the AWS SSO token cache
-does not. A secret or token with no field name next to it, such as one printed
-on a line of its own, one under a generic name in Terraform or CloudFormation
-output, or an unquoted `SessionToken` value in YAML, is not recognized by these
-rules. The random-token heuristic below catches some such secrets, those with
-no `/` or `+`, and no session token. These AWS rules need the first release
-after HypAware 1.58.0.
+masks the first 40-character run that starts within 120 characters after the ID.
+If another run of that length comes first on the line, such as a commit SHA, the
+rule masks that run instead, and the secret is left in the clear unless the
+random-token heuristic below catches it. The AWS CLI's credential cache
+(`.aws/cli/cache`) also counts as a credential store for file-tool masking; the
+AWS SSO token cache does not. A secret or token with no field name next to it,
+such as one printed on a line of its own, one under a generic name in Terraform
+or CloudFormation output, or an unquoted `SessionToken` value in YAML, is not
+recognized by these rules. The random-token heuristic below catches nearly
+every such secret access key with no `/` or `+` (about 3 in 10 keys have
+neither), and no session token. These AWS rules need the first release after
+HypAware 1.58.0.
 
 A heuristic also masks unknown random tokens: a standalone run of 32 to 128
 letters, digits, `-` and `_` that mixes uppercase, lowercase and digits and is
