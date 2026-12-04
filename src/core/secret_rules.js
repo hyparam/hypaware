@@ -9,7 +9,7 @@ export const SECRET_MASK = '[REDACTED]'
 // @ref LLP 0503#export-seam: AWS credentials are among the built-ins; the
 // secret access key and session token are named fields in every form AWS
 // writes them (the credentials file, the CLI cache, the environment)
-export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:aws[_-]?)?session[_-]?token|authorization)$/i
+export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:aws[_-]?)?session[_-]?token|x[_-]?amz[_-]?security[_-]?token|authorization)$/i
 
 // Small, maintained patterns with recognizable credential syntax. Avoid a
 // thousands-of-regex pass over every string in a growing transcript.
@@ -38,11 +38,23 @@ const PATTERNS = [
 ]
 // The key may be quoted, as in JSON `"password": "..."`, or escaped JSON
 // `\"password\": \"...\"`, so a credential inside a column too large to walk
-// (or inside a JSON string) is still masked. The AWS names are whole words:
-// `\b` cannot start a match inside `aws_secret_access_key`, so the prefix is
-// part of the name. A bare session token key counts only when quoted, as AWS's
-// JSON writes it (`"SessionToken"`), so a code variable of that name is kept.
-const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token|session[_-]?token(?=\\?["']))(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// (or inside a JSON string) is still masked.
+//
+// The AWS names start after anything but a letter or digit, so a name that
+// carries a prefix (`TF_VAR_aws_secret_access_key=`, `MY_AWS_SESSION_TOKEN=`)
+// counts: `\b` cannot start a match after an underscore. A bare session
+// token key counts only when its value is quoted (`sessionToken: '...'`, as
+// Node prints SDK credentials; `"SessionToken": "..."`; Python's `b'...'`),
+// so `sessionToken: string` and `sessionToken = getToken()` are kept.
+const ASSIGNMENT = /(\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])(?:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])session[_-]?token(?:\\?["'])?\s*[=:]\s*b?\\?["'])[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// An AWS session token in a presigned URL's query or a request header. In a
+// URL the value ends at the next `&`, so the rest of the URL is kept.
+const AMZ_SECURITY_TOKEN = /((?<![A-Za-z0-9])x[_-]?amz[_-]?security[_-]?token(?:\\?["'])?\s*[=:]\s*b?(?:\\?["'])?)[^\s"'<>;,}{&]{4}[^\s"'<>;,}{&]*/gi
+// `aws iam create-access-key --output text` (and a table wide enough to fit
+// one row) prints the key id and its secret on one line with no field names:
+// a 40-character secret within 120 characters after an AKIA or ASIA id on
+// the same line. The gap is bounded, so the cost per id is too.
+const KEY_ID_THEN_SECRET = /((?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])[^\n]{0,120}?)(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])/g
 
 /** @param {string} text */
 function privateKeys(text) {
@@ -237,9 +249,12 @@ function maskRandomTokens(text) {
  */
 export function redactSecretText(text) {
   let result = privateKeys(text)
+  // Before the key-id pattern masks the id this rule anchors on.
+  result = result.replace(KEY_ID_THEN_SECRET, (match, prefix) => prefix + SECRET_MASK)
   for (const pattern of PATTERNS) result = result.replace(pattern, SECRET_MASK)
   // A value that ends in a backslash ends at an escaped quote: keep the escape.
   result = result.replace(ASSIGNMENT, (match, prefix) => prefix + SECRET_MASK + (match.endsWith('\\') ? '\\' : ''))
+  result = result.replace(AMZ_SECURITY_TOKEN, (match, prefix) => prefix + SECRET_MASK)
   return maskRandomTokens(result)
 }
 

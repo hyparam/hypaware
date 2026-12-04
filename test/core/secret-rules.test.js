@@ -253,3 +253,40 @@ test('the AWS CLI cache is a sensitive file, like the credentials file', () => {
   assert.equal(isSensitiveFile('/home/u/project/cli/cache/data.json'), false)
   assert.equal(isSensitiveFile('/home/u/.aws/cli/alias'), false)
 })
+
+test('AWS credentials under a prefixed name, an unquoted SDK key, X-Amz-Security-Token and a create-access-key text line are masked', () => {
+  const { string } = generator(29)
+  const B64 = ALNUM + '+/'
+  const keyId = 'AS' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+  const secret = string(18, B64) + '/' + string(21, B64)
+  const token = 'IQoJb3JpZ2lu' + string(300, B64) + '=='
+  const masked = [
+    // A name with a prefix: `\b` cannot start after an underscore.
+    [`TF_VAR_aws_secret_access_key=${secret}`, `TF_VAR_aws_secret_access_key=${MASK}`],
+    [`MY_AWS_SESSION_TOKEN=${token}`, `MY_AWS_SESSION_TOKEN=${MASK}`],
+    // An unquoted session token key with a quoted value: Node's own printout of SDK credentials, and YAML.
+    [`{ accessKeyId: '${keyId}', secretAccessKey: '${secret}', sessionToken: '${token}' }`,
+      `{ accessKeyId: '${MASK}', secretAccessKey: '${MASK}', sessionToken: '${MASK}' }`],
+    [`SessionToken: "${token}"`, `SessionToken: "${MASK}"`],
+    // A presigned URL keeps the rest of its query; a debug header may print bytes.
+    [`https://b.s3.amazonaws.com/k?X-Amz-Security-Token=${token.replace(/[+/=]/g, '')}&X-Amz-Signature=abc`,
+      `https://b.s3.amazonaws.com/k?X-Amz-Security-Token=${MASK}&X-Amz-Signature=abc`],
+    [`{'X-Amz-Security-Token': b'${token}'}`, `{'X-Amz-Security-Token': b'${MASK}'}`],
+    // create-access-key --output text, and a one-row table.
+    [`ACCESSKEY\t${'AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')}\t2026-12-04T00:00:00Z\t${secret}\tActive\tu`,
+      `ACCESSKEY\t${MASK}\t2026-12-04T00:00:00Z\t${MASK}\tActive\tu`],
+    [`|  ${keyId}  |  ${secret}  |`, `|  ${MASK}  |  ${MASK}  |`],
+  ]
+  for (const [text, expected] of masked) assert.equal(redactSecretText(text), expected)
+  // Kept: code that names the key without a quoted value, and a 40-character run on a line with no key id.
+  for (const text of ['sessionToken: string', 'const sessionToken = getToken()', `commit ${string(40, HEX)}`]) {
+    assert.equal(redactSecretText(text), text, text)
+  }
+})
+
+test('the key-id line rule stays bounded on a long line of ids', () => {
+  const ids = Array.from({ length: 50000 }, (_, i) => 'AK' + 'IA' + String(i).padStart(16, 'A').replace(/[0-9]/g, (d) => 'ABCDEFGHIJ'[Number(d)])).join(' ')
+  const started = performance.now()
+  redactSecretText(ids)
+  assert.ok(performance.now() - started < 2000, 'linear in the number of ids')
+})
