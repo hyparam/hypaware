@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SECRET_MASK as MASK, redactSecretText } from '../../src/core/secret_rules.js'
+import { SECRET_MASK as MASK, isSensitiveFile, redactSecretText } from '../../src/core/secret_rules.js'
 
 // Seeded so a failure names the same token on every run. Tokens are built at
 // runtime rather than written out, so no literal in this file looks like a
@@ -209,4 +209,47 @@ test('the heuristic false-positive bound: no realistic non-secret token in the c
     }
   }
   assert.deepEqual(masked, Object.fromEntries(Object.keys(corpus).map(name => [name, 0])))
+})
+
+// An AWS secret access key is 40 base64 characters and usually holds a `/` or
+// `+`, which the entropy heuristic reads as a path; a session token is
+// hundreds long. Neither is recognizable on its own, so both are masked by
+// the name AWS writes them under, in the credentials file, the CLI's cache
+// and STS JSON, and the environment (LLP 0503#export-seam, AWS credentials).
+test('an AWS secret access key and session token are masked in the credentials file, JSON and environment forms', () => {
+  const { string } = generator(23)
+  const B64 = ALNUM + '+/'
+  const keyId = 'AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+  const secret = string(18, B64) + '/' + string(21, B64)
+  const token = 'IQoJb3JpZ2lu' + string(600, B64) + '=='
+  const masked = [
+    [`[default]\naws_access_key_id = ${keyId}\naws_secret_access_key = ${secret}\naws_session_token = ${token}\n`,
+      `[default]\naws_access_key_id = ${MASK}\naws_secret_access_key = ${MASK}\naws_session_token = ${MASK}\n`],
+    [`{"Credentials": {"AccessKeyId": "${keyId}", "SecretAccessKey": "${secret}", "SessionToken": "${token}"}}`,
+      `{"Credentials": {"AccessKeyId": "${MASK}", "SecretAccessKey": "${MASK}", "SessionToken": "${MASK}"}}`],
+    [`{\\"SecretAccessKey\\":\\"${secret}\\",\\"SessionToken\\":\\"${token}\\"}`,
+      `{\\"SecretAccessKey\\":\\"${MASK}\\",\\"SessionToken\\":\\"${MASK}\\"}`],
+    [`AWS_SECRET_ACCESS_KEY=${secret}\nAWS_SESSION_TOKEN=${token}`, `AWS_SECRET_ACCESS_KEY=${MASK}\nAWS_SESSION_TOKEN=${MASK}`],
+    [`export AWS_SECRET_ACCESS_KEY="${secret}"`, `export AWS_SECRET_ACCESS_KEY="${MASK}"`],
+    [`credentials: { secretAccessKey: '${secret}' }`, `credentials: { secretAccessKey: '${MASK}' }`],
+  ]
+  for (const [text, expected] of masked) assert.equal(redactSecretText(text), expected)
+})
+
+test('a session token key counts only where AWS writes it: quoted, or with the aws prefix', () => {
+  const kept = [
+    'const sessionToken = createSessionToken(user)',
+    'session_token: request.cookies.sid',
+    'the aws_secret_access_key field is shown once',
+    'AWS_SECRET_ACCESS_KEY=',
+  ]
+  for (const text of kept) assert.equal(redactSecretText(text), text, text)
+})
+
+test('the AWS CLI cache is a sensitive file, like the credentials file', () => {
+  assert.equal(isSensitiveFile('/home/u/.aws/cli/cache/1f2e3d4c5b6a.json'), true)
+  assert.equal(isSensitiveFile('C:\\Users\\u\\.aws\\cli\\cache\\1f2e3d4c5b6a.json'), true)
+  assert.equal(isSensitiveFile('/home/u/.aws/credentials'), true)
+  assert.equal(isSensitiveFile('/home/u/project/cli/cache/data.json'), false)
+  assert.equal(isSensitiveFile('/home/u/.aws/cli/alias'), false)
 })

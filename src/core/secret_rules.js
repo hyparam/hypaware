@@ -6,7 +6,10 @@
 
 export const SECRET_MASK = '[REDACTED]'
 
-export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|authorization)$/i
+// @ref LLP 0503#export-seam: AWS credentials are among the built-ins; the
+// secret access key and session token are named fields in every form AWS
+// writes them (the credentials file, the CLI cache, the environment)
+export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:aws[_-]?)?session[_-]?token|authorization)$/i
 
 // Small, maintained patterns with recognizable credential syntax. Avoid a
 // thousands-of-regex pass over every string in a growing transcript.
@@ -35,8 +38,11 @@ const PATTERNS = [
 ]
 // The key may be quoted, as in JSON `"password": "..."`, or escaped JSON
 // `\"password\": \"...\"`, so a credential inside a column too large to walk
-// (or inside a JSON string) is still masked.
-const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// (or inside a JSON string) is still masked. The AWS names are whole words:
+// `\b` cannot start a match inside `aws_secret_access_key`, so the prefix is
+// part of the name. A bare session token key counts only when quoted, as AWS's
+// JSON writes it (`"SessionToken"`), so a code variable of that name is kept.
+const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token|session[_-]?token(?=\\?["']))(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
 
 /** @param {string} text */
 function privateKeys(text) {
@@ -243,5 +249,5 @@ export function isSensitiveFile(file) {
   const name = normalized.split('/').at(-1) ?? ''
   if (/^\.env(?:\.|$)/.test(name) && !/\.(?:example|sample|template)$/.test(name)) return true
   return /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|\.npmrc|\.netrc|\.git-credentials|\.zshrc|\.bashrc|\.bash_profile|\.profile|\.zsh_history|\.bash_history|secrets\.ya?ml|master\.key|service[-_]account\.json)$/.test(name) ||
-    /\.(?:pem|key)$/.test(name) || /(?:^|\/)(?:\.aws\/(?:credentials|config)|\.docker\/config\.json|\.kube\/config)$/.test(normalized)
+    /\.(?:pem|key)$/.test(name) || /(?:^|\/)(?:\.aws\/(?:credentials|config|cli\/cache\/[^/]+\.json)|\.docker\/config\.json|\.kube\/config)$/.test(normalized)
 }
