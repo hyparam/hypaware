@@ -583,17 +583,21 @@ export function classifyNpmInstallError(output) {
 /**
  * A bounded, credential-scrubbed head of npm's output for the log. npm's
  * error lines lead with the code and syscall, so the head is the useful end.
+ * Scrubbed before it is cut, so a credential the cut would split is still
+ * whole when it is matched.
  *
  * @param {string} output
  * @param {number} [max]
  * @returns {string}
  */
 export function npmOutputExcerpt(output, max = 500) {
-  return output.trim().slice(0, max)
-    .replace(/(\/\/[^\s/:@]+:)[^\s@]+@/g, '$1***@')
-    .replace(/(_auth(?:Token)?\s*[=:]\s*)\S+/gi, '$1***')
-    .replace(/(Bearer\s+)\S+/gi, '$1***')
+  return output.trim()
+    // A URL password runs to the last @ before the host, so one holding @ is masked whole.
+    .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
+    .replace(/(_(?:auth|authToken|password)\s*[=:]\s*)\S+/gi, '$1***')
+    .replace(/((?:Bearer|Basic)\s+)\S+/gi, '$1***')
     .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, 'npm_***')
+    .slice(0, max)
 }
 
 /**

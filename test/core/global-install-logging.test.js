@@ -56,6 +56,23 @@ test('npmOutputExcerpt is bounded and scrubs credentials', () => {
   }
 })
 
+test('npmOutputExcerpt masks a credential the cut would split, Basic auth, _password, and a password holding @', () => {
+  const token = 'npm_' + 'Q'.repeat(36)
+  const split = npmOutputExcerpt('x'.repeat(490) + ' ' + token, 500)
+  assert.ok(!split.includes('QQQQ'), 'a token straddling the cut is masked before cutting')
+  const urlSplit = npmOutputExcerpt('x'.repeat(480) + ' https://u:longpassword@registry.example.com/x', 500)
+  assert.ok(!urlSplit.includes('longpass'), 'a URL password straddling the cut is masked before cutting')
+  const scrubbed = npmOutputExcerpt(
+    'Authorization: Basic dXNlcjpwYXNz\n'
+    + '//registry.example.com/:_password=cGFzc3dvcmQ=\n'
+    + 'GET https://user:p@ss@word@registry.example.com/hypaware'
+  )
+  for (const secret of ['dXNlcjpwYXNz', 'cGFzc3dvcmQ', 'p@ss', 'ss@word', 'word@']) {
+    assert.ok(!scrubbed.includes(secret), `${secret} is scrubbed`)
+  }
+  assert.ok(scrubbed.includes('@registry.example.com/hypaware'), 'the host survives')
+})
+
 test('npmVersionFromUserAgent reads the npm version npm hands its children', () => {
   assert.equal(npmVersionFromUserAgent('npm/10.8.2 node/v22.11.0 darwin arm64 workspaces/false'), '10.8.2')
   assert.equal(npmVersionFromUserAgent('pnpm/9.0.0 npm/? node/v22.0.0'), '?')
