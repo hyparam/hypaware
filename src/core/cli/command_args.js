@@ -43,6 +43,10 @@ export const CORE_COMMAND_ARGS = {
     usage: 'hyp version',
     schema: { type: 'object', properties: {} },
   },
+  'debug bundle': {
+    usage: 'hyp debug bundle [--out <path>]',
+    schema: { type: 'object', properties: { out: { type: 'string' } } },
+  },
   'update': {
     usage: 'hyp update',
     schema: { type: 'object', properties: {} },

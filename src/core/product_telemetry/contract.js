@@ -64,6 +64,8 @@ export const COMMANDS = Object.freeze([
   'daemon status',
   'daemon stop',
   'daemon uninstall',
+  // @ref LLP 0639#telemetry [implements]: the support bundle joins the finite command vocabulary
+  'debug bundle',
   'enrichment',
   'enrichment backfill',
   'enrichment curate',

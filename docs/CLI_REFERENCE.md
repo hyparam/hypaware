@@ -2604,6 +2604,27 @@ effective `HYP_HOME`. It doesn't activate plugins.
 hyp version
 ```
 
+## Collect diagnostics for support
+
+### `hyp debug bundle`
+
+```text
+hyp debug bundle [--out <path>]
+```
+
+Writes one gzipped JSON file, `hyp-debug-<timestamp>.json.gz` in the current
+directory unless `--out` names another path, and prints its path and size. It
+holds the environment (HypAware and Node.js versions, platform, architecture,
+OS release), `hyp status --json`, the installed plugins, the config with
+secret values replaced by `[REDACTED]`, and the last 10 MB of each HypAware
+log (`cli.log`, `cli.log.1`, `daemon.log`, and the processing daemon's
+`daemon.log`) that exists. It never includes conversations, transcripts,
+cache data, remote credentials, or TLS keys. Open it with `gunzip`.
+
+```sh
+hyp debug bundle
+```
+
 ## Develop plugins
 
 The plugin authoring commands sit beside the other `hyp plugin` commands.

@@ -41,6 +41,7 @@ import { runUpdate } from '../commands/update.js'
 import { runEntrypoint } from '../commands/entrypoint.js'
 import { runMcp } from '../commands/mcp.js'
 import { runSmoke, runVersion } from '../commands/misc.js'
+import { runDebugBundle } from '../commands/debug_bundle.js'
 import { runSinkMaintain } from '../commands/sink.js'
 import { runSync } from '../commands/sync.js'
 import { runInit } from '../commands/init.js'
@@ -124,6 +125,10 @@ const CORE_COMMAND_GROUPS = [
   {
     name: 'linear',
     summary: 'Connect Linear and collect team activity',
+  },
+  {
+    name: 'debug',
+    summary: 'Collect diagnostics to send to support',
   },
 ]
 
@@ -1162,6 +1167,22 @@ function buildCoreCommands(registry) {
       summary: 'Print version and environment info',
       usage: coreUsage('version'),
       run: runVersion,
+    },
+    {
+      name: 'debug bundle',
+      category: 'additional',
+      audience: 'operator',
+      bootProfile: 'none',
+      summary: 'Write one file of diagnostics to send to support',
+      usage: coreUsage('debug bundle'),
+      help: [
+        'Writes a gzipped JSON file to the current directory (or --out) holding',
+        'the environment (versions, platform, OS release), `hyp status --json`,',
+        'installed plugins, the config with secrets redacted, and the last 10 MB',
+        'of each HypAware log. It never holds conversations, transcripts, cache',
+        'data, remote credentials, or TLS keys.',
+      ].join('\n'),
+      run: runDebugBundle,
     },
     {
       name: 'update',
