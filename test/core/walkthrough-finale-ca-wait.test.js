@@ -8,6 +8,7 @@ import test from 'node:test'
 
 import { centralSeedPath } from '../../src/core/config/apply.js'
 import { runPickerFinale, waitForProxyCaBeforeAttach } from '../../src/core/cli/walkthrough.js'
+import { withLogRecords } from '../helpers/log_records.js'
 
 /**
  * The finale's CA wait (LLP 0243 #composed-default): a fresh proxy-mode
@@ -108,13 +109,18 @@ test('a proxy-mode local config waits for the CA and reports ready', async () =>
 test('a CA timeout degrades to the base-URL warning, not a failure', async () => {
   await withTempHome(async (home) => {
     const stderr = makeBuf()
-    const result = await waitForProxyCaBeforeAttach({
+    const { result, records } = await withLogRecords(() => waitForProxyCaBeforeAttach({
       config: localConfig({ proxyMode: true }),
       env: env(home),
       stderr,
       waitForCaFn: async () => ({ ready: false }),
-    })
+    }))
     assert.deepEqual(result, { waited: true, ready: false })
+    // The log alone says the wait ran out and how long it took.
+    const logged = records.find((r) => r.body === 'walkthrough.proxy_ca_wait')
+    assert.equal(logged?.attributes.outcome, 'timeout')
+    assert.equal(logged?.attributes.error_kind, 'proxy_ca_not_minted')
+    assert.equal(typeof logged?.attributes.waited_ms, 'number')
     assert.match(stderr.text(), /did not mint the proxy CA in time/)
     assert.match(stderr.text(), /hyp client attach <client>/)
   })

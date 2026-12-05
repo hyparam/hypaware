@@ -4,6 +4,9 @@ import process from 'node:process'
 
 import { Attr, getLogger, withSpan } from '../observability/index.js'
 import { ensureDurableBin, writeCliPathGuidance } from '../cli/global_install.js'
+import { stateRootFromEnv } from '../runtime/paths.js'
+import { readBootFailureRecord } from './boot_failure.js'
+import { classifyServiceError } from './service_ops.js'
 
 import {
   LAUNCH_LABEL,
@@ -117,6 +120,9 @@ export function renderDaemonInstall(options) {
   }
 }
 
+/** @type {Partial<Record<NodeJS.Platform, string>>} */
+const SERVICE_MANAGER = { darwin: 'launchctl', linux: 'systemctl', win32: 'schtasks' }
+
 /**
  * Run one installer-facing operation inside a `daemon.<op>` span with
  * the uniform ok / failed structured logs.
@@ -127,9 +133,10 @@ export function renderDaemonInstall(options) {
  * @param {string} label
  * @param {() => Promise<T>} fn
  * @param {(result: T) => Record<string, unknown>} [okFields]  extra fields for the success log
+ * @param {string} [homeDir]  where to look for the daemon's last boot failure when an install or start fails
  * @returns {Promise<T>}
  */
-function withDaemonOp(op, platform, label, fn, okFields) {
+function withDaemonOp(op, platform, label, fn, okFields, homeDir) {
   const log = getLogger('daemon')
   return withSpan(
     `daemon.${op}`,
@@ -152,10 +159,19 @@ function withDaemonOp(op, platform, label, fn, okFields) {
         return result
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
+        // A daemon that was started but never stayed up may have said why
+        // in its status snapshot; quote it so the failure is readable from
+        // this one log line.
+        const bootFailure = op === 'install' || op === 'start'
+          ? readBootFailureRecord(stateRootFromEnv(process.env, homeDir))
+          : undefined
         log.error(`daemon.${op}_failed`, {
           hyp_platform: platform,
           service_label: label,
           message,
+          error_kind: classifyServiceError(SERVICE_MANAGER[platform] ?? platform, err),
+          boot_failure: bootFailure?.message,
+          boot_failure_recorded_at: bootFailure?.recordedAt,
           exit_status: 'failed',
         })
         throw err
@@ -231,6 +247,7 @@ export async function installDaemon(options) {
       global_install_installed: plan.globalInstall?.installed ?? false,
       global_install_skipped: plan.globalInstall?.skipped ?? true,
     }),
+    options.homeDir,
   )
 }
 
@@ -276,6 +293,8 @@ export async function startServiceDaemon(options) {
     () => platform === 'darwin' ? macos.startLaunchAgent(options)
       : platform === 'linux' ? linux.startSystemdUnit(options)
         : win32.startTask(options),
+    undefined,
+    options.homeDir,
   )
 }
 

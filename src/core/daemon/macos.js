@@ -11,8 +11,18 @@ import {
   plistFileName,
   stableNodePath,
 } from './platform.js'
-import { DAEMON_STOP_TIMEOUT_MS, ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, unlinkServiceFile } from './service_ops.js'
-import { atomicWriteFileSync } from '../util/fs_atomic.js'
+import {
+  DAEMON_STOP_TIMEOUT_MS,
+  ServiceOpError,
+  defaultSleep,
+  ensureFsOp,
+  ensureOk,
+  logServiceWait,
+  loggedServiceCommand,
+  runServiceCommand,
+  unlinkServiceFile,
+  writeServiceFile,
+} from './service_ops.js'
 
 /**
  * @import {
@@ -65,6 +75,18 @@ function ensure(res, what) {
  */
 function ensureFs(fn, what) {
   return ensureFsOp(fn, what, LaunchAgentError)
+}
+
+/**
+ * One logged launchctl step (see {@link loggedServiceCommand}).
+ *
+ * @param {string} subcommand
+ * @param {() => Promise<LaunchctlResult>} run
+ * @param {number[]} [expected]
+ * @returns {Promise<LaunchctlResult>}
+ */
+function step(subcommand, run, expected) {
+  return loggedServiceCommand('launchctl', subcommand, run, expected)
 }
 
 /**
@@ -275,11 +297,16 @@ const SPAWN_POLL_INTERVAL_MS = 100
 async function waitUntilUnloaded(launchctl, target, sleep, attempts = UNLOAD_POLL_ATTEMPTS) {
   /** @type {LaunchctlResult | undefined} */
   let last
+  const startedAt = Date.now()
   for (let i = 0; i < attempts; i += 1) {
     last = await launchctl.print([target])
-    if (last.exitCode === 113) return { released: true, last }
+    if (last.exitCode === 113) {
+      logServiceWait('launchctl', 'daemon.wait_for_unload', { ok: true, attempts: i + 1, startedAt, last })
+      return { released: true, last }
+    }
     await sleep(UNLOAD_POLL_INTERVAL_MS)
   }
+  logServiceWait('launchctl', 'daemon.wait_for_unload', { ok: false, attempts, startedAt, last })
   return { released: false, last }
 }
 
@@ -295,14 +322,21 @@ async function waitUntilUnloaded(launchctl, target, sleep, attempts = UNLOAD_POL
  * @returns {Promise<number | undefined>} the pid, or undefined if it never ran
  */
 async function waitForRunningPid(launchctl, target, sleep) {
+  /** @type {LaunchctlResult | undefined} */
+  let last
+  const startedAt = Date.now()
   for (let i = 0; i < SPAWN_POLL_ATTEMPTS; i += 1) {
-    const res = await launchctl.print([target])
-    if (res.exitCode === 0) {
-      const pid = parsePrintedPid(res.stdout)
-      if (pid !== undefined) return pid
+    last = await launchctl.print([target])
+    if (last.exitCode === 0) {
+      const pid = parsePrintedPid(last.stdout)
+      if (pid !== undefined) {
+        logServiceWait('launchctl', 'daemon.wait_for_pid', { ok: true, attempts: i + 1, startedAt, pid, last })
+        return pid
+      }
     }
     await sleep(SPAWN_POLL_INTERVAL_MS)
   }
+  logServiceWait('launchctl', 'daemon.wait_for_pid', { ok: false, attempts: SPAWN_POLL_ATTEMPTS, startedAt, last })
   return undefined
 }
 
@@ -342,18 +376,15 @@ export async function installLaunchAgent(options) {
   ensureFs(function() { fs.mkdirSync(plan.plistDir, { recursive: true }) }, `create ${plan.plistDir}`)
   ensureFs(function() { fs.mkdirSync(plan.logDir, { recursive: true }) }, `create ${plan.logDir}`)
 
-  const printRes = await launchctl.print([target])
+  const printRes = await step('print', () => launchctl.print([target]), [113])
   if (printRes.exitCode === 0) {
-    await launchctl.bootout([target]).catch(function() { /* best-effort */ })
+    await step('bootout', () => launchctl.bootout([target])).catch(function() { /* best-effort */ })
     await waitUntilUnloaded(launchctl, target, sleep)
   }
 
-  ensureFs(
-    function() { atomicWriteFileSync(plan.targetPath, plan.content, { mode: 0o644 }) },
-    `write ${plan.targetPath}`,
-  )
+  writeServiceFile(plan.targetPath, plan.content, LaunchAgentError)
 
-  let bootstrapRes = await launchctl.bootstrap([userDomain, plan.targetPath])
+  let bootstrapRes = await step('bootstrap', () => launchctl.bootstrap([userDomain, plan.targetPath]))
   for (
     let attempt = 0;
     attempt < BOOTSTRAP_MAX_RETRIES && bootstrapRes.exitCode !== 0 && isTransientBootstrapError(bootstrapRes);
@@ -361,7 +392,7 @@ export async function installLaunchAgent(options) {
   ) {
     await waitUntilUnloaded(launchctl, target, sleep)
     await sleep(BOOTSTRAP_RETRY_PAUSE_MS)
-    bootstrapRes = await launchctl.bootstrap([userDomain, plan.targetPath])
+    bootstrapRes = await step('bootstrap', () => launchctl.bootstrap([userDomain, plan.targetPath]))
   }
   ensure(bootstrapRes, `bootstrap LaunchAgent ${plan.label}`)
 
@@ -371,7 +402,7 @@ export async function installLaunchAgent(options) {
   // default) keeps a loaded job running whatever RunAtLoad says.
   if (options.runAtLoad !== false) {
     // @ref LLP 0317#kickstart-then-verify [implements]: bootstrap only registers the job, so force the spawn and prove a pid before reporting success
-    const kickRes = await launchctl.kickstart([target])
+    const kickRes = await step('kickstart', () => launchctl.kickstart([target]))
     const pid = await waitForRunningPid(launchctl, target, sleep)
     if (pid === undefined) {
       // Say why, and where to look next. `hyp daemon install` prints only
@@ -437,7 +468,7 @@ export async function uninstallLaunchAgent(options) {
   // is kept for the failure rather than discarded (#2340).
   /** @type {Error | undefined} */
   let bootoutErr
-  const booted = await launchctl.bootout([target])
+  const booted = await step('bootout', () => launchctl.bootout([target]))
     .catch(function(err) { bootoutErr = asError(err); return undefined })
   // A probe that could not be run at all is no more an unload than a bootout
   // that could not be run, and no more a reason to abandon the removal: a
@@ -524,15 +555,15 @@ function unconfirmedUninstallError(seen) {
  */
 export async function startLaunchAgent(options) {
   const { launchctl, label, target, userDomain } = resolveTarget(options)
-  const status = await launchctl.print([target])
+  const status = await step('print', () => launchctl.print([target]), [113])
   const bootstrapped = status.exitCode === 113
   if (bootstrapped) {
     const plistPath = plistPathFor(options.plistDir ?? defaultPlistDir(options.homeDir), label)
-    ensure(await launchctl.bootstrap([userDomain, plistPath]), `bootstrap ${label}`)
+    ensure(await step('bootstrap', () => launchctl.bootstrap([userDomain, plistPath])), `bootstrap ${label}`)
   } else {
     ensure(status, `print ${label}`)
   }
-  const kickRes = await launchctl.kickstart([target])
+  const kickRes = await step('kickstart', () => launchctl.kickstart([target]))
   // The arm that kickstarts a job launchd is already holding has no pid of its
   // own to check, so its kickstart's exit code is the only verdict available
   // and it is left reading it, exactly as it did before.
@@ -580,7 +611,7 @@ export async function startLaunchAgent(options) {
  */
 export async function stopLaunchAgent(options) {
   const { launchctl, label, target } = resolveTarget(options)
-  const status = await launchctl.print([target])
+  const status = await step('print', () => launchctl.print([target]), [113])
   if (status.exitCode === 113) return
   ensure(status, `print ${label}`)
   // bootout's exit code is not the gate, for the same reason neither the
@@ -592,7 +623,7 @@ export async function stopLaunchAgent(options) {
   // aimed at a live serving process. The poll is the fact. bootout's own
   // stderr is folded into the failure instead, so a refusal that leaves the
   // job loaded (a denied bootout) still says why.
-  const booted = await launchctl.bootout([target])
+  const booted = await step('bootout', () => launchctl.bootout([target]))
   const sleep = options.sleep ?? defaultSleep
   const unloaded = await waitUntilUnloaded(launchctl, target, sleep, STOP_UNLOAD_POLL_ATTEMPTS)
   if (unloaded.released) return
@@ -622,10 +653,10 @@ export async function stopLaunchAgent(options) {
  */
 export async function restartLaunchAgent(options) {
   const { launchctl, label, target } = resolveTarget(options)
-  const status = await launchctl.print([target])
+  const status = await step('print', () => launchctl.print([target]), [113])
   if (status.exitCode === 113) return startLaunchAgent(options)
   ensure(status, `print ${label}`)
-  ensure(await launchctl.kickstart(['-k', target]), `kickstart -k ${label}`)
+  ensure(await step('kickstart -k', () => launchctl.kickstart(['-k', target])), `kickstart -k ${label}`)
 }
 
 /**
