@@ -2,7 +2,12 @@
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import process from 'node:process'
+
+import { getLogger } from '../observability/index.js'
+import { atomicWriteFileSync } from '../util/fs_atomic.js'
 
 /**
  * What a service-manager command returned. Structurally identical to
@@ -343,4 +348,228 @@ export function unlinkServiceFile(filePath) {
       : undefined
     if (code !== 'ENOENT') throw err
   }
+}
+
+/** How much of a failed command's stderr a diagnostic log line carries. */
+export const STDERR_EXCERPT_MAX_CHARS = 500
+
+/**
+ * A service manager's output squeezed onto one bounded line for a log
+ * attribute: whitespace collapsed, capped at `max` characters.
+ *
+ * @param {string | undefined} text
+ * @param {number} [max]
+ * @returns {string}
+ */
+export function stderrExcerpt(text, max = STDERR_EXCERPT_MAX_CHARS) {
+  const flat = (text || '').trim().replace(/\s+/g, ' ')
+  return flat.length > max ? `${flat.slice(0, max)}...` : flat
+}
+
+/**
+ * Name a non-zero service-manager exit by what it most likely means, from
+ * the exit code and stderr alone, so a log reader can tell a managed Mac or
+ * a missing systemd user instance apart from an ordinary failure without
+ * reading the excerpt.
+ *
+ * @param {string} manager  `launchctl`, `systemctl` or `schtasks`
+ * @param {number | undefined} exitCode
+ * @param {string | undefined} stderr
+ * @returns {string}
+ */
+export function classifyServiceFailure(manager, exitCode, stderr) {
+  const text = stderr || ''
+  if (manager === 'launchctl') {
+    // MDM / Background Task Management policy, or a job disabled by
+    // `launchctl disable`: launchd refuses the load outright.
+    if (/service is disabled/i.test(text) || exitCode === 119) return 'launchd_service_disabled'
+    if (/operation not permitted/i.test(text)) return 'launchd_not_permitted'
+    // No GUI domain for this user, typically an SSH session with nobody
+    // logged in at the console.
+    if (/domain does not support|could not find domain|domain not found/i.test(text) || exitCode === 125) {
+      return 'launchd_domain_unavailable'
+    }
+    if (/could not find service/i.test(text) || exitCode === 113) return 'launchd_service_not_found'
+    if (/input\/output error/i.test(text) || exitCode === 5) return 'launchd_io_error'
+    return 'launchd_failed'
+  }
+  if (manager === 'systemctl') {
+    if (/failed to connect to (user scope )?bus|no medium found|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR/i.test(text)) {
+      return 'systemd_user_unavailable'
+    }
+    if (/access denied|permission denied|interactive authentication required/i.test(text)) return 'systemd_access_denied'
+    if (/not found|does not exist|not loaded/i.test(text)) return 'systemd_unit_not_found'
+    if (/job for .* failed|start request repeated too quickly/i.test(text)) return 'systemd_unit_failed'
+    return 'systemd_failed'
+  }
+  return `${manager}_failed`
+}
+
+/**
+ * The error kind for a service operation that threw: a command that could
+ * not be spawned, timed out, was refused under the test runner, or exited
+ * non-zero (classified as in {@link classifyServiceFailure}).
+ *
+ * @param {string} manager
+ * @param {unknown} err
+ * @returns {string}
+ */
+export function classifyServiceError(manager, err) {
+  if (err instanceof ServiceManagerSandboxError) return 'service_manager_sandboxed'
+  if (err instanceof ServiceCommandTimeoutError) return 'service_manager_timeout'
+  if (err instanceof ServiceSpawnError) return err.code === 'ENOENT' ? 'service_manager_missing' : 'service_manager_spawn_failed'
+  if (err instanceof ServiceOpError) {
+    // The installers' "registered but no pid ever appeared" failure carries
+    // the kickstart/start stderr only as a hint, so it is named first.
+    if (/never started it|never reported a running process/.test(err.message)) return 'daemon_never_started'
+    if (err.exitCode === undefined && !err.stderr) return 'service_op_failed'
+    return classifyServiceFailure(manager, err.exitCode, err.stderr)
+  }
+  return 'unexpected_error'
+}
+
+/**
+ * Host facts that explain the two environment failures a classification
+ * names, read only when one was seen: whether a managed-preferences profile
+ * is installed (MDM) for launchd, and whether the session has the runtime
+ * dir, a session bus and lingering for systemd. All cheap: env reads and at
+ * most one stat.
+ *
+ * @param {string} errorKind
+ * @param {{ env?: NodeJS.ProcessEnv, exists?: (p: string) => boolean, user?: string }} [host]
+ * @returns {Record<string, unknown>}
+ */
+export function serviceFailureContext(errorKind, host = {}) {
+  const env = host.env ?? process.env
+  const exists = host.exists ?? fs.existsSync
+  if (errorKind.startsWith('launchd_')) {
+    return { managed_profile_present: exists('/Library/Managed Preferences') }
+  }
+  if (errorKind === 'systemd_user_unavailable') {
+    let user = host.user
+    if (user === undefined) {
+      try { user = os.userInfo().username } catch { user = '' }
+    }
+    return {
+      xdg_runtime_dir_set: Boolean(env.XDG_RUNTIME_DIR),
+      dbus_session_bus_set: Boolean(env.DBUS_SESSION_BUS_ADDRESS),
+      ssh_session: Boolean(env.SSH_CONNECTION || env.SSH_TTY),
+      linger_enabled: user ? exists(path.posix.join('/var/lib/systemd/linger', user)) : false,
+    }
+  }
+  return {}
+}
+
+/**
+ * Run one service-manager invocation and log it as a step: the subcommand
+ * (never its arguments, which carry paths and labels only but need not be
+ * repeated), the exit code and duration, and on failure a bounded stderr
+ * excerpt plus an error kind. A non-zero exit is returned as before; a
+ * rejection is logged and rethrown. Call it at step boundaries, never inside
+ * a poll loop.
+ *
+ * `expected` lists non-zero exits that are an answer rather than a failure
+ * (launchd's 113 "not loaded" to a `print`), logged at info.
+ *
+ * @template {ServiceCommandResult} R
+ * @param {string} manager
+ * @param {string} subcommand
+ * @param {() => Promise<R>} run
+ * @param {number[]} [expected]
+ * @returns {Promise<R>}
+ */
+export async function loggedServiceCommand(manager, subcommand, run, expected) {
+  const log = getLogger('daemon')
+  const started = Date.now()
+  /** @type {R} */
+  let res
+  try {
+    res = await run()
+  } catch (err) {
+    const errorKind = classifyServiceError(manager, err)
+    log.error('daemon.service_command_failed', {
+      service_manager: manager,
+      subcommand,
+      duration_ms: Date.now() - started,
+      error_kind: errorKind,
+      message: stderrExcerpt(err instanceof Error ? err.message : String(err)),
+      ...serviceFailureContext(errorKind),
+      exit_status: 'failed',
+    })
+    throw err
+  }
+  const fields = {
+    service_manager: manager,
+    subcommand,
+    exit_code: res.exitCode,
+    duration_ms: Date.now() - started,
+  }
+  if (res.exitCode === 0 || expected?.includes(res.exitCode)) {
+    log.info('daemon.service_command', { ...fields, exit_status: 'ok' })
+  } else {
+    const errorKind = classifyServiceFailure(manager, res.exitCode, res.stderr)
+    log.warn('daemon.service_command', {
+      ...fields,
+      error_kind: errorKind,
+      stderr_excerpt: stderrExcerpt(res.stderr),
+      ...serviceFailureContext(errorKind),
+      exit_status: 'failed',
+    })
+  }
+  return res
+}
+
+/**
+ * Log the end of a bounded poll on the service manager (for a pid, or for an
+ * unload) once, with how long it waited and how it ended.
+ *
+ * @param {string} manager
+ * @param {string} event  `daemon.wait_for_pid` or `daemon.wait_for_unload`
+ * @param {{ ok: boolean, attempts: number, startedAt: number, pid?: number, last?: ServiceCommandResult }} outcome
+ */
+export function logServiceWait(manager, event, outcome) {
+  const log = getLogger('daemon')
+  const fields = {
+    service_manager: manager,
+    attempts: outcome.attempts,
+    waited_ms: Date.now() - outcome.startedAt,
+    pid: outcome.pid,
+    last_exit_code: outcome.last?.exitCode,
+  }
+  if (outcome.ok) {
+    log.info(event, { ...fields, outcome: 'done', exit_status: 'ok' })
+    return
+  }
+  log.warn(event, {
+    ...fields,
+    outcome: 'timeout',
+    error_kind: event === 'daemon.wait_for_pid' ? 'daemon_never_started' : 'unload_unconfirmed',
+    stderr_excerpt: outcome.last && outcome.last.exitCode !== 0 ? stderrExcerpt(outcome.last.stderr) : undefined,
+    exit_status: 'failed',
+  })
+}
+
+/**
+ * Write a plist / unit file atomically and log the write: its path and
+ * either success or the errno the host refused it with. Failures still
+ * raise `ErrorClass` through {@link ensureFsOp}.
+ *
+ * @param {string} targetPath
+ * @param {string} content
+ * @param {new (message: string, opts?: { exitCode?: number, stderr?: string }) => Error} ErrorClass
+ */
+export function writeServiceFile(targetPath, content, ErrorClass) {
+  const log = getLogger('daemon')
+  ensureFsOp(function() {
+    try {
+      atomicWriteFileSync(targetPath, content, { mode: 0o644 })
+    } catch (err) {
+      const code = err !== null && typeof err === 'object' && 'code' in err
+        ? String(/** @type {{ code: unknown }} */ (err).code)
+        : 'unknown'
+      log.error('daemon.service_file_write_failed', { target_path: targetPath, error_kind: code, exit_status: 'failed' })
+      throw err
+    }
+  }, `write ${targetPath}`, ErrorClass)
+  log.info('daemon.service_file_written', { target_path: targetPath, bytes: content.length, exit_status: 'ok' })
 }

@@ -8,7 +8,7 @@ import process from 'node:process'
 
 import { liveEntrypoint, sameBin } from '../runtime/entrypoint.js'
 import { WIN32_TASK_FOLDER, defaultLogDir } from './platform.js'
-import { ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, underTestRunner } from './service_ops.js'
+import { ServiceOpError, defaultSleep, ensureFsOp, ensureOk, logServiceWait, loggedServiceCommand, runServiceCommand, underTestRunner } from './service_ops.js'
 
 /**
  * @import {
@@ -477,11 +477,19 @@ const SPAWN_POLL_INTERVAL_MS = 100
  * @returns {Promise<boolean>} whether the wanted state was observed
  */
 async function waitForTaskState(schtasks, taskName, sleep, running) {
+  const event = running ? 'daemon.wait_for_pid' : 'daemon.wait_for_unload'
+  const startedAt = Date.now()
+  /** @type {SchtasksResult | undefined} */
+  let last
   for (let i = 0; i < SPAWN_POLL_ATTEMPTS; i += 1) {
-    const res = await schtasks.query(taskName)
-    if (res.exitCode === 0 && /\bRunning\b/i.test(res.stdout) === running) return true
+    last = await schtasks.query(taskName)
+    if (last.exitCode === 0 && /\bRunning\b/i.test(last.stdout) === running) {
+      logServiceWait('schtasks', event, { ok: true, attempts: i + 1, startedAt, last })
+      return true
+    }
     await sleep(SPAWN_POLL_INTERVAL_MS)
   }
+  logServiceWait('schtasks', event, { ok: false, attempts: SPAWN_POLL_ATTEMPTS, startedAt, last })
   return false
 }
 
@@ -533,13 +541,14 @@ export async function installTask(options) {
     `write ${xmlPath}`,
   )
   try {
-    ensure(await schtasks.create(plan.taskName, xmlPath), `create scheduled task ${plan.taskName}`)
+    ensure(await loggedServiceCommand('schtasks', '/Create', () => schtasks.create(plan.taskName, xmlPath)),
+      `create scheduled task ${plan.taskName}`)
   } finally {
     try { fs.unlinkSync(xmlPath) } catch { /* best-effort cleanup of our own temp file */ }
   }
 
   if (options.runAtLoad !== false) {
-    ensure(await schtasks.run(plan.taskName), `run scheduled task ${plan.taskName}`)
+    ensure(await loggedServiceCommand('schtasks', '/Run', () => schtasks.run(plan.taskName)), `run scheduled task ${plan.taskName}`)
     await waitForTaskState(schtasks, plan.taskName, sleep, true)
   }
 
@@ -580,7 +589,7 @@ export async function uninstallTask(options) {
 export async function startTask(options) {
   const schtasks = options.schtasks ?? realSchtasks
   const taskName = resolveTaskName(options)
-  ensure(await schtasks.run(taskName), `run scheduled task ${taskName}`)
+  ensure(await loggedServiceCommand('schtasks', '/Run', () => schtasks.run(taskName)), `run scheduled task ${taskName}`)
 }
 
 /**

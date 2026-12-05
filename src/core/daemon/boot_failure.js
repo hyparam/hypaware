@@ -12,6 +12,9 @@
  * @import { DaemonLogger, FailedPluginSnapshot, UnloadableManifestSnapshot } from '../../../src/core/daemon/types.js'
  */
 
+import fs from 'node:fs'
+
+import { statusFilePath } from '../runtime/paths.js'
 import { sanitizeLabel } from '../util/json_util.js'
 
 /**
@@ -87,6 +90,38 @@ const CAP_VERSION_CLASH = 'cap_version_clash'
 export function warningsRecordBootFailure(warnings) {
   return Array.isArray(warnings)
     && warnings.some((w) => String(w).startsWith(BOOT_FAILED_WARNING_PREFIX))
+}
+
+/** How much of a recorded boot failure a diagnostic log line quotes. */
+const BOOT_FAILURE_EXCERPT_CHARS = 500
+
+/**
+ * The boot failure the daemon last persisted under `stateRoot`, if its
+ * status snapshot still says the boot failed: the `boot_failed` warning
+ * (bounded) and when the snapshot was written, so a reader can tell a
+ * failure from this start apart from one left by an older run. Read once,
+ * on a failed install or start; any unreadable state is `undefined`.
+ *
+ * @param {string} stateRoot
+ * @returns {{ message: string, recordedAt: string } | undefined}
+ */
+export function readBootFailureRecord(stateRoot) {
+  try {
+    const file = statusFilePath(stateRoot)
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (parsed?.state !== 'degraded' || !Array.isArray(parsed.warnings)) return undefined
+    const warning = parsed.warnings.find(
+      (/** @type {unknown} */ w) => String(w).startsWith(BOOT_FAILED_WARNING_PREFIX)
+    )
+    if (warning === undefined) return undefined
+    const message = String(warning)
+    return {
+      message: message.length > BOOT_FAILURE_EXCERPT_CHARS ? `${message.slice(0, BOOT_FAILURE_EXCERPT_CHARS)}...` : message,
+      recordedAt: fs.statSync(file).mtime.toISOString(),
+    }
+  } catch {
+    return undefined
+  }
 }
 
 /**

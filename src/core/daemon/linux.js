@@ -11,8 +11,17 @@ import {
   stableNodePath,
   unitFileName,
 } from './platform.js'
-import { ServiceOpError, defaultSleep, ensureFsOp, ensureOk, runServiceCommand, unlinkServiceFile } from './service_ops.js'
-import { atomicWriteFileSync } from '../util/fs_atomic.js'
+import {
+  ServiceOpError,
+  defaultSleep,
+  ensureFsOp,
+  ensureOk,
+  logServiceWait,
+  loggedServiceCommand,
+  runServiceCommand,
+  unlinkServiceFile,
+  writeServiceFile,
+} from './service_ops.js'
 
 /**
  * @import {
@@ -71,6 +80,17 @@ function ensure(res, what) {
  */
 function ensureFs(fn, what) {
   return ensureFsOp(fn, what, SystemdUnitError)
+}
+
+/**
+ * One logged `systemctl --user` step (see {@link loggedServiceCommand}).
+ *
+ * @param {string} subcommand
+ * @param {() => Promise<SystemctlResult>} run
+ * @returns {Promise<SystemctlResult>}
+ */
+function step(subcommand, run) {
+  return loggedServiceCommand('systemctl', subcommand, run)
 }
 
 /**
@@ -246,14 +266,21 @@ const SPAWN_POLL_INTERVAL_MS = 100
  * @returns {Promise<number | undefined>} the MainPID, or undefined if it never ran
  */
 async function waitForMainPid(systemctl, unitName, sleep) {
+  /** @type {SystemctlResult | undefined} */
+  let last
+  const startedAt = Date.now()
   for (let i = 0; i < SPAWN_POLL_ATTEMPTS; i += 1) {
-    const res = await systemctl.show(unitName)
-    if (res.exitCode === 0) {
-      const pid = parsePid(parseShowOutput(res.stdout).MainPID)
-      if (pid !== undefined) return pid
+    last = await systemctl.show(unitName)
+    if (last.exitCode === 0) {
+      const pid = parsePid(parseShowOutput(last.stdout).MainPID)
+      if (pid !== undefined) {
+        logServiceWait('systemctl', 'daemon.wait_for_pid', { ok: true, attempts: i + 1, startedAt, pid, last })
+        return pid
+      }
     }
     await sleep(SPAWN_POLL_INTERVAL_MS)
   }
+  logServiceWait('systemctl', 'daemon.wait_for_pid', { ok: false, attempts: SPAWN_POLL_ATTEMPTS, startedAt, last })
   return undefined
 }
 
@@ -279,20 +306,17 @@ export async function installSystemdUnit(options) {
   ensureFs(function() { fs.mkdirSync(plan.unitDir, { recursive: true }) }, `create ${plan.unitDir}`)
   ensureFs(function() { fs.mkdirSync(plan.logDir, { recursive: true }) }, `create ${plan.logDir}`)
 
-  ensureFs(
-    function() { atomicWriteFileSync(plan.targetPath, plan.content, { mode: 0o644 }) },
-    `write ${plan.targetPath}`,
-  )
+  writeServiceFile(plan.targetPath, plan.content, SystemdUnitError)
 
-  ensure(await systemctl.daemonReload(), 'systemctl --user daemon-reload')
-  ensure(await systemctl.enable(plan.unitName), `enable ${plan.unitName}`)
-  ensure(await systemctl.restart(plan.unitName), `restart ${plan.unitName}`)
+  ensure(await step('daemon-reload', () => systemctl.daemonReload()), 'systemctl --user daemon-reload')
+  ensure(await step('enable', () => systemctl.enable(plan.unitName)), `enable ${plan.unitName}`)
+  ensure(await step('restart', () => systemctl.restart(plan.unitName)), `restart ${plan.unitName}`)
 
   let pid = await waitForMainPid(systemctl, plan.unitName, sleep)
   if (pid === undefined) {
     // `start` on an already-active unit is a no-op, so this costs nothing
     // when the restart did take and is the one retry worth spending.
-    const startRes = await systemctl.start(plan.unitName)
+    const startRes = await step('start', () => systemctl.start(plan.unitName))
     pid = await waitForMainPid(systemctl, plan.unitName, sleep)
     if (pid === undefined) {
       // Say why, and where to look next: `hyp daemon install` prints only
@@ -342,10 +366,10 @@ export async function uninstallSystemdUnit(options) {
 
   if (!fs.existsSync(unitPath)) return
 
-  await systemctl.stop(unitName).catch(function() { /* best-effort */ })
-  await systemctl.disable(unitName).catch(function() { /* best-effort */ })
+  await step('stop', () => systemctl.stop(unitName)).catch(function() { /* best-effort */ })
+  await step('disable', () => systemctl.disable(unitName)).catch(function() { /* best-effort */ })
   unlinkServiceFile(unitPath)
-  await systemctl.daemonReload().catch(function() { /* best-effort */ })
+  await step('daemon-reload', () => systemctl.daemonReload()).catch(function() { /* best-effort */ })
 }
 
 /**
@@ -356,7 +380,7 @@ export async function uninstallSystemdUnit(options) {
  */
 export async function startSystemdUnit(options) {
   const { systemctl, unitName } = resolveUnit(options)
-  ensure(await systemctl.start(unitName), `start ${unitName}`)
+  ensure(await step('start', () => systemctl.start(unitName)), `start ${unitName}`)
 }
 
 /**
@@ -366,7 +390,7 @@ export async function startSystemdUnit(options) {
  */
 export async function stopSystemdUnit(options) {
   const { systemctl, unitName } = resolveUnit(options)
-  ensure(await systemctl.stop(unitName), `stop ${unitName}`)
+  ensure(await step('stop', () => systemctl.stop(unitName)), `stop ${unitName}`)
 }
 
 /**
@@ -377,7 +401,7 @@ export async function stopSystemdUnit(options) {
  */
 export async function restartSystemdUnit(options) {
   const { systemctl, unitName } = resolveUnit(options)
-  ensure(await systemctl.restart(unitName), `restart ${unitName}`)
+  ensure(await step('restart', () => systemctl.restart(unitName)), `restart ${unitName}`)
 }
 
 /**
