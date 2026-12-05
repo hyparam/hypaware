@@ -18,21 +18,84 @@ export const CLI_LOG_MIN_SPAN_MS = 100
  * The file is diagnostics; the text of a query stays out of it.
  */
 const CONTENT_ATTRIBUTES = new Set(['sql_truncated'])
-// A failed query's status message quotes the SQL around the error.
-const CONTENT_STATUS_SPANS = new Set(['query.execute_sql'])
+
+/**
+ * Attributes that carry an error's text (`err.message`, `String(err)`, a
+ * child's stderr). Their value is kept only when it is one of our own fixed
+ * forms (see {@link isOwnFixedText}); otherwise only the error's class is.
+ */
+const ERROR_TEXT_ATTRIBUTES = new Set(['message', 'error', 'error_message', 'reason', 'detail', 'stderr', 'failure', 'read_error', 'cause'])
+
+/**
+ * Whether a status message or error text is one of our own fixed forms, safe
+ * to write as is: a command's `exit <n>`, an error code (`ECONNREFUSED`,
+ * `MALFORMED_JSON`), or a lowercase kind (`lock_write_error`, `failed`). An
+ * error's own message is none of these: it can quote what it failed on (a
+ * JSON parse error quotes the file around the error, a query error the
+ * names in the query), so it never reaches the file. A sentence of our own
+ * is dropped too, since a sentence of lowercase words can as easily carry a
+ * name someone typed.
+ *
+ * @ref LLP 0638#no-content [implements]: by rule, so a new span or field starts safe
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isOwnFixedText(text) {
+  return /^exit -?\d{1,3}$/.test(text)
+    || /^[A-Z][A-Z0-9_]{1,63}$/.test(text)
+    || /^[a-z][a-z0-9_]{0,63}$/.test(text)
+}
+
+/**
+ * The error class at the head of an error's text (`SyntaxError: ...`), or
+ * null.
+ *
+ * @param {string} text
+ * @returns {string | null}
+ */
+function leadingErrorClass(text) {
+  const match = /^([A-Z][A-Za-z0-9]{0,63}(?:Error|Exception)):/.exec(text)
+  return match ? match[1] : null
+}
+
+/**
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function safeErrorText(value) {
+  if (typeof value !== 'string' || isOwnFixedText(value)) return value
+  return `[dropped: ${leadingErrorClass(value) ?? 'error text'}]`
+}
 
 /**
  * @param {Record<string, unknown>} attributes
  * @returns {Record<string, unknown>}
  */
 function withoutContent(attributes) {
-  for (const key of CONTENT_ATTRIBUTES) {
-    if (key in attributes) {
-      const { [key]: _dropped, ...rest } = attributes
-      return withoutContent(rest)
-    }
+  /** @type {Record<string, unknown>} */
+  const out = {}
+  for (const [key, value] of Object.entries(attributes)) {
+    if (CONTENT_ATTRIBUTES.has(key)) continue
+    out[key] = ERROR_TEXT_ATTRIBUTES.has(key) ? safeErrorText(value) : value
   }
-  return attributes
+  return out
+}
+
+/**
+ * A failed span's status message as the file may hold it: kept when it is
+ * one of our own fixed forms, else replaced by the class of the error the
+ * span recorded (`exception.type`), never its text.
+ *
+ * @param {Span} span
+ * @returns {{ status_message?: string }}
+ */
+function statusMessageOf(span) {
+  const message = span.status.message
+  if (!message) return {}
+  if (isOwnFixedText(message)) return { status_message: message }
+  const recorded = (span.events ?? []).find((event) => event.name === 'exception')?.attributes?.['exception.type']
+  const errorClass = typeof recorded === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(recorded) ? recorded : leadingErrorClass(message)
+  return { status_message: `[dropped: ${errorClass ?? 'error text'}]` }
 }
 
 /** OTel's INFO severity number; the file keeps INFO and above. */
@@ -166,7 +229,7 @@ export class CliLogSpanExporter {
         name: span.name,
         duration_ms: Math.round(durationMs),
         status: span.status.code === 2 ? 'failed' : span.status.code === 1 ? 'ok' : 'unset',
-        ...(span.status.message && !CONTENT_STATUS_SPANS.has(span.name) ? { status_message: span.status.message } : {}),
+        ...statusMessageOf(span),
         attributes: withoutContent(span.attributes),
       })
     }

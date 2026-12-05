@@ -1,12 +1,14 @@
 // @ts-check
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-import { CliLogFile, CliLogRecordExporter, CliLogSpanExporter, cliLogWanted } from '../../src/core/observability/cli_log.js'
+import { CliLogFile, CliLogRecordExporter, CliLogSpanExporter, cliLogWanted, isOwnFixedText } from '../../src/core/observability/cli_log.js'
 import { createImportProgress } from '../../src/core/commands/backfill.js'
 
 /** @returns {{ dir: string, filePath: string }} */
@@ -176,11 +178,76 @@ test('fast spans and query text stay out of the file; slow or failed spans stay 
     assert.deepEqual(written[0].attributes, { refresh_mode: 'auto' })
     assert.deepEqual(written[2].attributes, { error_kind: 'parse' })
     assert.equal(written[2].status, 'failed')
-    assert.equal('status_message' in written[2], false)
+    // The failed query's own message is replaced by its class, or by `error text` when the span recorded none (hyparam/hypaware#3130).
+    assert.equal(written[2].status_message, '[dropped: error text]')
     assert.deepEqual(written[3].attributes, { rows: 3 })
     assert.equal(fs.readFileSync(filePath, 'utf8').includes('zebrasecret'), false)
     assert.equal(fs.readFileSync(filePath, 'utf8').includes('secret_term'), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// @ref LLP 0638#no-content [tests]: an error's own text never reaches the file, whatever span or field carries it
+test('a failed span or a log line keeps only our own fixed text, never an error message', () => {
+  const { dir, filePath } = stage()
+  try {
+    const file = new CliLogFile({ filePath, command: 'client' })
+    /** @param {string} name @param {string} message @param {string} [type] */
+    const failed = (name, message, type) => /** @type {any} */ ({
+      name,
+      startTime: [100, 0],
+      endTime: [100, 1e6],
+      status: { code: 2, message },
+      attributes: {},
+      events: type ? [{ name: 'exception', attributes: { 'exception.type': type, 'exception.message': message } }] : [],
+    })
+    new CliLogSpanExporter(file).exportBatch([
+      failed('client.attach', `malformed JSON in /home/u/.claude/settings.json: Unexpected token 's', ..."yHelper": sk-ant-PLANTED"... is not valid JSON`, 'Error'),
+      failed('query.execute_sql', `Column "planted_column" not found`, 'Error'),
+      failed('command.run', 'exit 2'),
+      failed('plugin.install', 'lock_write_error'),
+    ])
+    new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
+      hrTime: [100, 0], severityNumber: 13, severityText: 'WARN', body: 'cache.cursor_read',
+      attributes: { read_error: `SyntaxError: Unexpected token 'p', "planted-secret" is not valid JSON`, error_kind: 'cursor_unreadable', reason: 'stale_cursor', error: 'ECONNREFUSED' },
+    })])
+    file.close()
+    const text = fs.readFileSync(filePath, 'utf8')
+    for (const planted of ['sk-ant', 'PLANTED', 'planted_column', 'planted-secret']) assert.equal(text.includes(planted), false, planted)
+    const written = lines(filePath)
+    assert.deepEqual(written.slice(0, 4).map((l) => l.status_message), ['[dropped: Error]', '[dropped: Error]', 'exit 2', 'lock_write_error'])
+    assert.deepEqual(written[4].attributes, { read_error: '[dropped: SyntaxError]', error_kind: 'cursor_unreadable', reason: 'stale_cursor', error: 'ECONNREFUSED' })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('our own fixed forms are kept, an error message is not', () => {
+  for (const kept of ['exit 1', 'exit -1', 'ECONNREFUSED', 'MALFORMED_JSON', 'failed', 'lock_write_error', 'update_probe_failed']) assert.equal(isOwnFixedText(kept), true, kept)
+  for (const dropped of ['fetch failed', 'Unexpected end of JSON input', 'unknown table payroll', 'all dataset commits failed', '', 'x'.repeat(65)]) assert.equal(isOwnFixedText(dropped), false, dropped)
+})
+
+test('a real failing command with a secret in a malformed settings file leaves none of it in cli.log', { timeout: 60_000 }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-log-attach-'))
+  try {
+    fs.mkdirSync(path.join(home, '.hyp'), { recursive: true })
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true })
+    fs.writeFileSync(path.join(home, '.hyp', 'hypaware-config.json'), JSON.stringify({
+      version: 2,
+      plugins: [{ name: '@hypaware/claude' }, { name: '@hypaware/ai-gateway', config: { listen: '127.0.0.1:18799' } }],
+    }))
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{"apiKeyHelper": sk-ant-PLANTEDSECRET}')
+    const bin = fileURLToPath(new URL('../../bin/hypaware.js', import.meta.url))
+    const env = { PATH: process.env.PATH ?? '', HOME: home, USERPROFILE: home, HYP_HOME: path.join(home, '.hyp') }
+    const attach = spawnSync(process.execPath, [bin, 'client', 'attach', 'claude'], { env, encoding: 'utf8' })
+    assert.notEqual(attach.status, 0, 'the malformed settings file fails the attach')
+    const query = spawnSync(process.execPath, [bin, 'query', 'sql', "select planted_column from ai_gateway_messages where x = 'PLANTEDLITERAL' and"], { env, encoding: 'utf8' })
+    assert.notEqual(query.status, 0, 'the broken query fails')
+    const text = fs.readFileSync(path.join(home, '.hyp', 'hypaware', 'logs', 'cli.log'), 'utf8')
+    assert.match(text, /"status":"failed"/, 'the failures are in the file')
+    for (const planted of ['sk-ant', 'PLANTEDSECRET', 'planted_column', 'PLANTEDLITERAL']) assert.equal(text.includes(planted), false, planted)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
   }
 })
