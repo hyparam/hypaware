@@ -553,14 +553,16 @@ diagnostics to a local file, `~/.hyp/hypaware/logs/cli.log`, whatever these
 settings are. Each line is one JSON object: an event or span name, a span's
 duration and status, the command name (never its other arguments), the process
 ID, and the attributes the command emitted, such as file names, sizes, and
-session IDs during a history import. It never holds credentials, prompt
-content, or the text of a SQL query, and spans under 100 ms that did not fail
-are left out. An error's message is kept only when it is one of HypAware's own
-short forms: `exit` and a number, an error code such as `ECONNREFUSED`, or one
-lowercase word or identifier such as `lock_write_error`. Any other error text,
-which can quote the file or input the command failed on, is written as
-`[dropped: <class>]`, where `<class>` is the error's type, or `error text` when
-none was recorded. The one exception is the excerpt of npm's output that a
+session IDs during a history import. It is designed never to hold credentials,
+prompt content, or the text of a SQL query, and spans under 100 ms that did not
+fail are left out. An error's message is kept only when it is one of HypAware's
+own short forms: `exit` and a number, an error code such as `ECONNREFUSED`, or
+one lowercase word or identifier such as `lock_write_error`. A value that only
+has one of these shapes is kept too, such as a single word, a host name or an
+access key ID; HypAware does not log such a value as an error today. Any other
+error text, which can quote the file or input the command failed on, is written
+as `[dropped: <class>]`, where `<class>` is the error's type, or `error text`
+when none was recorded. The one exception is the excerpt of npm's output that a
 failed global install logs, which is kept after HypAware masks credentials in
 it. The file is created 0600 in a 0700 directory, and HypAware never sends it
 anywhere; it leaves your machine only if you send it yourself. When a command
