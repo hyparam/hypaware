@@ -169,6 +169,26 @@ function describeBootFailure(error) {
   return parts.join('\n') || String(error)
 }
 
+/**
+ * Best effort: leave a `cli.command_failed` line for a boot that failed outside
+ * dispatch. A failed import of the observability modules themselves cannot be
+ * logged, and the stderr report above stays the one that always lands.
+ *
+ * @param {unknown} error
+ */
+async function logBootFailure(error) {
+  try {
+    const { createCommandLog, isClientHookCommand } = await import('../src/core/cli/command_log.js')
+    if (isClientHookCommand(argv)) return
+    const { installObservability } = await import('../src/core/observability/index.js')
+    const obs = installObservability()
+    createCommandLog(argv, invocationStarted).failed(error)
+    await obs.shutdown()
+  } catch {
+    /* the stderr report is the one that must land */
+  }
+}
+
 const result = await withProductInvocation(
   argv,
   process.env,
@@ -223,6 +243,7 @@ const result = await withProductInvocation(
         // drop whatever of this report is still buffered in a pipe.
         await flushStream(process.stderr)
       } catch {}
+      await logBootFailure(error)
       return 1
     }
   },
