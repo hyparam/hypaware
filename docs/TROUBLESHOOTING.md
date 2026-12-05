@@ -491,6 +491,16 @@ With the default `HYP_HOME`, start with the structured log at
 its own `~/.hyp/hypaware/processing/logs/daemon.log`. Use the paths reported for
 your installation if you configured another home.
 
+Commands you run, such as `hyp setup` and `hyp backfill`, log to `cli.log` in
+the same directory as `daemon.log`. During a long history import it gets a
+`backfill.progress` line every 5 seconds and a `backfill.slow_file` line for
+any file that takes a second or more, so you can see whether the import is
+moving and which file it is on:
+
+```sh
+tail -f ~/.hyp/hypaware/logs/cli.log
+```
+
 On Windows, the Scheduled Task does not capture the daemon's output, so there
 is no `daemon.out.log` or `daemon.err.log`; `daemon.log` is still written.
 Run `hyp daemon status` to see whether the daemon is running. To check the
