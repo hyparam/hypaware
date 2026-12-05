@@ -454,7 +454,7 @@ export function serviceFailureContext(errorKind, host = {}) {
       xdg_runtime_dir_set: Boolean(env.XDG_RUNTIME_DIR),
       dbus_session_bus_set: Boolean(env.DBUS_SESSION_BUS_ADDRESS),
       ssh_session: Boolean(env.SSH_CONNECTION || env.SSH_TTY),
-      linger_enabled: user ? exists(path.join('/var/lib/systemd/linger', user)) : false,
+      linger_enabled: user ? exists(path.posix.join('/var/lib/systemd/linger', user)) : false,
     }
   }
   return {}
