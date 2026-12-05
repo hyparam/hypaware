@@ -597,6 +597,7 @@ export function npmOutputExcerpt(output, max = 500) {
     .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
     .replace(/(_(?:auth|authToken|password)\s*[=:]\s*)\S+/gi, '$1***')
     .replace(/((?:Bearer|Basic)\s+)\S+/gi, '$1***')
+    .replace(/([?&](?:token|auth|key|npm_token)=)[^\s&#/]+/gi, '$1***')
     .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, 'npm_***')
     .slice(0, max)
 }
