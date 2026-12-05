@@ -181,7 +181,7 @@ All paths below are relative to `HYP_HOME`:
 | `exports/` | Default local Parquet destination |
 | `spool/claude-bodies/` | Transient Claude raw bodies |
 | `hypaware/logs/daemon.log` | Main structured daemon log |
-| `hypaware/logs/cli.log` | Log of the `hyp` commands you run (not the daemon or client hooks); renamed to `cli.log.1` past 10 MB |
+| `hypaware/logs/cli.log` | Log of the `hyp` commands you run (not the daemon or client hooks); renamed to `cli.log.1` when a command starts and it is past 10 MB |
 | `hypaware/logs/daemon.out.log` | Service stdout log |
 | `hypaware/logs/daemon.err.log` | Service stderr log |
 | `hypaware/session-ignores/` | Persistent session exclusions for supported recorders |

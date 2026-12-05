@@ -555,9 +555,12 @@ duration and status, the command name (never its other arguments), the process
 ID, and the attributes the command emitted, such as file names, sizes, and
 session IDs during a history import. It never holds credentials, prompt
 content, or the text of a SQL query, and spans under 100 ms that did not fail
-are left out. The file is created 0600 in a 0700 directory and is never sent
-anywhere. When a command starts and the file is past 10 MB, it is renamed to
-`cli.log.1`, replacing the previous one, so the two stay near 20 MB.
+are left out. The file is created 0600 in a 0700 directory, and HypAware never
+sends it anywhere; it leaves your machine only if you send it yourself. When a
+command starts and the file is past 10 MB, it is renamed to `cli.log.1`,
+replacing the previous one. Each command writes at most 10 MB, so the two stay
+near 20 MB unless several long-running commands, such as `hyp mcp serve`, write
+at once.
 
 These diagnostics use component, operation, and status attributes. They are
 designed to exclude credentials and raw prompt content. Service output logs are
