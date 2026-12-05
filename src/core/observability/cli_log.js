@@ -18,21 +18,139 @@ export const CLI_LOG_MIN_SPAN_MS = 100
  * The file is diagnostics; the text of a query stays out of it.
  */
 const CONTENT_ATTRIBUTES = new Set(['sql_truncated'])
-// A failed query's status message quotes the SQL around the error.
-const CONTENT_STATUS_SPANS = new Set(['query.execute_sql'])
+
+/**
+ * The last word of an attribute name that marks it as error text
+ * (`err.message`, `String(err)`, a child's output): `message`,
+ * `read_error`, `refresh_first_failure`, `lastError`, `stderr_excerpt`. Such
+ * a value, and every string nested inside it, is kept only when it is one
+ * of our own fixed forms (see {@link isOwnFixedText}); otherwise only the
+ * error's class is. By name suffix, so a new field named like error text
+ * starts safe.
+ */
+const ERROR_TEXT_SUFFIXES = ['message', 'msg', 'error', 'errors', 'failure', 'failures', 'reason', 'detail', 'details', 'stderr', 'stdout', 'cause', 'excerpt']
+
+/**
+ * Error-text fields that carry their own scrub and are written as they are.
+ * `stderr_excerpt` is npm's output from a failed global install, cut to 500
+ * characters after `npmOutputExcerpt` masks credentials in it (hyparam/hypaware#3125,
+ * with that PR's two stated limits); dropping it would leave the install
+ * failure it exists for unexplained. Add a field here only with the same:
+ * a scrub of its own, written next to where the value is made.
+ */
+const SELF_SCRUBBED_FIELDS = new Set(['stderr_excerpt'])
+
+/** The verdict per field name. Names are a small fixed set; the cap bounds a caller that mints them. */
+const ERROR_TEXT_KEY_CACHE = new Map()
+const ERROR_TEXT_KEY_CACHE_MAX = 1024
+
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isErrorTextKey(key) {
+  const known = ERROR_TEXT_KEY_CACHE.get(key)
+  if (known !== undefined) return known
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]/)
+  const verdict = !SELF_SCRUBBED_FIELDS.has(key) && ERROR_TEXT_SUFFIXES.includes(words[words.length - 1])
+  if (ERROR_TEXT_KEY_CACHE.size < ERROR_TEXT_KEY_CACHE_MAX) ERROR_TEXT_KEY_CACHE.set(key, verdict)
+  return verdict
+}
+
+/**
+ * Whether a status message or error text is one of our own fixed forms, safe
+ * to write as is: a command's `exit <n>`, an error code (`ECONNREFUSED`,
+ * `MALFORMED_JSON`), or a lowercase kind (`lock_write_error`, `failed`,
+ * `backfill:claude`, `boot-already-confirmed`). An error's own message is
+ * none of these: it can quote what it failed on (a JSON parse error quotes
+ * the file around the error, a query error the names in the query), so it
+ * never reaches the file. A sentence of our own is dropped too, since a
+ * sentence of lowercase words can as easily carry a name someone typed.
+ * Known limit: a whole value shaped like one of our codes passes: one
+ * lowercase word, a dotted, colon or hyphen word (`login.acmecorp.example`,
+ * `acme-corp-prod`, `ann:hunter2`), a hex or base32 string, an AWS key id.
+ *
+ * @ref LLP 0638#no-content [implements]: a failed span's status, and any field named like error text, keep only our own fixed forms
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isOwnFixedText(text) {
+  return /^exit -?\d{1,3}$/.test(text)
+    || /^[A-Z][A-Z0-9_]{1,63}$/.test(text)
+    || /^[a-z][a-z0-9_.:-]{0,63}$/.test(text)
+}
+
+/**
+ * The error class at the head of an error's text (`SyntaxError: ...`), or
+ * null.
+ *
+ * @param {string} text
+ * @returns {string | null}
+ */
+function leadingErrorClass(text) {
+  const match = /^([A-Z][A-Za-z0-9]{0,63}(?:Error|Exception)):/.exec(text)
+  return match ? match[1] : null
+}
+
+/**
+ * An error-text value as the file may hold it: every string in it, however
+ * deeply it sits in an object or array, is kept only when it is one of our
+ * own fixed forms.
+ *
+ * @param {unknown} value
+ * @param {number} [depth]
+ * @returns {unknown}
+ */
+function safeErrorText(value, depth = 0) {
+  if (typeof value === 'string') return isOwnFixedText(value) ? value : `[dropped: ${leadingErrorClass(value) ?? 'error text'}]`
+  if (value === null || typeof value !== 'object') return value
+  if (depth >= 6) return '[dropped: nested]'
+  if (Array.isArray(value)) return value.map((item) => safeErrorText(item, depth + 1))
+  /** @type {Record<string, unknown>} */
+  const out = {}
+  for (const [key, item] of Object.entries(value)) out[key] = safeErrorText(item, depth + 1)
+  return out
+}
 
 /**
  * @param {Record<string, unknown>} attributes
  * @returns {Record<string, unknown>}
  */
 function withoutContent(attributes) {
-  for (const key of CONTENT_ATTRIBUTES) {
-    if (key in attributes) {
-      const { [key]: _dropped, ...rest } = attributes
-      return withoutContent(rest)
+  /** @type {Record<string, unknown> | undefined} */
+  let out
+  for (const key in attributes) {
+    const value = attributes[key]
+    const kept = CONTENT_ATTRIBUTES.has(key) ? undefined : isErrorTextKey(key) ? safeErrorText(value) : value
+    // Copy only once a field changes: most lines carry no error text.
+    if (out === undefined && kept === value && !CONTENT_ATTRIBUTES.has(key)) continue
+    if (out === undefined) {
+      out = {}
+      for (const earlier in attributes) {
+        if (earlier === key) break
+        out[earlier] = attributes[earlier]
+      }
     }
+    if (!CONTENT_ATTRIBUTES.has(key)) out[key] = kept
   }
-  return attributes
+  return out ?? attributes
+}
+
+/**
+ * A failed span's status message as the file may hold it: kept when it is
+ * one of our own fixed forms, else replaced by the class of the error the
+ * span recorded (`exception.type`), never its text.
+ *
+ * @param {Span} span
+ * @returns {{ status_message?: string }}
+ */
+function statusMessageOf(span) {
+  const message = span.status.message
+  if (!message) return {}
+  if (isOwnFixedText(message)) return { status_message: message }
+  const recorded = (span.events ?? []).find((event) => event.name === 'exception')?.attributes?.['exception.type']
+  const errorClass = typeof recorded === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(recorded) ? recorded : leadingErrorClass(message)
+  return { status_message: `[dropped: ${errorClass ?? 'error text'}]` }
 }
 
 /** OTel's INFO severity number; the file keeps INFO and above. */
@@ -166,7 +284,7 @@ export class CliLogSpanExporter {
         name: span.name,
         duration_ms: Math.round(durationMs),
         status: span.status.code === 2 ? 'failed' : span.status.code === 1 ? 'ok' : 'unset',
-        ...(span.status.message && !CONTENT_STATUS_SPANS.has(span.name) ? { status_message: span.status.message } : {}),
+        ...statusMessageOf(span),
         attributes: withoutContent(span.attributes),
       })
     }
