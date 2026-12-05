@@ -233,7 +233,7 @@ async function* runHermesBackfill(args) {
 
         sessionsProjected += 1
         messagesProjected += /** @type {{ messages: unknown[] }} */ (/** @type {unknown} */ (item.value)).messages.length
-        log.info('hermes.backfill.session_projected', {
+        log.debug('hermes.backfill.session_projected', {
           component: COMPONENT,
           operation: 'backfill.project',
           session_id: listed.id,

@@ -178,6 +178,7 @@ const result = await withProductInvocation(
       const { installObservability } = await import(
         '../src/core/observability/index.js'
       )
+      const { cliLogWanted } = await import('../src/core/observability/cli_log.js')
       const { installStreamErrorHandlers } = await import(
         '../src/core/cli/stream_errors.js'
       )
@@ -197,7 +198,7 @@ const result = await withProductInvocation(
         }
       )
 
-      const obs = installObservability()
+      const obs = installObservability(cliLogWanted(argv) ? { cliLogCommand: argv[0] ?? '' } : {})
       let exitCode = 1
       try {
         exitCode = await dispatch(argv)

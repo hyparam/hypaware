@@ -7,6 +7,8 @@ import { installLoggerProvider } from './logger.js'
 import { installMeterProvider, resetKernelInstruments } from './meter.js'
 import { installRuntimeMetrics } from './runtime_metrics.js'
 import { reportTelemetryFailure } from './runtime.js'
+import { CliLogFile } from './cli_log.js'
+import { cliLogPath } from '../runtime/paths.js'
 import { OTLP_EXPORT_TIMEOUT_MS } from './otlp_exporters.js'
 
 /**
@@ -66,15 +68,18 @@ export const SHUTDOWN_BUDGET_MS = OTLP_EXPORT_TIMEOUT_MS + SHUTDOWN_BUDGET_MARGI
  * and a `shutdown()` that flushes and closes every channel's exporters
  * at once. Idempotent: a second call returns the existing handle.
  *
- * @param {{ env?: ObservabilityEnv }} [opts]
+ * @param {{ env?: ObservabilityEnv, cliLogCommand?: string }} [opts] `cliLogCommand` names the command a CLI process runs and turns on the CLI log (LLP 0638)
  * @ref LLP 0021#otel-is-the-substrate [implements]: idempotent install over one shared Resource; safe-by-default tracer
  */
 export function installObservability(opts = {}) {
   if (installed) return installed
   const env = opts.env ?? readObservabilityEnv()
   const resource = buildResource(env)
-  const tracer = installTracerProvider({ env, resource })
-  const logger = installLoggerProvider({ env, resource })
+  const cliLog = opts.cliLogCommand === undefined
+    ? undefined
+    : new CliLogFile({ filePath: cliLogPath(env.stateDir), command: opts.cliLogCommand })
+  const tracer = installTracerProvider({ env, resource, cliLog })
+  const logger = installLoggerProvider({ env, resource, cliLog })
   const meter = installMeterProvider({ env, resource })
   const runtimeMetrics = installRuntimeMetrics({ env, provider: meter.provider })
   installed = buildHandle({ env, resource, tracer, logger, meter, runtimeMetrics })

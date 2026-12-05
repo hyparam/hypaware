@@ -352,7 +352,7 @@ async function* runOpenclawBackfill(args) {
 
     sessionsProjected += 1
     messagesProjected += exchange.messages.length
-    log.info('openclaw.backfill.session_projected', {
+    log.debug('openclaw.backfill.session_projected', {
       component: COMPONENT,
       operation: 'backfill.project',
       session_id: sessionId,

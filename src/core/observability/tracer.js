@@ -2,11 +2,13 @@
 
 import { JsonlSpanExporter } from './jsonl_exporters.js'
 import { devTelemetryDir } from '../runtime/paths.js'
+import { CliLogSpanExporter } from './cli_log.js'
 import { OtlpSpanExporter, OTLP_EXPORT_TIMEOUT_MS } from './otlp_exporters.js'
 import { trace, TracerProvider } from './runtime.js'
 
 /**
  * @import { ObservabilityEnv } from '../../../src/core/observability/types.js'
+ * @import { CliLogFile } from './cli_log.js'
  */
 
 /**
@@ -23,12 +25,15 @@ import { trace, TracerProvider } from './runtime.js'
  *
  * @param {object} args
  * @param {ObservabilityEnv} args.env
+ * @param {CliLogFile} [args.cliLog]
  * @param {{ attributes: Record<string, string|number|boolean> }} args.resource
  * @returns {{ provider: TracerProvider|null, exporters: object[] }}
  * @ref LLP 0021#exporter-selection [implements]: three-state JSONL / OTLP / no-op exporter choice
  */
-export function installTracerProvider({ env, resource }) {
+export function installTracerProvider({ env, resource, cliLog }) {
   const exporters = []
+  // @ref LLP 0638#beside-the-exporters [implements]: a local file, so it never loops into an OTLP listener and runs beside either exporter
+  if (cliLog) exporters.push(new CliLogSpanExporter(cliLog))
 
   if (env.devTelemetry) {
     const dir = devTelemetryDir(env.stateDir)

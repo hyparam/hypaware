@@ -258,8 +258,8 @@ test('each rollout file is preceded by a progress event naming the total', async
     const { items, events } = await collect(provider.run(ctx))
     assert.equal(items.length, 2)
     assert.deepEqual(
-      events.filter((e) => e.event === 'progress').map((e) => e.attributes),
-      [{ files_done: 0, files_total: 2 }, { files_done: 1, files_total: 2 }]
+      events.filter((e) => e.event === 'progress').map((e) => [e.attributes?.files_done, e.attributes?.files_total, path.basename(String(e.attributes?.source_path))]),
+      [[0, 2, 'rollout-a.jsonl'], [1, 2, 'rollout-b.jsonl']]
     )
   } finally {
     await env.cleanup()
