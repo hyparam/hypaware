@@ -8,6 +8,7 @@ import path from 'node:path'
 
 import { OWNER_DIR_MODE, OWNER_FILE_MODE } from '../runtime/owner_only.js'
 import { atomicWriteFileSync } from '../util/fs_atomic.js'
+import { Attr, getLogger } from '../observability/index.js'
 
 /** The file under the state root that holds this install's machine id. */
 const MACHINE_FILE = 'machine.json'
@@ -62,7 +63,15 @@ export function machineIdPathForPlugin(pluginStateDir, pluginName) {
 export function readOrCreateMachineId(filePath) {
   try {
     return readOrCreate(filePath)
-  } catch {
+  } catch (err) {
+    // Not fatal, but the server then matches this machine by hostname, which
+    // can enroll it twice; leave a trace of why.
+    getLogger('remote').warn('remote.machine_id_unavailable', {
+      [Attr.COMPONENT]: 'remote',
+      [Attr.OPERATION]: 'remote.machine_id',
+      [Attr.STATUS]: 'degraded',
+      [Attr.ERROR_KIND]: /** @type {NodeJS.ErrnoException} */ (err)?.code ?? 'machine_id_failed',
+    })
     return undefined
   }
 }
