@@ -785,6 +785,16 @@ async function runClientLifecycle(action, argv, ctx) {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       ctx.stderr.write(`error: ${action} client '${name}' failed: ${message}\n`)
+      // The class and code only: the message can quote a settings file.
+      const code = /** @type {{ code?: unknown }} */ (err ?? {}).code
+      getLogger(`cmd-${action}`).warn(`client.${action}.failed`, {
+        [Attr.COMPONENT]: `cmd-${action}`,
+        [Attr.OPERATION]: `client.${action}`,
+        [Attr.STATUS]: 'failed',
+        [Attr.ERROR_KIND]: typeof code === 'string' ? code : err instanceof Error ? err.name : 'unknown',
+        hyp_client: name,
+        dry_run: parsed.dryRun === true,
+      })
       exitCode = 1
     }
   }

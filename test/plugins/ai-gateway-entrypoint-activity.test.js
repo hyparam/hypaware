@@ -3,7 +3,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createEntrypointActivity } from '../../hypaware-core/plugins-workspace/ai-gateway/src/entrypoint_activity.js'
+import { createEntrypointActivity, createFirstRequestGuard } from '../../hypaware-core/plugins-workspace/ai-gateway/src/entrypoint_activity.js'
+
+test('first-request guard claims each client once and stays within its cap', () => {
+  const guard = createFirstRequestGuard(2)
+  assert.equal(guard.claim('codex'), true)
+  assert.equal(guard.claim('codex'), false)
+  assert.equal(guard.claim('opencode'), true)
+  assert.equal(guard.claim('opencode'), false)
+  // Past the cap nothing is claimed, so the set never grows further.
+  assert.equal(guard.claim('pi'), false)
+  assert.equal(guard.claim('pi'), false)
+})
 /** @import { AiGatewayCaptureReason } from '../../hypaware-plugin-kernel-types.js' */
 
 // The gateway's half of "hyp status names recent client surfaces": count and
