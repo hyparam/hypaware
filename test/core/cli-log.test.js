@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { CliLogFile, CliLogRecordExporter, cliLogWanted } from '../../src/core/observability/cli_log.js'
+import { CliLogFile, CliLogRecordExporter, CliLogSpanExporter, cliLogWanted } from '../../src/core/observability/cli_log.js'
 import { createImportProgress } from '../../src/core/commands/backfill.js'
 
 /** @returns {{ dir: string, filePath: string }} */
@@ -136,13 +136,45 @@ test('an import logs a slow file by name and size, and where it is on an interva
     assert.deepEqual(shown, [{ done: 0, total: 2 }, { done: 1, total: 2 }])
     const slowLines = logged.filter((l) => l.message === 'backfill.slow_file')
     assert.equal(slowLines.length, 1)
-    assert.equal(slowLines[0].fields.source_path, slow)
+    assert.equal(slowLines[0].fields.file_name, 'slow.jsonl')
+    assert.equal(JSON.stringify(slowLines[0].fields).includes(dir), false, 'no folder in the line')
     assert.equal(slowLines[0].fields.bytes, 42)
     assert.equal(slowLines[0].fields.duration_ms, 5_000)
     const tick = logged.find((l) => l.message === 'backfill.progress')
     assert.ok(tick, 'a progress line is logged on the interval')
-    assert.equal(tick.fields.source_path, slow)
+    assert.equal(tick.fields.file_name, 'slow.jsonl')
     assert.equal(tick.fields.files_total, 2)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('fast spans and query text stay out of the file; slow or failed spans stay in', () => {
+  const { dir, filePath } = stage()
+  try {
+    const file = new CliLogFile({ filePath, command: 'query' })
+    /** @param {string} name @param {number} ms @param {number} code @param {Record<string, unknown>} attributes */
+    const span = (name, ms, code, attributes) => /** @type {any} */ ({
+      name,
+      startTime: [100, 0],
+      endTime: [100 + Math.floor(ms / 1000), (ms % 1000) * 1e6],
+      status: { code },
+      attributes,
+    })
+    new CliLogSpanExporter(file).exportBatch([
+      span('manifest.load', 2, 1, {}),
+      span('query.execute_sql', 250, 1, { sql_truncated: 'select secret_term', refresh_mode: 'auto' }),
+      span('backfill.write', 3, 2, {}),
+    ])
+    new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
+      hrTime: [100, 0], severityNumber: 9, body: 'query.done', attributes: { sql_truncated: 'select x', rows: 3 },
+    })])
+    file.close()
+    const written = lines(filePath)
+    assert.deepEqual(written.map((l) => l.name ?? l.event), ['query.execute_sql', 'backfill.write', 'query.done'])
+    assert.deepEqual(written[0].attributes, { refresh_mode: 'auto' })
+    assert.deepEqual(written[2].attributes, { rows: 3 })
+    assert.equal(fs.readFileSync(filePath, 'utf8').includes('secret_term'), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

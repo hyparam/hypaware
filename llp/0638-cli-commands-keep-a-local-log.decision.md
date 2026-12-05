@@ -69,6 +69,23 @@ for how long) and `backfill.slow_file` for any file that takes over a second,
 with its path and size. A stall names its file within 5 seconds, and the log
 grows with the length of the run, not the size of the history.
 
+Spans follow the same rule. A span under 100 ms that did not fail stays out
+of the file: an import emits several per session, and they would fill the cap
+the same way. Slow and failed spans, which are the ones that explain a
+problem, stay in.
+
+These lines name the file, not its folder. A Claude Code transcript's folder
+encodes the project path, and hypignore and local-only are not consulted on
+this path, so a folder the person marked would otherwise reach the log. The
+file name (the session id) and its size are enough to find it on the machine.
+
+### What a person typed stays out {#no-content}
+
+The file is diagnostics, not a record of use. Attributes that carry what a
+person typed rather than what the program did are dropped before a line is
+written; today that is the text of a SQL query (`sql_truncated`). Dev
+telemetry and OTLP still receive them.
+
 ### Never the first write {#never-the-first-write}
 
 The log does not create the state root. A setup preview must leave a fresh

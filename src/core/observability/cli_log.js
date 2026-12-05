@@ -10,6 +10,29 @@ import { hrTimeToIso } from './runtime.js'
  * @import { Span } from './runtime.js'
  */
 
+/** A span shorter than this, and not failed, stays out of the file. */
+export const CLI_LOG_MIN_SPAN_MS = 100
+
+/**
+ * Attributes that carry what a person typed rather than what the program did.
+ * The file is diagnostics; the text of a query stays out of it.
+ */
+const CONTENT_ATTRIBUTES = new Set(['sql_truncated'])
+
+/**
+ * @param {Record<string, unknown>} attributes
+ * @returns {Record<string, unknown>}
+ */
+function withoutContent(attributes) {
+  for (const key of CONTENT_ATTRIBUTES) {
+    if (key in attributes) {
+      const { [key]: _dropped, ...rest } = attributes
+      return withoutContent(rest)
+    }
+  }
+  return attributes
+}
+
 /** OTel's INFO severity number; the file keeps INFO and above. */
 const SEVERITY_INFO = 9
 
@@ -133,6 +156,8 @@ export class CliLogSpanExporter {
   exportBatch(spans) {
     for (const span of spans) {
       const durationMs = (span.endTime[0] - span.startTime[0]) * 1e3 + (span.endTime[1] - span.startTime[1]) / 1e6
+      // @ref LLP 0638#import-progress [implements]: per-item spans would fill the cap on a large import; only the slow or failed ones say anything
+      if (durationMs < CLI_LOG_MIN_SPAN_MS && span.status.code !== 2) continue
       this.file.write({
         ts: hrTimeToIso(span.endTime),
         kind: 'span',
@@ -140,7 +165,7 @@ export class CliLogSpanExporter {
         duration_ms: Math.round(durationMs),
         status: span.status.code === 2 ? 'failed' : span.status.code === 1 ? 'ok' : 'unset',
         ...(span.status.message ? { status_message: span.status.message } : {}),
-        attributes: span.attributes,
+        attributes: withoutContent(span.attributes),
       })
     }
   }
@@ -169,7 +194,7 @@ export class CliLogRecordExporter {
         kind: 'log',
         level: record.severityText ?? '',
         event: typeof record.body === 'string' ? record.body : String(record.body ?? ''),
-        attributes: record.attributes,
+        attributes: withoutContent(record.attributes),
       })
     }
   }

@@ -756,7 +756,9 @@ const SLOW_FILE_MS = 1_000
 /**
  * Track a provider's per-file progress events: hand them to the caller's
  * display, log where the import is every few seconds (a stall then names the
- * file it is stuck in), and warn on a slow file with its size. One line per
+ * file it is stuck in), and warn on a slow file with its size. Lines name
+ * the file, never its folder: a transcript's folder encodes the project path,
+ * and the folder may be one the person marked ignored or local-only. One line per
  * interval and per slow file, so the log stays small however large the
  * history.
  *
@@ -787,7 +789,7 @@ export function createImportProgress({ provider, log, result, onProgress, interv
       items_seen: result.items_seen,
       rows_written: result.rows_written,
       elapsed_ms: now() - started,
-      ...(file !== undefined ? { source_path: file, file_elapsed_ms: now() - fileStarted } : {}),
+      ...(file !== undefined ? { file_name: path.basename(file), file_elapsed_ms: now() - fileStarted } : {}),
     })
   }, intervalMs)
   timer.unref?.()
@@ -804,7 +806,7 @@ export function createImportProgress({ provider, log, result, onProgress, interv
     log.warn('backfill.slow_file', {
       [Attr.COMPONENT]: 'backfill',
       provider,
-      source_path: file,
+      file_name: path.basename(file),
       duration_ms: durationMs,
       ...(bytes !== undefined ? { bytes } : {}),
     })
