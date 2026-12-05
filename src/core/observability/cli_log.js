@@ -40,14 +40,21 @@ const ERROR_TEXT_SUFFIXES = ['message', 'msg', 'error', 'errors', 'failure', 'fa
  */
 const SELF_SCRUBBED_FIELDS = new Set(['stderr_excerpt'])
 
+/** The verdict per field name. Names are a small fixed set; the cap bounds a caller that mints them. */
+const ERROR_TEXT_KEY_CACHE = new Map()
+const ERROR_TEXT_KEY_CACHE_MAX = 1024
+
 /**
  * @param {string} key
  * @returns {boolean}
  */
 function isErrorTextKey(key) {
-  if (SELF_SCRUBBED_FIELDS.has(key)) return false
+  const known = ERROR_TEXT_KEY_CACHE.get(key)
+  if (known !== undefined) return known
   const words = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]/)
-  return ERROR_TEXT_SUFFIXES.includes(words[words.length - 1])
+  const verdict = !SELF_SCRUBBED_FIELDS.has(key) && ERROR_TEXT_SUFFIXES.includes(words[words.length - 1])
+  if (ERROR_TEXT_KEY_CACHE.size < ERROR_TEXT_KEY_CACHE_MAX) ERROR_TEXT_KEY_CACHE.set(key, verdict)
+  return verdict
 }
 
 /**
@@ -59,8 +66,9 @@ function isErrorTextKey(key) {
  * the file around the error, a query error the names in the query), so it
  * never reaches the file. A sentence of our own is dropped too, since a
  * sentence of lowercase words can as easily carry a name someone typed.
- * Known limit: a whole value shaped like one of our codes (one lowercase
- * word, a hex or base32 string, an AWS key id) passes.
+ * Known limit: a whole value shaped like one of our codes passes: one
+ * lowercase word, a dotted, colon or hyphen word (`login.acmecorp.example`,
+ * `acme-corp-prod`, `ann:hunter2`), a hex or base32 string, an AWS key id.
  *
  * @ref LLP 0638#no-content [implements]: a failed span's status, and any field named like error text, keep only our own fixed forms
  * @param {string} text
@@ -109,13 +117,23 @@ function safeErrorText(value, depth = 0) {
  * @returns {Record<string, unknown>}
  */
 function withoutContent(attributes) {
-  /** @type {Record<string, unknown>} */
-  const out = {}
-  for (const [key, value] of Object.entries(attributes)) {
-    if (CONTENT_ATTRIBUTES.has(key)) continue
-    out[key] = isErrorTextKey(key) ? safeErrorText(value) : value
+  /** @type {Record<string, unknown> | undefined} */
+  let out
+  for (const key in attributes) {
+    const value = attributes[key]
+    const kept = CONTENT_ATTRIBUTES.has(key) ? undefined : isErrorTextKey(key) ? safeErrorText(value) : value
+    // Copy only once a field changes: most lines carry no error text.
+    if (out === undefined && kept === value && !CONTENT_ATTRIBUTES.has(key)) continue
+    if (out === undefined) {
+      out = {}
+      for (const earlier in attributes) {
+        if (earlier === key) break
+        out[earlier] = attributes[earlier]
+      }
+    }
+    if (!CONTENT_ATTRIBUTES.has(key)) out[key] = kept
   }
-  return out
+  return out ?? attributes
 }
 
 /**
