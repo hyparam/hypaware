@@ -7,9 +7,12 @@ import path from 'node:path'
 import process from 'node:process'
 import { isTty } from './stdio.js'
 import { fileURLToPath } from 'node:url'
+import { Attr, getLogger, withSpan } from '../observability/index.js'
+import { redactSecretText } from '../secret_rules.js'
 
 /**
  * @import { CommandResult, CommandRunner, DurableBinResult } from '../../../src/core/cli/types.js'
+ * @import { Span } from '../../../src/core/observability/runtime.js'
  */
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -57,9 +60,45 @@ export class DurableBinRequiredError extends GlobalInstallError {}
  * @returns {Promise<DurableBinResult>}
  */
 // @ref LLP 0404#install-policy [implements]: a fragile daemon path needs consent or force
-export async function ensureDurableBin(opts) {
+export function ensureDurableBin(opts) {
+  return withSpan(
+    'global_install.ensure_durable_bin',
+    {
+      [Attr.COMPONENT]: 'global_install',
+      [Attr.OPERATION]: 'global_install.ensure_durable_bin',
+      status: 'ok',
+    },
+    (span) => ensureDurableBinSteps(opts, span),
+    { component: 'global_install' },
+  )
+}
+
+/**
+ * The body of {@link ensureDurableBin}, logging each step boundary so a failed
+ * onboarding can be diagnosed from the log alone: how this copy was invoked,
+ * which npm and prefix the install used, how `npm install -g` ended, and what
+ * `hyp` resolves to afterwards.
+ *
+ * @param {Parameters<typeof ensureDurableBin>[0]} opts
+ * @param {Span} span
+ * @returns {Promise<DurableBinResult>}
+ */
+async function ensureDurableBinSteps(opts, span) {
+  const log = getLogger('global_install')
   const binPath = path.resolve(opts.binPath)
-  if (!isEphemeralBinPath(binPath, opts.env)) {
+  const ephemeral = isEphemeralBinPath(binPath, opts.env)
+  log.info('global_install.invocation', {
+    bin_path: binPath,
+    invocation_kind: classifyInvocation(realpathOr(binPath), opts.env),
+    ephemeral,
+    node_path: process.execPath,
+    node_version: process.version,
+    node_version_manager: classifyVersionManager(process.execPath),
+    npm_version: npmVersionFromUserAgent(opts.env.npm_config_user_agent),
+    hyp_platform: process.platform,
+  })
+  if (!ephemeral) {
+    logResolvedBin(log, binPath, 'already_durable', opts.env)
     return { binPath, installed: false, skipped: true }
   }
 
@@ -80,32 +119,74 @@ export async function ensureDurableBin(opts) {
 
   if (!interactive || await confirm(`Install a global CLI with npm install -g ${packageSpec}? [Y/n]: `, true)) {
     opts.stdout.write(`${kind} detected: installing durable CLI with npm install -g ${packageSpec}\n`)
+    // npm exports its global prefix to the processes it runs (npx included),
+    // so the pre-install view of the prefix usually costs no extra spawn.
+    const envPrefix = opts.env.npm_config_global_prefix || undefined
+    log.info('global_install.npm_install_start', {
+      package_spec: packageSpec,
+      ...describeNpmPrefix(envPrefix, process.platform),
+    })
     try {
+      const startedAt = Date.now()
       const install = await run('npm', ['install', '-g', packageSpec], {
         env: opts.env,
         cwd: PACKAGE_ROOT,
       })
+      const durationMs = Date.now() - startedAt
       if (install.exitCode !== 0) {
+        const output = install.stderr || install.stdout
+        const errorKind = classifyNpmInstallError(output)
+        span.setAttribute(Attr.ERROR_KIND, errorKind)
+        // Only on failure, and only when npm did not already say: one more
+        // spawn is cheap next to the install that just failed.
+        const prefix = envPrefix ?? await globalPrefix(run, opts.env).catch(() => undefined)
+        log.error('global_install.npm_install_failed', {
+          package_spec: packageSpec,
+          exit_code: install.exitCode,
+          duration_ms: durationMs,
+          [Attr.ERROR_KIND]: errorKind,
+          stderr_excerpt: npmOutputExcerpt(output),
+          ...describeNpmPrefix(prefix, process.platform),
+        })
         const detail = compactCommandError(install)
         throw new GlobalInstallError(`npm install -g ${packageSpec} failed${detail ? `: ${detail}` : ''}`)
       }
+      log.info('global_install.npm_install', {
+        package_spec: packageSpec,
+        exit_code: install.exitCode,
+        duration_ms: durationMs,
+      })
       const prefix = await globalPrefix(run, opts.env)
       const globalBin = globalHypawareBin(prefix, process.platform)
       opts.stdout.write(`global CLI: ${globalBin}\n`)
+      logResolvedBin(log, globalBin, 'installed', opts.env, describeNpmPrefix(prefix, process.platform))
       return { binPath: globalBin, installed: true, skipped: false, packageSpec, globalPrefix: prefix }
     } catch (err) {
       if (!(err instanceof GlobalInstallError)) throw err
       failure = err.message
+      if (err.globalBinInstalled) {
+        span.setAttribute(Attr.ERROR_KIND, 'npm_prefix_lookup_failed')
+        log.error('global_install.npm_prefix_failed', {
+          [Attr.ERROR_KIND]: 'npm_prefix_lookup_failed',
+          message: err.message,
+        })
+      }
       opts.stderr.write(`warning: ${err.message}\n`)
     }
+  } else {
+    log.info('global_install.declined', { package_spec: packageSpec })
   }
 
   if (opts.force || (interactive && await confirm(
     'Continue with this installation anyway? Removing its directory can break capture and CLI commands. [y/N]: '
   ))) {
     opts.stderr.write(`warning: continuing with ${binPath}; keep this installation directory to retain background capture.\n`)
+    logResolvedBin(log, binPath, 'kept_ephemeral', opts.env)
     return { binPath, installed: false, skipped: true }
   }
+  log.error('global_install.durable_bin_required', {
+    [Attr.ERROR_KIND]: failure ? 'global_install_failed' : 'global_install_declined',
+  })
   throw new DurableBinRequiredError(
     (failure ? `${failure}. ` : '') +
     `A durable CLI is required. Run 'npm install -g ${packageSpec}' and retry setup, ` +
@@ -441,6 +522,167 @@ export function findInstalledHypawareBin(env = process.env, platform = process.p
     }
   }
   return undefined
+}
+
+/**
+ * Where the running copy came from, for the onboarding log. Takes the
+ * resolved real path, so a global `hyp` symlink reads as the global package
+ * tree it points into rather than as a bare `bin` directory.
+ *
+ * @param {string} realBinPath
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {'npx' | 'local_node_modules' | 'global' | 'source_checkout'}
+ */
+export function classifyInvocation(realBinPath, env = process.env) {
+  if (isNpxBinPath(realBinPath, env)) return 'npx'
+  if (isEphemeralBinPath(realBinPath, env)) return 'local_node_modules'
+  if (path.resolve(realBinPath).split(path.sep).includes('node_modules')) return 'global'
+  return 'source_checkout'
+}
+
+/** Path segments (lowercased) that mark a Node version manager's tree. */
+const VERSION_MANAGER_SEGMENTS = new Map([
+  ['.nvm', 'nvm'], ['nvm', 'nvm'],
+  ['.fnm', 'fnm'], ['fnm', 'fnm'], ['fnm_multishells', 'fnm'],
+  ['.volta', 'volta'], ['volta', 'volta'],
+  ['.asdf', 'asdf'], ['asdf', 'asdf'],
+])
+
+/**
+ * Which Node version manager, if any, owns a path (a node binary or an npm
+ * prefix). A prefix under one moves whenever the active Node version does,
+ * which is a common reason a global `hyp` stops resolving.
+ *
+ * @param {string | undefined} p
+ * @returns {string | undefined} `nvm`, `fnm`, `volta`, `asdf`, or `none`
+ */
+export function classifyVersionManager(p) {
+  if (!p) return undefined
+  for (const segment of p.split(/[\\/]/)) {
+    const manager = VERSION_MANAGER_SEGMENTS.get(segment.toLowerCase())
+    if (manager) return manager
+  }
+  return 'none'
+}
+
+/**
+ * The `error_kind` for a failed `npm install -g`, from its output.
+ *
+ * @param {string} output npm's stderr (or stdout when stderr is empty)
+ * @returns {string}
+ */
+export function classifyNpmInstallError(output) {
+  if (/\bspawn npm(\.cmd)? ENOENT\b/.test(output)) return 'npm_not_found'
+  if (/\bENOSPC\b|no space left/i.test(output)) return 'npm_disk_full'
+  if (/\b(EACCES|EPERM)\b|permission denied|operation not permitted/i.test(output)) return 'npm_permission'
+  if (/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|E4\d\d|E5\d\d|ERR_SOCKET_TIMEOUT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|CERT_HAS_EXPIRED)\b|socket hang up|network|registry/i.test(output)) {
+    return 'npm_network'
+  }
+  return 'npm_install_failed'
+}
+
+/**
+ * A bounded, credential-scrubbed head of npm's output for the log. npm's
+ * error lines lead with the code and syscall, so the head is the useful end.
+ * Scrubbed before it is cut, so a credential the cut would split is still
+ * whole when it is matched.
+ *
+ * @param {string} output
+ * @param {number} [max]
+ * @returns {string}
+ */
+export function npmOutputExcerpt(output, max = 500) {
+  return redactSecretText(output.trim())
+    // A URL password runs to the last @ before the host, so one holding @ is masked whole.
+    .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
+    .replace(/(_(?:auth|authToken|password)\s*[=:]\s*)\S+/gi, '$1***')
+    .replace(/((?:Bearer|Basic)\s+)\S+/gi, '$1***')
+    .replace(/([?&](?:token|auth|key|npm_token)=)[^\s&#/]+/gi, '$1***')
+    .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, 'npm_***')
+    .slice(0, max)
+}
+
+/**
+ * The npm version from `npm_config_user_agent` (`npm/10.8.2 node/v22...`),
+ * which npm sets for every process it runs, so no spawn is needed.
+ *
+ * @param {string | undefined} userAgent
+ * @returns {string | undefined}
+ */
+export function npmVersionFromUserAgent(userAgent) {
+  return userAgent?.match(/\bnpm\/(\S+)/)?.[1]
+}
+
+/**
+ * Log attributes for an npm global prefix: the path, whether npm can write
+ * where `install -g` puts packages, and the version manager owning it.
+ *
+ * @param {string | undefined} prefix
+ * @param {NodeJS.Platform} platform
+ * @returns {Record<string, unknown>}
+ */
+function describeNpmPrefix(prefix, platform) {
+  if (!prefix) return {}
+  return {
+    npm_global_prefix: prefix,
+    npm_prefix_writable: isPrefixWritable(prefix, platform),
+    npm_prefix_version_manager: classifyVersionManager(prefix),
+  }
+}
+
+/**
+ * Whether npm can write the global package root, falling back to the prefix
+ * itself when that root does not exist yet. `undefined` when neither exists.
+ *
+ * @param {string} prefix
+ * @param {NodeJS.Platform} platform
+ * @returns {boolean | undefined}
+ */
+function isPrefixWritable(prefix, platform) {
+  const root = platform === 'win32' ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules')
+  for (const dir of [root, prefix]) {
+    try {
+      accessSync(dir, fsConstants.W_OK)
+      return true
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') return false
+    }
+  }
+  return undefined
+}
+
+/**
+ * The last step boundary: the bin the daemon will be pointed at, what a bare
+ * `hyp` resolves to on the shell PATH, and whether they are the same file.
+ *
+ * @param {ReturnType<typeof getLogger>} log
+ * @param {string} daemonBin
+ * @param {'already_durable' | 'installed' | 'kept_ephemeral'} outcome
+ * @param {NodeJS.ProcessEnv} env
+ * @param {Record<string, unknown>} [extra]
+ */
+function logResolvedBin(log, daemonBin, outcome, env, extra) {
+  const hypOnPath = findInstalledHypawareBin(env, process.platform, undefined, 'hyp')
+  log.info('global_install.resolved', {
+    outcome,
+    daemon_bin_path: daemonBin,
+    hyp_on_path: hypOnPath !== undefined,
+    hyp_path: hypOnPath,
+    hyp_matches_daemon_bin: hypOnPath !== undefined && isSameBinFile(hypOnPath, daemonBin),
+    ...extra,
+  })
+}
+
+/**
+ * @param {string} p
+ * @returns {string}
+ */
+function realpathOr(p) {
+  try {
+    return realpathSync(p)
+  } catch {
+    return p
+  }
 }
 
 /**
