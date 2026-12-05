@@ -8,6 +8,7 @@ import process from 'node:process'
 import { isTty } from './stdio.js'
 import { fileURLToPath } from 'node:url'
 import { Attr, getLogger, withSpan } from '../observability/index.js'
+import { redactSecretText } from '../secret_rules.js'
 
 /**
  * @import { CommandResult, CommandRunner, DurableBinResult } from '../../../src/core/cli/types.js'
@@ -591,7 +592,7 @@ export function classifyNpmInstallError(output) {
  * @returns {string}
  */
 export function npmOutputExcerpt(output, max = 500) {
-  return output.trim()
+  return redactSecretText(output.trim())
     // A URL password runs to the last @ before the host, so one holding @ is masked whole.
     .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
     .replace(/(_(?:auth|authToken|password)\s*[=:]\s*)\S+/gi, '$1***')

@@ -49,9 +49,10 @@ test('npmOutputExcerpt is bounded and scrubs credentials', () => {
     'GET https://user:s3cret@registry.example.com/hypaware\n'
     + '//registry.npmjs.org/:_authToken=abc123\n'
     + 'Authorization: Bearer tok456\n'
-    + 'token npm_abcdefghijklmnopqrstuvwxyz0123456789'
+    + 'token npm_abcdefghijklmnopqrstuvwxyz0123456789\n'
+    + 'GET https://registry.example.com/x?apikey=keyvalue789 403'
   )
-  for (const secret of ['s3cret', 'abc123', 'tok456', 'abcdefghijklmnopqrstuvwxyz']) {
+  for (const secret of ['s3cret', 'abc123', 'tok456', 'abcdefghijklmnopqrstuvwxyz', 'keyvalue789']) {
     assert.ok(!scrubbed.includes(secret), `${secret} is scrubbed`)
   }
 })
