@@ -562,10 +562,12 @@ has one of these shapes is kept too, such as a single word, a host name or an
 access key ID; HypAware does not log such a value as an error today. Any other
 error text, which can quote the file or input the command failed on, is written
 as `[dropped: <class>]`, where `<class>` is the error's type, or `error text`
-when none was recorded. The one exception is the excerpt of npm's output that a
-failed global install logs, which is kept after HypAware masks credentials in
-it. The file is created 0600 in a 0700 directory, and HypAware never sends it
-anywhere; it leaves your machine only if you send it yourself. When a command
+when none was recorded. There are two exceptions, each kept after HypAware masks
+credentials in it and cuts it to 500 characters: the excerpt of npm's output
+that a failed global install logs, and the excerpt of the output of a failed
+call to the service manager that runs the daemon (launchctl, systemctl or
+schtasks). The file is created 0600 in a 0700 directory, and HypAware never
+sends it anywhere; it leaves your machine only if you send it yourself. When a command
 starts and the file is past 10 MB, it is renamed to `cli.log.1`, replacing the
 previous one. Each command writes at most 10 MB, so the two stay near 20 MB
 unless several long-running commands, such as `hyp mcp serve`, write at once.
