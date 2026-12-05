@@ -545,7 +545,19 @@ HypAware's operational diagnostics are separate from product telemetry:
   `~/.hyp/hypaware/dev-telemetry/`.
 - Without that setting, an inherited `OTEL_EXPORTER_OTLP_ENDPOINT` sends those
   diagnostics to the configured endpoint.
-- With neither setting, those diagnostic providers do not record or export data.
+- With neither setting, those diagnostic providers do not record or export
+  data, apart from the CLI log described next.
+
+Every `hyp` command except the daemon and the client hooks also writes its own
+diagnostics to a local file, `~/.hyp/hypaware/logs/cli.log`, whatever these
+settings are. Each line is one JSON object: an event or span name, a span's
+duration and status, the command name (never its other arguments), the process
+ID, and the attributes the command emitted, such as file names, sizes, and
+session IDs during a history import. It never holds credentials, prompt
+content, or the text of a SQL query, and spans under 100 ms that did not fail
+are left out. The file is created 0600 in a 0700 directory and is never sent
+anywhere. When a command starts and the file is past 10 MB, it is renamed to
+`cli.log.1`, replacing the previous one, so the two stay near 20 MB.
 
 These diagnostics use component, operation, and status attributes. They are
 designed to exclude credentials and raw prompt content. Service output logs are
