@@ -501,6 +501,11 @@ moving and which file it is on:
 tail -f ~/.hyp/hypaware/logs/cli.log
 ```
 
+A command that fails writes its error to `cli.log` as `[dropped: <class>]`, for
+example `[dropped: ClaudeSettingsError]` for a malformed Claude Code settings
+file, because the message can quote what the command read. The full message is
+the one the command printed in your terminal; run the command again to see it.
+
 On Windows, the Scheduled Task does not capture the daemon's output, so there
 is no `daemon.out.log` or `daemon.err.log`; `daemon.log` is still written.
 Run `hyp daemon status` to see whether the daemon is running. To check the

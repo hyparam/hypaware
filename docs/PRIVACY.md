@@ -555,12 +555,18 @@ duration and status, the command name (never its other arguments), the process
 ID, and the attributes the command emitted, such as file names, sizes, and
 session IDs during a history import. It never holds credentials, prompt
 content, or the text of a SQL query, and spans under 100 ms that did not fail
-are left out. The file is created 0600 in a 0700 directory, and HypAware never
-sends it anywhere; it leaves your machine only if you send it yourself. When a
-command starts and the file is past 10 MB, it is renamed to `cli.log.1`,
-replacing the previous one. Each command writes at most 10 MB, so the two stay
-near 20 MB unless several long-running commands, such as `hyp mcp serve`, write
-at once.
+are left out. An error's message is kept only when it is one of HypAware's own
+short forms: `exit` and a number, an error code such as `ECONNREFUSED`, or one
+lowercase word or identifier such as `lock_write_error`. Any other error text,
+which can quote the file or input the command failed on, is written as
+`[dropped: <class>]`, where `<class>` is the error's type, or `error text` when
+none was recorded. The one exception is the excerpt of npm's output that a
+failed global install logs, which is kept after HypAware masks credentials in
+it. The file is created 0600 in a 0700 directory, and HypAware never sends it
+anywhere; it leaves your machine only if you send it yourself. When a command
+starts and the file is past 10 MB, it is renamed to `cli.log.1`, replacing the
+previous one. Each command writes at most 10 MB, so the two stay near 20 MB
+unless several long-running commands, such as `hyp mcp serve`, write at once.
 
 These diagnostics use component, operation, and status attributes. They are
 designed to exclude credentials and raw prompt content. Service output logs are
