@@ -83,8 +83,9 @@ file name (the session id) and its size are enough to find it on the machine.
 
 The file is diagnostics, not a record of use. Attributes that carry what a
 person typed rather than what the program did are dropped before a line is
-written; today that is the text of a SQL query (`sql_truncated`). Dev
-telemetry and OTLP still receive them.
+written; today that is the text of a SQL query (`sql_truncated`), and the status
+message of a failed query, which quotes the SQL around the error (its
+`error_kind` stays). Dev telemetry and OTLP still receive them.
 
 ### Never the first write {#never-the-first-write}
 

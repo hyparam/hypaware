@@ -18,6 +18,8 @@ export const CLI_LOG_MIN_SPAN_MS = 100
  * The file is diagnostics; the text of a query stays out of it.
  */
 const CONTENT_ATTRIBUTES = new Set(['sql_truncated'])
+// A failed query's status message quotes the SQL around the error.
+const CONTENT_STATUS_SPANS = new Set(['query.execute_sql'])
 
 /**
  * @param {Record<string, unknown>} attributes
@@ -164,7 +166,7 @@ export class CliLogSpanExporter {
         name: span.name,
         duration_ms: Math.round(durationMs),
         status: span.status.code === 2 ? 'failed' : span.status.code === 1 ? 'ok' : 'unset',
-        ...(span.status.message ? { status_message: span.status.message } : {}),
+        ...(span.status.message && !CONTENT_STATUS_SPANS.has(span.name) ? { status_message: span.status.message } : {}),
         attributes: withoutContent(span.attributes),
       })
     }

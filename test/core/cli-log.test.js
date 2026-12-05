@@ -165,15 +165,20 @@ test('fast spans and query text stay out of the file; slow or failed spans stay 
       span('manifest.load', 2, 1, {}),
       span('query.execute_sql', 250, 1, { sql_truncated: 'select secret_term', refresh_mode: 'auto' }),
       span('backfill.write', 3, 2, {}),
+      { ...span('query.execute_sql', 5, 2, { error_kind: 'parse' }), status: { code: 2, message: "near: ...text = 'zebrasecret' and" } },
     ])
     new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
       hrTime: [100, 0], severityNumber: 9, body: 'query.done', attributes: { sql_truncated: 'select x', rows: 3 },
     })])
     file.close()
     const written = lines(filePath)
-    assert.deepEqual(written.map((l) => l.name ?? l.event), ['query.execute_sql', 'backfill.write', 'query.done'])
+    assert.deepEqual(written.map((l) => l.name ?? l.event), ['query.execute_sql', 'backfill.write', 'query.execute_sql', 'query.done'])
     assert.deepEqual(written[0].attributes, { refresh_mode: 'auto' })
-    assert.deepEqual(written[2].attributes, { rows: 3 })
+    assert.deepEqual(written[2].attributes, { error_kind: 'parse' })
+    assert.equal(written[2].status, 'failed')
+    assert.equal('status_message' in written[2], false)
+    assert.deepEqual(written[3].attributes, { rows: 3 })
+    assert.equal(fs.readFileSync(filePath, 'utf8').includes('zebrasecret'), false)
     assert.equal(fs.readFileSync(filePath, 'utf8').includes('secret_term'), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
