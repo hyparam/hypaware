@@ -53,6 +53,21 @@ test('stderrExcerpt collapses whitespace and caps the length', () => {
   assert.equal(stderrExcerpt('abcdef', 3), 'abc...')
 })
 
+test('stderrExcerpt masks credentials a unit or plist line echoes', () => {
+  const out = stderrExcerpt(
+    'Failed: Environment=HYP_REMOTE_TOKEN=abc123short\n'
+    + '<key>HYP_REMOTE_TOKEN</key><string>plistsecret</string>\n'
+    + 'fetch https://user:p@ss@registry.example.com/x\n'
+    + 'ghp_' + 'a1B2'.repeat(9)
+  )
+  for (const secret of ['abc123short', 'plistsecret', 'p@ss', 'a1B2a1B2']) {
+    assert.ok(!out.includes(secret), `${secret} is masked`)
+  }
+  assert.ok(out.includes('HYP_REMOTE_TOKEN='), 'the variable name stays for diagnosis')
+  const split = stderrExcerpt('x'.repeat(490) + ' HYP_REMOTE_TOKEN=' + 'Q'.repeat(40), 500)
+  assert.ok(!split.includes('QQQQ'), 'masked before the cut')
+})
+
 test('classifyServiceFailure names launchd and systemd environment failures', () => {
   assert.equal(classifyServiceFailure('launchctl', 5, 'Bootstrap failed: 5: Input/output error'), 'launchd_io_error')
   assert.equal(classifyServiceFailure('launchctl', 1, 'Load failed: 1: Operation not permitted'), 'launchd_not_permitted')

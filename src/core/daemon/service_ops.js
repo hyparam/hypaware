@@ -7,6 +7,7 @@ import path from 'node:path'
 import process from 'node:process'
 
 import { getLogger } from '../observability/index.js'
+import { redactSecretText } from '../secret_rules.js'
 import { atomicWriteFileSync } from '../util/fs_atomic.js'
 
 /**
@@ -355,14 +356,22 @@ export const STDERR_EXCERPT_MAX_CHARS = 500
 
 /**
  * A service manager's output squeezed onto one bounded line for a log
- * attribute: whitespace collapsed, capped at `max` characters.
+ * attribute: whitespace collapsed, secrets masked, capped at `max`
+ * characters. A unit or plist line it echoes can carry an env value such as
+ * `HYP_REMOTE_TOKEN=...`, so it is scrubbed before it is cut, while a
+ * credential is still whole.
  *
  * @param {string | undefined} text
  * @param {number} [max]
  * @returns {string}
  */
 export function stderrExcerpt(text, max = STDERR_EXCERPT_MAX_CHARS) {
-  const flat = (text || '').trim().replace(/\s+/g, ' ')
+  const flat = redactSecretText((text || '').trim().replace(/\s+/g, ' '))
+    // A URL password runs to the last @ before the host.
+    .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
+    // An env value whose name says it is a credential, as a unit line or a plist pair.
+    .replace(/(\b[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AUTH)[A-Z0-9_]*=)[^\s"']+/g, '$1***')
+    .replace(/(<key>[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AUTH)[A-Za-z0-9_]*<\/key>\s*<string>)[^<]*/g, '$1***')
   return flat.length > max ? `${flat.slice(0, max)}...` : flat
 }
 
