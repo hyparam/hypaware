@@ -1316,14 +1316,38 @@ export async function waitForProxyCaBeforeAttach({ config, env, stderr, waitForC
 
   const governing = centralGateway
     ?? (config.plugins ?? []).find((p) => p.name === GATEWAY_PLUGIN)
-  if (governing?.config?.proxy_mode !== true) return { waited: false, ready: false }
+  if (governing?.config?.proxy_mode !== true) {
+    getLogger('walkthrough').info('walkthrough.proxy_ca_wait', {
+      [Attr.COMPONENT]: 'walkthrough',
+      [Attr.OPERATION]: 'walkthrough.proxy_ca_wait',
+      outcome: 'skipped',
+      reason: 'proxy_mode_off',
+      exit_status: 'skipped',
+    })
+    return { waited: false, ready: false }
+  }
 
   const waitFn = waitForCaFn ?? waitForLocalCa
+  const startedAt = Date.now()
   const caWait = await waitFn({
     stateRoot,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   })
-  if (!caWait.ready) {
+  const caFields = {
+    [Attr.COMPONENT]: 'walkthrough',
+    [Attr.OPERATION]: 'walkthrough.proxy_ca_wait',
+    waited_ms: Date.now() - startedAt,
+    governed_by: centralGateway ? 'central' : 'local',
+  }
+  if (caWait.ready) {
+    getLogger('walkthrough').info('walkthrough.proxy_ca_wait', { ...caFields, outcome: 'ready', exit_status: 'ok' })
+  } else {
+    getLogger('walkthrough').warn('walkthrough.proxy_ca_wait', {
+      ...caFields,
+      outcome: 'timeout',
+      error_kind: 'proxy_ca_not_minted',
+      exit_status: 'degraded',
+    })
     stderr.write(
       'warning: the daemon did not mint the proxy CA in time; clients may attach by ' +
       "base URL. Re-run 'hyp client attach <client>' once the daemon is up to switch them.\n"

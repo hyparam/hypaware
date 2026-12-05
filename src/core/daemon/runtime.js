@@ -29,6 +29,7 @@ import { materializeSinks } from '../sinks/materialize.js'
 import { sanitizeLabel } from '../util/json_util.js'
 import { createBackfillSweepDriver } from './backfill_sweep.js'
 import { BOOT_FAILED_WARNING_PREFIX, MAX_ACTIVATION_MESSAGE_CHARS, SINK_MATERIALIZE_FAILED_WARNING_PREFIX, recordFailedPlugins } from './boot_failure.js'
+import { addressInUse, probePortOwner } from './port_owner.js'
 import {
   clearControlRequests,
   watchControlRequests,
@@ -1879,10 +1880,18 @@ async function startConfiguredSources({ runtime, log, fileLog }) {
       })
     } catch (err) {
       const message = describeSourceStartError(err, name)
+      // A listener source (the OTLP receiver) that lost its port: name the
+      // port and, best-effort, its holder, the same one bounded probe the
+      // gateway's own boot failure makes.
+      const inUse = addressInUse(err)
+      const owner = inUse && inUse.port > 0 ? await probePortOwner(inUse.port, { host: inUse.host }) : undefined
       fileLog.error('daemon.source_start_failed', {
         source: name,
         plugin,
         message,
+        ...(inUse
+          ? { error_kind: 'port_in_use', port: inUse.port || undefined, owner_pid: owner?.pid, owner_executable: owner?.executable }
+          : {}),
       })
       snapshots.push({
         name,
