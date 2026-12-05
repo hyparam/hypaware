@@ -1595,10 +1595,12 @@ export async function runPickerFinale(args) {
     for (const client of clientsPicked) {
       if (notRecording.has(client)) {
         summary.attach.push({ client, dryRun, ok: true, skipped: true, notRecording: true })
+        logAttachOutcome(client, 'detached', dryRun)
         continue
       }
       if (args.skipAttachClients?.has(client)) {
         summary.attach.push({ client, dryRun, ok: true, skipped: true })
+        logAttachOutcome(client, 'already_attached', dryRun)
         continue
       }
       const failedOwner = failedOwners.get(client)
@@ -1607,6 +1609,7 @@ export async function runPickerFinale(args) {
       // @ref LLP 0522#decision [implements]: a client whose owner threw is a failed attach, not an adapterless skip
       if (failedOwner) {
         reportFailedOwnerAttach({ client, owner: failedOwner, dryRun, stderr, summary })
+        logAttachOutcome(client, 'owner_failed', dryRun)
         continue
       }
       // The preflight already said why and how to retry; attaching would
@@ -1614,6 +1617,7 @@ export async function runPickerFinale(args) {
       // @ref LLP 0532#refusal [implements]: a refused client is not attached, and the rest of the run goes on
       if (args.preflightRefused?.has(client)) {
         summary.attach.push({ client, dryRun, ok: false })
+        logAttachOutcome(client, 'preflight_refused', dryRun)
         continue
       }
       const adapter = resolveAdapter(client)
@@ -1626,6 +1630,7 @@ export async function runPickerFinale(args) {
         // was taken out above.
         // @ref LLP 0180#decision [implements]: an adapterless client contribution skips the attach lane as not applicable
         summary.attach.push({ client, dryRun, ok: true, noAdapter: true })
+        logAttachOutcome(client, 'no_adapter', dryRun)
         continue
       }
       // The walkthrough attaches before the finale restarts the daemon, so the
@@ -1656,16 +1661,19 @@ export async function runPickerFinale(args) {
         })
         if (dryRun) {
           summary.attach.push({ client, dryRun, ok: true })
+          logAttachOutcome(client, 'attached', dryRun)
         } else {
           // @ref LLP 0474#routes [implements]: a probe-less Ollama attach is a next-launch recipe, not a changed running client
           // @ref LLP 0548#onboarding: LangGraph setup must show the application callback recipe
           if (client === 'ollama' || client === 'langgraph') {
             stdout.write(report)
             summary.attach.push({ client, dryRun, ok: true })
+            logAttachOutcome(client, 'attached', dryRun)
             continue
           }
           const outcome = attachReportOutcome(report)
           summary.attach.push({ client, dryRun, ok: outcome.applied })
+          logAttachOutcome(client, outcome.applied ? 'attached' : 'not_applied', dryRun)
           const name = label(client)
           if (outcome.applied) {
             stdout.write(outcome.restart
@@ -1678,6 +1686,7 @@ export async function runPickerFinale(args) {
         const message = err instanceof Error ? err.message : String(err)
         stderr.write(`attach ${client} failed: ${message}\n`)
         summary.attach.push({ client, dryRun, ok: false })
+        logAttachOutcome(client, 'attach_failed', dryRun, err)
       }
     }
   }
@@ -2522,6 +2531,37 @@ function failedClientOwners(clientsPicked, activations) {
     })
   }
   return failed
+}
+
+/**
+ * The setup finale's attach decision for one client, one line each, so a
+ * customer's onboarding can be read back from the log: which clients were
+ * attached, and for each one that was not, which existing path skipped or
+ * failed it. A failure logs the error's class and code, never its message,
+ * which can quote a settings file.
+ *
+ * @param {string} client
+ * @param {'detached' | 'already_attached' | 'owner_failed' | 'preflight_refused' | 'no_adapter' | 'attached' | 'not_applied' | 'attach_failed'} reason
+ * @param {boolean} dryRun
+ * @param {unknown} [err]
+ */
+function logAttachOutcome(client, reason, dryRun, err) {
+  const failed = reason === 'owner_failed' || reason === 'preflight_refused' || reason === 'not_applied' || reason === 'attach_failed'
+  const code = /** @type {{ code?: unknown }} */ (err ?? {}).code
+  const attrs = {
+    [Attr.COMPONENT]: 'walkthrough',
+    [Attr.OPERATION]: 'client.attach',
+    [Attr.STATUS]: failed ? 'failed' : 'ok',
+    hyp_client: client,
+    reason,
+    dry_run: dryRun,
+    ...(err !== undefined
+      ? { [Attr.ERROR_KIND]: typeof code === 'string' ? code : err instanceof Error ? err.name : 'unknown' }
+      : {}),
+  }
+  const log = getLogger('walkthrough')
+  if (failed) log.warn('walkthrough.attach_outcome', attrs)
+  else log.info('walkthrough.attach_outcome', attrs)
 }
 
 /**

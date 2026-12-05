@@ -22,7 +22,7 @@ import { isIpLiteralHost } from '../../../../src/core/tls/x509.js'
 import { compileConfig, compileUpstreams, FALLBACK_LISTEN } from './config.js'
 import { createControlHandler } from '../../../../src/core/control/session_ignore.js'
 import { AI_GATEWAY_SCHEMA_COLUMNS, aiGatewayTablePath, DATASET_NAME } from './dataset.js'
-import { createEntrypointActivity, createCaptureOutcomes } from './entrypoint_activity.js'
+import { createEntrypointActivity, createCaptureOutcomes, createFirstRequestGuard } from './entrypoint_activity.js'
 import { createAiGatewayMessageProjector, rollbackAiGatewayStateJournal } from './message_projector.js'
 import { createChainedAgent, startProxy } from './proxy.js'
 import { sessionIgnoreLoadError } from '../../../../src/core/control/session_ignore_store.js'
@@ -55,7 +55,7 @@ export function createStartSource(state) {
    * @returns {Promise<StartedSource>}
    */
   return async function startAiGatewaySource(ctx) {
-    /** @type {{ rowsWritten: number, exchangeBytes: number, lastError: string | undefined, listenFallbackFrom: string | undefined, interception: { fingerprint: string, hosts: string[], caHosts: string[], notAfter: string, certPath: string } | undefined, interceptionError: string | undefined, entrypoints: ReturnType<typeof createEntrypointActivity>, recording?: { generation: string, recording: boolean } }} */
+    /** @type {{ rowsWritten: number, exchangeBytes: number, lastError: string | undefined, listenFallbackFrom: string | undefined, interception: { fingerprint: string, hosts: string[], caHosts: string[], notAfter: string, certPath: string } | undefined, interceptionError: string | undefined, entrypoints: ReturnType<typeof createEntrypointActivity>, firstRequests: ReturnType<typeof createFirstRequestGuard>, recording?: { generation: string, recording: boolean } }} */
     const liveState = {
       rowsWritten: 0,
       exchangeBytes: 0,
@@ -70,6 +70,7 @@ export function createStartSource(state) {
       // config reload (which tears the listener down and builds a fresh
       // recorder) does not erase what this daemon has already seen.
       entrypoints: createEntrypointActivity(),
+      firstRequests: createFirstRequestGuard(),
     }
 
     // `undefined` when the compiled routing table is empty: the source idles
@@ -223,7 +224,7 @@ export function createStartSource(state) {
  *
  * @param {PluginActivationContext} ctx
  * @param {GatewayState} state
- * @param {{ rowsWritten: number, exchangeBytes: number, lastError: string | undefined, listenFallbackFrom: string | undefined, interception: { fingerprint: string, hosts: string[], caHosts: string[], notAfter: string, certPath: string } | undefined, interceptionError: string | undefined, entrypoints: ReturnType<typeof createEntrypointActivity>, recording?: { generation: string, recording: boolean } }} liveState
+ * @param {{ rowsWritten: number, exchangeBytes: number, lastError: string | undefined, listenFallbackFrom: string | undefined, interception: { fingerprint: string, hosts: string[], caHosts: string[], notAfter: string, certPath: string } | undefined, interceptionError: string | undefined, entrypoints: ReturnType<typeof createEntrypointActivity>, firstRequests: ReturnType<typeof createFirstRequestGuard>, recording?: { generation: string, recording: boolean } }} liveState
  * @returns {Promise<StartedProxy | undefined>}
  */
 async function launchListener(ctx, state, liveState) {
@@ -435,6 +436,20 @@ async function launchListener(ctx, state, liveState) {
         rows_written: messageRows.length,
         ...(devRunId ? { [Attr.DEV_RUN_ID]: devRunId } : {}),
       })
+      // One line per client per daemon process proving capture reached this
+      // gateway after onboarding. A failing status is logged too: a first
+      // request that came back 401 is exactly what onboarding needs to see.
+      const clientName = typeof messageRows[0]?.client_name === 'string' ? messageRows[0].client_name : undefined
+      if (liveState.firstRequests.claim(clientName ?? `upstream:${row.upstream}`)) {
+        ctx.log.info('gateway.first_request', {
+          [Attr.PLUGIN]: PLUGIN_NAME,
+          hyp_client: clientName ?? null,
+          upstream: row.upstream,
+          provider: row.provider ?? null,
+          status_code: row.status_code ?? 0,
+          rows_written: messageRows.length,
+        })
+      }
     } catch (err) {
       if (!appended) rollbackAiGatewayStateJournal(journal)
       const message = err instanceof Error ? err.message : String(err)

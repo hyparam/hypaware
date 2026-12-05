@@ -27,6 +27,7 @@ import {
   previewOverrideWarnings,
 } from './settings.js'
 import { claudeVersionPreflight, resolveClaudeCodeVersion } from './claude_version.js'
+import { classifyClaudeAttachEnv, jsonParseErrorPosition, probeClaudeManagedSettings } from './attach_diagnostics.js'
 import { anthropicUpstreamPreset, createClaudeExchangeProjector } from './projector.js'
 import { createClaudeBackfillProvider } from './backfill.js'
 import { createClaudeSettlementEnricher } from './settle.js'
@@ -430,6 +431,7 @@ export async function activate(ctx) {
                   : {}),
               })
             }
+            await logAttachEnvironment(logger, ctx.env, settingsPath)
             span.setAttribute('status', 'ok')
             span.setAttribute('restored', false)
             span.setAttribute('malformed_blocks_repaired', malformedWarnings.length)
@@ -471,6 +473,19 @@ export async function activate(ctx) {
           } catch (err) {
             span.setAttribute('status', 'failed')
             span.setAttribute('restored', false)
+            const code = /** @type {{ code?: unknown }} */ (err)?.code
+            if (code === 'MALFORMED_JSON' || code === 'JSONC' || code === 'NOT_AN_OBJECT') {
+              // Path and parse position only: the message can quote the file,
+              // and the file holds API keys.
+              logger.warn('client.attach.settings_unparseable', {
+                hyp_plugin: PLUGIN_NAME,
+                hyp_client: CLIENT_NAME,
+                [Attr.ERROR_KIND]: 'settings_unparseable',
+                settings_path: settingsPath,
+                parse_code: code,
+                ...jsonParseErrorPosition(/** @type {{ cause?: unknown }} */ (err).cause),
+              })
+            }
             throw err
           }
         },
@@ -881,6 +896,36 @@ export async function unwindProxyLaunchdEnv({
         'run `launchctl unsetenv NODE_USE_SYSTEM_CA` by hand',
       ],
     }
+  }
+}
+
+/**
+ * Log the environment a successful attach ran in: the inference route as
+ * context, and a WARN with its own `error_kind` for each condition that can
+ * leave Claude Code attached while its events go somewhere else (enterprise
+ * managed settings outranking the user file, a per-signal OTLP endpoint in
+ * the shell). Never values, only presence, flags and a host name.
+ *
+ * @param {ReturnType<typeof getLogger>} logger
+ * @param {Record<string, string | undefined>} env
+ * @param {string} settingsPath
+ */
+async function logAttachEnvironment(logger, env, settingsPath) {
+  const managed = await probeClaudeManagedSettings(process.platform)
+  const { routing, findings } = classifyClaudeAttachEnv(env, { managedSettingsPresent: managed.present })
+  logger.info('client.attach.environment', {
+    hyp_plugin: PLUGIN_NAME,
+    hyp_client: CLIENT_NAME,
+    settings_path: settingsPath,
+    ...routing,
+  })
+  for (const finding of findings) {
+    logger.warn('client.attach.capture_at_risk', {
+      hyp_plugin: PLUGIN_NAME,
+      hyp_client: CLIENT_NAME,
+      ...finding,
+      ...(finding.error_kind === 'managed_settings_present' ? { managed_settings_path: managed.path ?? null } : {}),
+    })
   }
 }
 

@@ -113,6 +113,34 @@ export function createEntrypointActivity(options = {}) {
   }
 }
 
+/**
+ * Remember which clients this daemon has already logged a first request
+ * for, so `gateway.first_request` fires once per client per process: the
+ * one line that proves capture works after onboarding, without logging
+ * every request. Keys come from the projector's `client_name` (or the
+ * upstream name when nothing projected), a small fixed vocabulary, and the
+ * cap keeps the set bounded even if a key ever came off the wire.
+ *
+ * @param {number} [max]
+ */
+export function createFirstRequestGuard(max = MAX_TRACKED_ENTRYPOINTS) {
+  /** @type {Set<string>} */
+  const seen = new Set()
+  return {
+    /**
+     * True exactly once per key, and never after the cap is reached.
+     *
+     * @param {string} key
+     * @returns {boolean}
+     */
+    claim(key) {
+      if (seen.has(key) || seen.size >= max) return false
+      seen.add(key)
+      return true
+    },
+  }
+}
+
 export const CAPTURE_REASONS = Object.freeze([
   'text', 'media_omitted', 'load_unload', 'session_ignored', 'invalid_request', 'unsupported_shape',
   'invalid_response', 'malformed_stream', 'trailing_record', 'missing_terminal', 'transport_error',
