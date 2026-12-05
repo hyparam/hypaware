@@ -251,3 +251,38 @@ test('a real failing command with a secret in a malformed settings file leaves n
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('error text is matched by the field name suffix, nested values included, and a self-scrubbed field is kept', () => {
+  const { dir, filePath } = stage()
+  try {
+    const file = new CliLogFile({ filePath, command: 'query' })
+    new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
+      hrTime: [100, 0], severityNumber: 13, severityText: 'WARN', body: 'query.refresh_failed',
+      attributes: {
+        refresh_first_failure: `Error: cannot read /home/u/data/org=acme/x.parquet near 'PLANTED-A'`,
+        lastError: 'TypeError: PLANTED-B is not a function',
+        detail: { files: [{ path: '/x', error: 'SyntaxError: "PLANTED-C" is not valid JSON' }], kind: 'refresh_failed' },
+        stderr_excerpt: 'npm error code E404 npm error 404 Not Found - GET https://registry.example/x',
+        error_kind: 'refresh_failed',
+        flush_reason: 'backfill:claude',
+        hyp_reason: 'boot-already-confirmed',
+        is_error: true,
+      },
+    })])
+    file.close()
+    const text = fs.readFileSync(filePath, 'utf8')
+    for (const planted of ['PLANTED-A', 'PLANTED-B', 'PLANTED-C']) assert.equal(text.includes(planted), false, planted)
+    const attrs = lines(filePath)[0].attributes
+    assert.equal(attrs.refresh_first_failure, '[dropped: error text]')
+    assert.equal(attrs.lastError, '[dropped: TypeError]')
+    assert.deepEqual(attrs.detail, { files: [{ path: '[dropped: error text]', error: '[dropped: SyntaxError]' }], kind: 'refresh_failed' })
+    // `npmOutputExcerpt` scrubbed it where it was made (hyparam/hypaware#3125).
+    assert.equal(attrs.stderr_excerpt, 'npm error code E404 npm error 404 Not Found - GET https://registry.example/x')
+    assert.equal(attrs.error_kind, 'refresh_failed')
+    assert.equal(attrs.flush_reason, 'backfill:claude')
+    assert.equal(attrs.hyp_reason, 'boot-already-confirmed')
+    assert.equal(attrs.is_error, true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -20,30 +20,56 @@ export const CLI_LOG_MIN_SPAN_MS = 100
 const CONTENT_ATTRIBUTES = new Set(['sql_truncated'])
 
 /**
- * Attributes that carry an error's text (`err.message`, `String(err)`, a
- * child's stderr). Their value is kept only when it is one of our own fixed
- * forms (see {@link isOwnFixedText}); otherwise only the error's class is.
+ * The last word of an attribute name that marks it as error text
+ * (`err.message`, `String(err)`, a child's output): `message`,
+ * `read_error`, `refresh_first_failure`, `lastError`, `stderr_excerpt`. Such
+ * a value, and every string nested inside it, is kept only when it is one
+ * of our own fixed forms (see {@link isOwnFixedText}); otherwise only the
+ * error's class is. By name suffix, so a new field named like error text
+ * starts safe.
  */
-const ERROR_TEXT_ATTRIBUTES = new Set(['message', 'error', 'error_message', 'reason', 'detail', 'stderr', 'failure', 'read_error', 'cause'])
+const ERROR_TEXT_SUFFIXES = ['message', 'msg', 'error', 'errors', 'failure', 'failures', 'reason', 'detail', 'details', 'stderr', 'stdout', 'cause', 'excerpt']
+
+/**
+ * Error-text fields that carry their own scrub and are written as they are.
+ * `stderr_excerpt` is npm's output from a failed global install, cut to 500
+ * characters after `npmOutputExcerpt` masks credentials in it (hyparam/hypaware#3125,
+ * with that PR's two stated limits); dropping it would leave the install
+ * failure it exists for unexplained. Add a field here only with the same:
+ * a scrub of its own, written next to where the value is made.
+ */
+const SELF_SCRUBBED_FIELDS = new Set(['stderr_excerpt'])
+
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
+function isErrorTextKey(key) {
+  if (SELF_SCRUBBED_FIELDS.has(key)) return false
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[_.-]/)
+  return ERROR_TEXT_SUFFIXES.includes(words[words.length - 1])
+}
 
 /**
  * Whether a status message or error text is one of our own fixed forms, safe
  * to write as is: a command's `exit <n>`, an error code (`ECONNREFUSED`,
- * `MALFORMED_JSON`), or a lowercase kind (`lock_write_error`, `failed`). An
- * error's own message is none of these: it can quote what it failed on (a
- * JSON parse error quotes the file around the error, a query error the
- * names in the query), so it never reaches the file. A sentence of our own
- * is dropped too, since a sentence of lowercase words can as easily carry a
- * name someone typed.
+ * `MALFORMED_JSON`), or a lowercase kind (`lock_write_error`, `failed`,
+ * `backfill:claude`, `boot-already-confirmed`). An error's own message is
+ * none of these: it can quote what it failed on (a JSON parse error quotes
+ * the file around the error, a query error the names in the query), so it
+ * never reaches the file. A sentence of our own is dropped too, since a
+ * sentence of lowercase words can as easily carry a name someone typed.
+ * Known limit: a whole value shaped like one of our codes (one lowercase
+ * word, a hex or base32 string, an AWS key id) passes.
  *
- * @ref LLP 0638#no-content [implements]: by rule, so a new span or field starts safe
+ * @ref LLP 0638#no-content [implements]: a failed span's status, and any field named like error text, keep only our own fixed forms
  * @param {string} text
  * @returns {boolean}
  */
 export function isOwnFixedText(text) {
   return /^exit -?\d{1,3}$/.test(text)
     || /^[A-Z][A-Z0-9_]{1,63}$/.test(text)
-    || /^[a-z][a-z0-9_]{0,63}$/.test(text)
+    || /^[a-z][a-z0-9_.:-]{0,63}$/.test(text)
 }
 
 /**
@@ -59,12 +85,23 @@ function leadingErrorClass(text) {
 }
 
 /**
+ * An error-text value as the file may hold it: every string in it, however
+ * deeply it sits in an object or array, is kept only when it is one of our
+ * own fixed forms.
+ *
  * @param {unknown} value
+ * @param {number} [depth]
  * @returns {unknown}
  */
-function safeErrorText(value) {
-  if (typeof value !== 'string' || isOwnFixedText(value)) return value
-  return `[dropped: ${leadingErrorClass(value) ?? 'error text'}]`
+function safeErrorText(value, depth = 0) {
+  if (typeof value === 'string') return isOwnFixedText(value) ? value : `[dropped: ${leadingErrorClass(value) ?? 'error text'}]`
+  if (value === null || typeof value !== 'object') return value
+  if (depth >= 6) return '[dropped: nested]'
+  if (Array.isArray(value)) return value.map((item) => safeErrorText(item, depth + 1))
+  /** @type {Record<string, unknown>} */
+  const out = {}
+  for (const [key, item] of Object.entries(value)) out[key] = safeErrorText(item, depth + 1)
+  return out
 }
 
 /**
@@ -76,7 +113,7 @@ function withoutContent(attributes) {
   const out = {}
   for (const [key, value] of Object.entries(attributes)) {
     if (CONTENT_ATTRIBUTES.has(key)) continue
-    out[key] = ERROR_TEXT_ATTRIBUTES.has(key) ? safeErrorText(value) : value
+    out[key] = isErrorTextKey(key) ? safeErrorText(value) : value
   }
   return out
 }
