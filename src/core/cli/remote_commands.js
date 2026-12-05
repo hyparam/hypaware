@@ -38,7 +38,7 @@ import { NO_FETCH_MESSAGE, describeRefreshError, exchangeServiceToken, expiryTim
 import { hasServiceTokenPrefix, isServiceTokenShape } from '../remote/service_token.js'
 import { machineIdPath, machineName, readOrCreateMachineId } from '../remote/machine_identity.js'
 import { Attr, getLogger, markSpanStatus, withSpan } from '../observability/index.js'
-import { hostOf, netErrorKind } from '../remote/net_diag.js'
+import { hostOf, netErrorKind, safeErrorKind } from '../remote/net_diag.js'
 import { readCentralEnrollment, seedLoginGateway } from '../remote/gateway_seed.js'
 import { enrollCentralSink } from '../commands/central.js'
 import { DURABLE_HINT } from '../commands/local_only.js'
@@ -1072,14 +1072,14 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   } catch (err) {
     const callbackError = /** @type {any} */ (err)?.callbackError
     const kind = /** @type {any} */ (err)?.kind
-    // `kind` and `callbackError` are already bounded, log-safe codes (the
-    // poller sanitizes the server's refusal); anything else is named by its
-    // error code alone, never its message.
+    // A server's refusal can be free text, so only an identifier-shaped
+    // `kind` is logged; anything else is named by its error code alone, never
+    // its message.
     log.warn('login.browser_failed', {
       ...step,
       [Attr.OPERATION]: 'login.browser',
       [Attr.STATUS]: 'failed',
-      [Attr.ERROR_KIND]: typeof kind === 'string' ? kind : netErrorKind(err, 'login_failed'),
+      [Attr.ERROR_KIND]: typeof kind === 'string' ? safeErrorKind(kind, 'login_refused') : netErrorKind(err, 'login_failed'),
     })
     ctx.stderr.write(`hyp remote login: ${explainLoginError(callbackError, err)}\n`)
     // No headless hint follows: the poll lane already printed the URL to open

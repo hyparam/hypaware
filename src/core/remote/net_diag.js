@@ -11,6 +11,19 @@
 const SAFE_CODE = /^[A-Za-z0-9_]{1,64}$/
 
 /**
+ * A kind fit for a log line: kept when it is identifier-shaped, else the
+ * fallback. A server's refusal can be free text (an identity provider's own
+ * message naming a user), which the terminal may show but a log must not.
+ *
+ * @param {unknown} kind
+ * @param {string} fallback
+ * @returns {string}
+ */
+export function safeErrorKind(kind, fallback) {
+  return typeof kind === 'string' && SAFE_CODE.test(kind) ? kind : fallback
+}
+
+/**
  * Name the network failure behind a thrown fetch error. `fetch` wraps the
  * socket's own error as `cause` (a `TypeError: fetch failed` whose cause
  * carries `ECONNREFUSED`, `ENOTFOUND`, `CERT_HAS_EXPIRED`,

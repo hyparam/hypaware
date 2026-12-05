@@ -2,7 +2,7 @@
 
 import { Attr, getLogger } from '../observability/index.js'
 import { NO_FETCH_MESSAGE, trimSlash } from './identity_client.js'
-import { clockSkewSeconds, hostOf, netErrorKind } from './net_diag.js'
+import { clockSkewSeconds, hostOf, netErrorKind, safeErrorKind } from './net_diag.js'
 
 /**
  * Poll-based login completion (LLP 0342). The client prints/opens the
@@ -172,7 +172,7 @@ export function startLoginPoller({
       [Attr.COMPONENT]: 'remote-oidc',
       [Attr.OPERATION]: 'remote.login_poll',
       [Attr.STATUS]: 'failed',
-      [Attr.ERROR_KIND]: kind,
+      [Attr.ERROR_KIND]: safeErrorKind(kind, 'login_refused'),
       smoke_step: 'login_poll',
       ...outcomeFields(),
     })

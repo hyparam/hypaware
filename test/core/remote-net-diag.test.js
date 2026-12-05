@@ -9,7 +9,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { clockSkewSeconds, hostOf, netErrorKind } from '../../src/core/remote/net_diag.js'
+import { clockSkewSeconds, hostOf, netErrorKind, safeErrorKind } from '../../src/core/remote/net_diag.js'
 import { startLoginPoller } from '../../src/core/remote/login_poll.js'
 import { exchangeCode } from '../../src/core/remote/identity_client.js'
 import { openBrowser } from '../../src/core/util/open_browser.js'
@@ -94,6 +94,21 @@ test('the poller timeout reports whether the browser ever reached the server', a
   assert.equal(failed.attributes.error_kind, 'timeout')
   assert.equal(failed.attributes.browser_reached_server, false)
   assert.equal(failed.attributes.transient_failures, 0)
+})
+
+test('a refusal in free text is logged as login_refused, a code as itself', async () => {
+  assert.equal(safeErrorKind('access_denied', 'login_refused'), 'access_denied')
+  assert.equal(safeErrorKind('user ann@acme.com is not in org acme', 'login_refused'), 'login_refused')
+  for (const [error, logged] of [['user ann@acme.com is not in org acme', 'login_refused'], ['access_denied', 'access_denied']]) {
+    const fetchImpl = /** @type {any} */ (async () => ({ status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ status: 'failed', error }) }))
+    const { records } = await withLogRecords(async () => {
+      const poller = startLoginPoller({ identityBase: 'https://id.example.com', state: 's', fetchImpl, sleep: async () => {} })
+      await assert.rejects(poller.waitForCode(), (err) => /** @type {any} */ (err).callbackError === error)
+    })
+    const failed = records.find((r) => r.body === 'remote.login_poll_error')
+    assert.equal(failed.attributes.error_kind, logged)
+    assert.ok(!JSON.stringify(records).includes('ann@acme.com'))
+  }
 })
 
 test('a token exchange network failure logs host and code, never the code or verifier', async () => {
