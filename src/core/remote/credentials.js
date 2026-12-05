@@ -5,6 +5,7 @@ import fs from 'node:fs/promises'
 import { atomicWriteJson } from '../util/fs_atomic.js'
 import { withFileLock } from '../util/file_lock.js'
 import { credentialsPath } from '../runtime/paths.js'
+import { Attr, getLogger } from '../observability/index.js'
 import { InvalidGrantError, ServiceTokenStoppedError, exchangeServiceToken, refreshSession, sessionExpiredMessage } from './identity_client.js'
 import { hasServiceTokenPrefix, isServiceTokenShape } from './service_token.js'
 
@@ -879,9 +880,29 @@ async function withCredentialsLock(stateDir, fn) {
  */
 async function writeCredentials(stateDir, map) {
   const finalPath = remoteCredentialsPath(stateDir)
-  await atomicWriteJson(finalPath, map, { mode: 0o600 })
+  const log = getLogger('remote')
+  // The backend and the outcome only: never a record, a target's secret, or
+  // the file's contents.
+  const base = { [Attr.COMPONENT]: 'remote', [Attr.OPERATION]: 'remote.credentials_write', backend: 'file' }
+  try {
+    await atomicWriteJson(finalPath, map, { mode: 0o600 })
+  } catch (err) {
+    log.warn('remote.credentials_write_failed', {
+      ...base,
+      [Attr.STATUS]: 'failed',
+      [Attr.ERROR_KIND]: /** @type {NodeJS.ErrnoException} */ (err)?.code ?? 'write_failed',
+    })
+    throw err
+  }
   // Re-assert in case the write mode was masked by a permissive umask.
-  await fs.chmod(finalPath, 0o600).catch(() => {})
+  await fs.chmod(finalPath, 0o600).catch((err) => {
+    log.warn('remote.credentials_chmod_failed', {
+      ...base,
+      [Attr.STATUS]: 'degraded',
+      [Attr.ERROR_KIND]: /** @type {NodeJS.ErrnoException} */ (err)?.code ?? 'chmod_failed',
+    })
+  })
+  log.info('remote.credentials_written', { ...base, [Attr.STATUS]: 'ok', target_count: Object.keys(map).length })
   // Invalidate the read cache: our own write must be visible to the next read
   // regardless of mtime resolution.
   rawCache = null

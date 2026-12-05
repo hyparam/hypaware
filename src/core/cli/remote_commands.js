@@ -37,7 +37,8 @@ import {
 import { NO_FETCH_MESSAGE, describeRefreshError, exchangeServiceToken, expiryTimestamp } from '../remote/identity_client.js'
 import { hasServiceTokenPrefix, isServiceTokenShape } from '../remote/service_token.js'
 import { machineIdPath, machineName, readOrCreateMachineId } from '../remote/machine_identity.js'
-import { Attr, getLogger } from '../observability/index.js'
+import { Attr, getLogger, markSpanStatus, withSpan } from '../observability/index.js'
+import { hostOf, netErrorKind, safeErrorKind } from '../remote/net_diag.js'
 import { readCentralEnrollment, seedLoginGateway } from '../remote/gateway_seed.js'
 import { enrollCentralSink } from '../commands/central.js'
 import { DURABLE_HINT } from '../commands/local_only.js'
@@ -101,24 +102,55 @@ export const ATTACH_WAIT_DEFAULT_MS = 3000
  * @ref LLP 0063#login-config-pull [implements]: report attach ground truth by waiting on the reconcile the follow-up made auto, not printing a pre-pull guess
  */
 export async function waitForClientAttach({ env, homeDir, timeoutMs = ATTACH_WAIT_DEFAULT_MS, intervalMs = 1000, probe, sleep = defaultSleep }) {
+  const log = getLogger('remote-login')
+  const startedAt = Date.now()
   const plan = probe ? { probe, markerless: false } : await buildDefaultAttachProbe(env, homeDir)
-  if (plan.markerless) return null
+  /** @param {string} outcome @param {number} count */
+  const done = (outcome, count) => log.info('login.attach_wait', {
+    [Attr.COMPONENT]: 'cmd-remote-login',
+    [Attr.OPERATION]: 'login.attach_wait',
+    [Attr.STATUS]: 'ok',
+    outcome,
+    attached_count: count,
+    duration_ms: Date.now() - startedAt,
+    timeout_ms: timeoutMs,
+  })
+  if (plan.markerless) {
+    done('markerless', 0)
+    return null
+  }
   const attachProbe = plan.probe
   const deadline = Date.now() + timeoutMs
+  let loggedProbeError = false
   for (;;) {
     /** @type {string[]} */
     let attached = []
     try {
       attached = await attachProbe()
-    } catch {
+    } catch (err) {
       // A transient fs error mid-poll is not "attached": treat it as
       // not-attached this tick and keep polling to the timeout fallback, so a
-      // login that actually enrolled is never reported as a failure.
+      // login that actually enrolled is never reported as a failure. Logged
+      // once per wait, not once per poll.
+      if (!loggedProbeError) {
+        loggedProbeError = true
+        log.warn('login.attach_probe_failed', {
+          [Attr.COMPONENT]: 'cmd-remote-login',
+          [Attr.OPERATION]: 'login.attach_wait',
+          [Attr.ERROR_KIND]: netErrorKind(err, 'attach_probe_failed'),
+        })
+      }
       attached = []
     }
-    if (attached.length > 0) return [...attached].sort()
+    if (attached.length > 0) {
+      done('attached', attached.length)
+      return [...attached].sort()
+    }
     const remaining = deadline - Date.now()
-    if (remaining <= 0) return []
+    if (remaining <= 0) {
+      done('timeout', 0)
+      return []
+    }
     // Floor at 1ms so a non-positive intervalMs (exported seam only) cannot
     // busy-spin; cap at the remaining budget so we never oversleep it.
     await sleep(Math.max(1, Math.min(intervalMs, remaining)))
@@ -146,7 +178,14 @@ async function buildDefaultAttachProbe(env, homeDir) {
   const resolvedHome = homeDir ?? env.HOME ?? process.env.HOME ?? os.homedir()
   const descriptors = await loadClientDescriptors({ stateDir })
   const probe = () => probeAttachedClients({ descriptors, homeDir: resolvedHome, env })
-  const layered = await resolveLayeredConfigFromDisk({ stateRoot: stateDir, configPath: resolveConfigPath({ env, hypHome }) }).catch(() => null)
+  const layered = await resolveLayeredConfigFromDisk({ stateRoot: stateDir, configPath: resolveConfigPath({ env, hypHome }) }).catch((err) => {
+    getLogger('remote-login').warn('login.attach_config_unreadable', {
+      [Attr.COMPONENT]: 'cmd-remote-login',
+      [Attr.OPERATION]: 'login.attach_wait',
+      [Attr.ERROR_KIND]: netErrorKind(err, 'config_unreadable'),
+    })
+    return null
+  })
   // A layer that exists but did not load is no evidence about capture mode,
   // even when the other layer resolves: keep the wait. An absent layer is normal.
   if (!layered || layerUnreadable(layered.localLoaded) || layerUnreadable(layered.centralLoaded)) return { probe, markerless: false }
@@ -225,18 +264,44 @@ export async function waitForGatewayBind({
   // which `readObservabilityEnv` already derives from HYP_HOME.
   const stateRoot = readObservabilityEnv(env).stateDir
   const bindProbe = probe ?? (() => resolveLiveGatewayEndpointFromStatus({ stateRoot }))
+  const log = getLogger('remote-login')
+  const startedAt = Date.now()
+  /** @param {boolean} bound */
+  const done = (bound) => log[bound ? 'info' : 'warn']('gateway.bind_wait', {
+    [Attr.COMPONENT]: 'cmd-remote-login',
+    [Attr.OPERATION]: 'gateway.bind_wait',
+    [Attr.STATUS]: bound ? 'ok' : 'failed',
+    ...(bound ? {} : { [Attr.ERROR_KIND]: 'timeout' }),
+    duration_ms: Date.now() - startedAt,
+    timeout_ms: timeoutMs,
+  })
   const deadline = Date.now() + timeoutMs
+  let loggedProbeError = false
   for (;;) {
     /** @type {string | undefined} */
     let endpoint
     try {
       endpoint = bindProbe()
-    } catch {
+    } catch (err) {
+      if (!loggedProbeError) {
+        loggedProbeError = true
+        log.warn('gateway.bind_probe_failed', {
+          [Attr.COMPONENT]: 'cmd-remote-login',
+          [Attr.OPERATION]: 'gateway.bind_wait',
+          [Attr.ERROR_KIND]: netErrorKind(err, 'bind_probe_failed'),
+        })
+      }
       endpoint = undefined
     }
-    if (endpoint) return { bound: true, endpoint }
+    if (endpoint) {
+      done(true)
+      return { bound: true, endpoint }
+    }
     const remaining = deadline - Date.now()
-    if (remaining <= 0) return { bound: false }
+    if (remaining <= 0) {
+      done(false)
+      return { bound: false }
+    }
     // Floor at 1ms so a non-positive intervalMs cannot busy-spin; cap at the
     // remaining budget so we never oversleep it. Same guard as the attach wait.
     await sleep(Math.max(1, Math.min(intervalMs, remaining)))
@@ -274,6 +339,16 @@ export async function waitForCentralConverge(
 ) {
   const stateRoot = readObservabilityEnv(env).stateDir
   const applied = probe ?? (() => hasAppliedCentralConfig({ stateRoot }))
+  const startedAt = Date.now()
+  /** @param {boolean} ok */
+  const done = (ok) => getLogger('remote-login').info('join.converge', {
+    [Attr.COMPONENT]: 'cmd-remote-login',
+    [Attr.OPERATION]: 'join.converge',
+    [Attr.STATUS]: 'ok',
+    converged: ok,
+    duration_ms: Date.now() - startedAt,
+    timeout_ms: timeoutMs,
+  })
   const deadline = Date.now() + timeoutMs
   let loggedProbeError = false
   for (;;) {
@@ -302,9 +377,15 @@ export async function waitForCentralConverge(
       }
       ok = false
     }
-    if (ok) return { ok: true }
+    if (ok) {
+      done(true)
+      return { ok: true }
+    }
     const remaining = deadline - Date.now()
-    if (remaining <= 0) return { ok: false }
+    if (remaining <= 0) {
+      done(false)
+      return { ok: false }
+    }
     // Floor at 1ms so a non-positive intervalMs cannot busy-spin; cap at the
     // remaining budget so we never oversleep it. Same guard as the attach wait.
     await sleep(Math.max(1, Math.min(intervalMs, remaining)))
@@ -529,6 +610,45 @@ export async function runRemoteLogin(argv, ctx, deps = {}) {
  * @ref LLP 0179#outcome [implements]: the login lane returns { exitCode, reason }; runRemoteLogin is the adapter that keeps the CLI contract a number
  */
 export async function remoteLogin(argv, ctx, deps = {}) {
+  // One span and one outcome line per sign-in, whichever path it took, so an
+  // onboarding failure reads from the log as its reason and its duration.
+  return withSpan('remote.login', {
+    [Attr.COMPONENT]: 'cmd-remote-login',
+    [Attr.OPERATION]: 'remote.login',
+    [Attr.STATUS]: 'ok',
+    compact: deps.compact === true,
+  }, async (span) => {
+    const startedAt = Date.now()
+    const outcome = await remoteLoginLane(argv, ctx, deps)
+    const ok = outcome.exitCode === 0
+    span.setAttribute('reason', outcome.reason ?? '')
+    span.setAttribute('exit_code', outcome.exitCode)
+    if (!ok) {
+      span.setAttribute(Attr.ERROR_KIND, outcome.reason ?? 'login_failed')
+      markSpanStatus(span, 'failed')
+    }
+    getLogger('remote-login')[ok ? 'info' : 'warn']('login.outcome', {
+      [Attr.COMPONENT]: 'cmd-remote-login',
+      [Attr.OPERATION]: 'remote.login',
+      [Attr.STATUS]: ok ? 'ok' : 'failed',
+      ...(ok ? {} : { [Attr.ERROR_KIND]: outcome.reason ?? 'login_failed' }),
+      reason: outcome.reason ?? '',
+      exit_code: outcome.exitCode,
+      duration_ms: Date.now() - startedAt,
+    })
+    return outcome
+  }, { component: 'cmd-remote-login' })
+}
+
+/**
+ * The body of {@link remoteLogin}, outside its span.
+ *
+ * @param {string[]} argv
+ * @param {CommandRunContext} ctx
+ * @param {{ login?: typeof loginWithBrowser, seed?: typeof seedLoginGateway, enroll?: typeof enrollCentralSink, waitForAttach?: typeof waitForClientAttach, compact?: boolean, binPath?: string, fetchImpl?: typeof fetch }} deps
+ * @returns {Promise<LoginOutcome>}
+ */
+async function remoteLoginLane(argv, ctx, deps) {
   const tokenFileArg = valueFlag(argv, '--token-file')
   const tokenFile = tokenFileArg.value
   if (tokenFileArg.present && !tokenFile) {
@@ -768,6 +888,7 @@ async function persistServiceToken(name, token, ctx, { remotes, legacy, fetchImp
   try {
     stored = await writeServiceRecord(stateDir, name, { secret: token, ...exchanged }, { unlessStored: legacy })
   } catch (err) {
+    logStoreFailure('service_token', err)
     ctx.stderr.write(`hyp remote login: ${err instanceof Error ? err.message : String(err)}\n`)
     return { exitCode: 1, reason: 'store_failed' }
   }
@@ -792,6 +913,7 @@ async function persistStaticToken(name, token, ctx) {
   try {
     await writeToken(stateDir, name, token)
   } catch (err) {
+    logStoreFailure('static', err)
     // writeToken now contends for the cross-process credentials lock and can
     // throw a lock timeout; keep the friendly `hyp remote login:` contract.
     ctx.stderr.write(`hyp remote login: ${err instanceof Error ? err.message : String(err)}\n`)
@@ -837,6 +959,8 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   }
 
   const stateDir = readObservabilityEnv(ctx.env).stateDir
+  const log = getLogger('remote-login')
+  const step = { [Attr.COMPONENT]: 'cmd-remote-login', host: hostOf(identityBase) }
 
   // One machine, one server (LLP 0063 D4). Already enrolled to *this* server
   // (a central sink targets its origin) means re-login just re-seeds below, and
@@ -862,6 +986,7 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   // origin to compare against, and 'hyp leave' tears down by path, so the
   // advice is actionable either way.
   if (enrollment.unreadable) {
+    log.warn('login.enrollment_gate', { ...step, [Attr.OPERATION]: 'login.enrollment_gate', [Attr.STATUS]: 'failed', [Attr.ERROR_KIND]: 'enrollment_unreadable' })
     ctx.stderr.write(`hyp remote login: the config managed by your team (${enrollment.unreadable.configPath}) cannot be read, so its enrollment cannot be verified\n`)
     ctx.stderr.write(`  ${enrollment.unreadable.message}\n`)
     ctx.stderr.write("  repair it, or disconnect this machine ('hyp leave'), then log in again\n")
@@ -877,6 +1002,7 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   // target has since moved away from is enrolled to this server (BUILTIN_ORIGIN_ALIASES).
   const alreadyEnrolled = connectedOrigins.some((origin) => sameServer(origin, entry.url))
   if (!alreadyEnrolled && connectedOrigins.length > 0) {
+    log.warn('login.enrollment_gate', { ...step, [Attr.OPERATION]: 'login.enrollment_gate', [Attr.STATUS]: 'failed', [Attr.ERROR_KIND]: 'connected_elsewhere', connected_host: hostOf(connectedOrigins[0]) })
     ctx.stderr.write(`hyp remote login: this machine is connected to ${connectedOrigins[0]}\n`)
     ctx.stderr.write("  disconnect first ('hyp leave'), then log in to the new server\n")
     return { exitCode: 2, reason: 'connected_elsewhere' }
@@ -914,6 +1040,15 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
     }
   }
 
+  log.info('login.browser_start', {
+    ...step,
+    [Attr.OPERATION]: 'login.browser',
+    [Attr.STATUS]: 'ok',
+    already_enrolled: alreadyEnrolled,
+    no_forward: noForward,
+    no_browser: noBrowser,
+    no_daemon: noDaemon,
+  })
   /** @type {OidcSession} */
   let session
   try {
@@ -936,6 +1071,16 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
     })
   } catch (err) {
     const callbackError = /** @type {any} */ (err)?.callbackError
+    const kind = /** @type {any} */ (err)?.kind
+    // A server's refusal can be free text, so only an identifier-shaped
+    // `kind` is logged; anything else is named by its error code alone, never
+    // its message.
+    log.warn('login.browser_failed', {
+      ...step,
+      [Attr.OPERATION]: 'login.browser',
+      [Attr.STATUS]: 'failed',
+      [Attr.ERROR_KIND]: typeof kind === 'string' ? safeErrorKind(kind, 'login_refused') : netErrorKind(err, 'login_failed'),
+    })
     ctx.stderr.write(`hyp remote login: ${explainLoginError(callbackError, err)}\n`)
     // No headless hint follows: the poll lane already printed the URL to open
     // from any machine before it waited, and a static token cures neither a
@@ -953,6 +1098,7 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   try {
     await writeSession(stateDir, name, session)
   } catch (err) {
+    logStoreFailure('oidc', err)
     ctx.stderr.write(`hyp remote login: signed in but could not store the session: ${err instanceof Error ? err.message : String(err)}\n`)
     ctx.stderr.write("  (re-run 'hyp remote login' once any other hyp process releases the credentials lock)\n")
     return { exitCode: 1, reason: 'store_failed' }
@@ -992,6 +1138,7 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   try {
     seeded = await seed({ stateDir, configPath: localConfigPath(ctx), targetUrl: entry.url, gateway: session.gateway })
   } catch (err) {
+    log.warn('login.seed_failed', { ...step, [Attr.OPERATION]: 'login.seed', [Attr.STATUS]: 'failed', [Attr.ERROR_KIND]: netErrorKind(err, 'seed_failed') })
     ctx.stderr.write(`hyp remote login: signed in, but could not seed the forwarding credential: ${err instanceof Error ? err.message : String(err)}\n`)
     return { exitCode: 1, reason: 'seed_failed' }
   }
@@ -1027,12 +1174,31 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
 
     /** @type {Awaited<ReturnType<typeof enrollCentralSink>>} */
     let result
+    const enrollStarted = Date.now()
     try {
       result = await enroll({ ctx, url: centralUrl, gateway: session.gateway, noDaemon, compact, binPath, force })
     } catch (err) {
+      log.warn('login.enroll', {
+        ...step,
+        [Attr.OPERATION]: 'login.enroll',
+        [Attr.STATUS]: 'failed',
+        [Attr.ERROR_KIND]: netErrorKind(err, 'enroll_failed'),
+        duration_ms: Date.now() - enrollStarted,
+      })
       ctx.stderr.write(`hyp remote login: signed in, but enrollment failed: ${err instanceof Error ? err.message : String(err)}\n`)
       return { exitCode: 1, reason: 'enroll_failed' }
     }
+    const enrollOk = !result.connectedElsewhere && result.daemonCode === 0
+    log[enrollOk ? 'info' : 'warn']('login.enroll', {
+      ...step,
+      [Attr.OPERATION]: 'login.enroll',
+      [Attr.STATUS]: enrollOk ? 'ok' : 'failed',
+      ...(enrollOk ? {} : { [Attr.ERROR_KIND]: result.connectedElsewhere ? 'connected_elsewhere' : 'daemon_install_failed' }),
+      daemon_code: result.daemonCode,
+      no_daemon: noDaemon,
+      first_sync_hold: holdDeadline !== null,
+      duration_ms: Date.now() - enrollStarted,
+    })
     if (result.connectedElsewhere) {
       ctx.stderr.write(`hyp remote login: this machine connected to ${result.connectedElsewhere} during sign-in - not enrolling\n`)
       return { exitCode: 1, reason: 'connected_elsewhere' }
@@ -1160,6 +1326,24 @@ async function runBrowserLogin(name, { remotes, org, host, noBrowser, noForward,
   // one tip the compact lane exists to keep off it.
   if (!compact) ctx.stderr.write(DURABLE_HINT)
   return { exitCode: 0, reason: 'ok' }
+}
+
+/**
+ * Log a credential-store failure by the record kind and the error's code
+ * (`EACCES`, `ENOSPC`, a lock timeout's fallback), never the record.
+ *
+ * @param {'oidc' | 'static' | 'service_token'} recordKind
+ * @param {unknown} err
+ */
+function logStoreFailure(recordKind, err) {
+  getLogger('remote-login').warn('login.store_failed', {
+    [Attr.COMPONENT]: 'cmd-remote-login',
+    [Attr.OPERATION]: 'login.store',
+    [Attr.STATUS]: 'failed',
+    [Attr.ERROR_KIND]: netErrorKind(err, 'store_failed'),
+    backend: 'file',
+    record_kind: recordKind,
+  })
 }
 
 /**
