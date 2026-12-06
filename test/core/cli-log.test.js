@@ -317,6 +317,10 @@ test('scrubErrorText drops the quote a JSON parse error takes from a transcript,
   const scrubbed = scrubErrorText(message)
   assert.equal(scrubbed.includes('quietly'), false)
   assert.match(scrubbed, /<input> is not valid JSON$/)
+  // The shape Node gives when the quote crosses a line of a pretty-printed export.
+  message = `Unexpected token 'x', ..."text": "do this\n  quietly\n x"... is not valid JSON`
+  assert.equal(scrubErrorText(message).includes('quietly'), false, 'a quote across a line break is dropped too')
+  assert.match(scrubErrorText(message), /<input> is not valid JSON$/)
   const started = performance.now()
   const out = scrubErrorText('TOKEN'.repeat(200_000))
   assert.ok(performance.now() - started < 1000, 'linear on a 1 MB run')

@@ -105,7 +105,8 @@ const ERROR_TEXT_SCRUB_CHARS = 4 * ERROR_TEXT_MAX_CHARS
  * piece of a conversation or a key: the message keeps its token and drops the
  * quote.
  */
-const JSON_PARSE_EXCERPT = /, (?:\.\.\.)?"[^\n]*?"(?:\.\.\.)? is not valid JSON/g
+// Bounded, so a text with many openings and no close stays linear; Node quotes about ten characters a side.
+const JSON_PARSE_EXCERPT = /, (?:\.\.\.)?"[\s\S]{0,64}?"(?:\.\.\.)? is not valid JSON/g
 
 /**
  * An error's own text, scrubbed: the shared secret rules, then what they
