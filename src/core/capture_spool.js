@@ -176,3 +176,37 @@ export async function sweepCaptureSpool(dir, opts = {}) {
 
   return { filesRemoved, bytesRemoved, failed }
 }
+
+/**
+ * Whether the spool holds at least one file that {@link sweepCaptureSpool}
+ * would remove: the same walk, the same refusal to follow a symlinked
+ * directory, stopping at the first file. `hyp purge` asks this before its
+ * confirmation, so the question names the waiting recordings a yes deletes
+ * only when there are some. A directory it cannot read counts as empty: the
+ * sweep would remove nothing from it either.
+ *
+ * @param {string} dir
+ * @param {{ fs?: typeof fsp }} [opts]
+ * @returns {Promise<boolean>}
+ */
+export async function captureSpoolHoldsFiles(dir, opts = {}) {
+  const fs = opts.fs ?? fsp
+  /** @type {string[]} */
+  const pending = [path.resolve(dir)]
+  while (pending.length > 0) {
+    const current = /** @type {string} */ (pending.pop())
+    if (await isConfirmedSymlinkVia(fs, current)) continue
+    /** @type {Dirent[]} */
+    let entries
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) return true
+      pending.push(path.join(current, entry.name))
+    }
+  }
+  return false
+}

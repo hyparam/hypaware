@@ -13,7 +13,7 @@ import { purgeCache, purgeCleanupFrom, purgeObservationsFrom, purgeSkipsFrom } f
 import { createSessionPurgeStore } from '../cache/session-purges.js'
 import { BUILTIN_ORIGIN_ALIASES, canonicalRemoteName, effectiveRemotes, legacyCredentialName } from '../remote/builtin_remotes.js'
 import { attachWithRefresh, deriveIdentityBase, deriveMcpEndpoint, readCredentials, remoteTokenEnvVar, resolveAccessJwt } from '../remote/credentials.js'
-import { sweepCaptureSpool } from '../capture_spool.js'
+import { captureSpoolHoldsFiles, sweepCaptureSpool } from '../capture_spool.js'
 import { captureSpoolRoot } from '../runtime/paths.js'
 import { createUsagePolicyResolver, localOnlyListPath } from '../usage-policy/index.js'
 
@@ -76,10 +76,8 @@ export async function runPurge(argv, ctx) {
       )
       return 2
     }
-    const ok = await askYesNo(
-      ctx,
-      `Delete ${describeTarget(target)} from the local cache${remotes.size ? ` and remotes ${[...remotes.keys()].join(', ')}` : ''}? [y/N] `
-    )
+    const unsaved = await captureSpoolHoldsFiles(captureSpoolRoot(hypHome))
+    const ok = await askYesNo(ctx, purgeQuestion(target, [...remotes.keys()], unsaved))
     if (!ok) {
       ctx.stdout.write('purge cancelled\n')
       return 0
@@ -266,8 +264,9 @@ export async function runPurge(argv, ctx) {
     // that matters on the machine where it is not zero.
     if (swept.filesRemoved > 0) {
       ctx.stdout.write(
-        `also emptied the capture spool: ${swept.filesRemoved} ` +
-        `raw body file${swept.filesRemoved === 1 ? '' : 's'} deleted\n`
+        `also deleted unsaved Claude Code recordings from every session ` +
+        `(${swept.filesRemoved} file${swept.filesRemoved === 1 ? '' : 's'}); ` +
+        "Claude Code's own transcripts are not touched\n"
       )
     }
     if (summary.cacheCleanup?.length) ctx.stdout.write('cache file cleanup queued for background maintenance after its retirement grace\n')
@@ -444,6 +443,29 @@ function buildTarget(parsed, ctx, resolver) {
   if (parsed.session !== undefined) return { kind: 'session', id: parsed.session }
   if (parsed.ignored) return { kind: 'ignored', resolver }
   return { kind: 'all' }
+}
+
+/**
+ * The confirmation a terminal user answers before a purge. A yes also empties
+ * the capture spool for every session (LLP 0253 #purge-and-detach-sweep: a
+ * spooled body carries no cwd or session for a target to match), so when the
+ * spool holds files the question says so in a second sentence. The remotes
+ * never receive the spool, so with remotes it names this machine. hyparam/hypaware#843
+ * item 10.
+ *
+ * @param {PurgeTarget} target
+ * @param {string[]} remoteNames
+ * @param {boolean} unsavedRecordings whether the spool holds files right now
+ * @returns {string}
+ */
+export function purgeQuestion(target, remoteNames, unsavedRecordings) {
+  const where = remoteNames.length ? ` and remotes ${remoteNames.join(', ')}` : ''
+  const machine = remoteNames.length ? ' on this machine,' : ''
+  const sessions = target.kind === 'all' ? '' : ' from every session'
+  const also = unsavedRecordings
+    ? ` This also deletes unsaved Claude Code recordings${machine}${sessions}`.replace(/,$/, '') + '.'
+    : ''
+  return `Delete ${describeTarget(target)} from the local cache${where}?${also} [y/N] `
 }
 
 /**
