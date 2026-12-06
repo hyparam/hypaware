@@ -295,3 +295,18 @@ test('error text is matched by the field name suffix, nested values included, an
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('the command on every line is masked when argv[0] is a pasted token, and kept when it is a guess', () => {
+  const { dir, filePath } = stage()
+  try {
+    const token = 'ghp_' + 'a1B2'.repeat(9)
+    const file = new CliLogFile({ filePath, command: token })
+    new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({ hrTime: [100, 0], severityNumber: 9, body: 'x', attributes: {} })])
+    file.close()
+    assert.equal(fs.readFileSync(filePath, 'utf8').includes('a1B2'), false)
+    assert.equal(new CliLogFile({ filePath, command: 'statsu' }).command, 'statsu')
+    assert.equal(new CliLogFile({ filePath, command: 'x'.repeat(200) }).command.length, 64)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

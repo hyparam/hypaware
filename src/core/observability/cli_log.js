@@ -228,7 +228,9 @@ export class CliLogFile {
    */
   constructor({ filePath, command, rotateBytes = CLI_LOG_ROTATE_BYTES, processBytes = CLI_LOG_PROCESS_BYTES }) {
     this.filePath = filePath
-    this.command = command
+    // argv[0], which may be no command at all but a pasted token: masked and cut, never dropped,
+    // since a mistyped or guessed command is worth seeing.
+    this.command = redactSecretText(command).slice(0, 64)
     this.rotateBytes = rotateBytes
     this.processBytes = processBytes
     /** @type {number | undefined} */
