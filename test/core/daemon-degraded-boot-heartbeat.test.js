@@ -16,6 +16,7 @@ import { runDaemon } from '../../src/core/daemon/runtime.js'
 import { defaultUnitDir, unitFileName } from '../../src/core/daemon/platform.js'
 import { defaultConfigPath } from '../../src/core/config/schema.js'
 import { writeLock } from '../../src/core/plugin_install/lock.js'
+import { unissuedPid } from '../helpers/unissued_pid.js'
 
 /** @import { CollectStatusOptions, DaemonStatus } from '../../src/core/daemon/types.js' */
 
@@ -187,7 +188,7 @@ test('a degraded daemon killed mid-shutdown is reported once its snapshot goes s
     // under test: it is replayed as it stands and the collector is asked what
     // it makes of it.
     const writtenAtMs = Date.parse(stopping.healthyAt ?? '')
-    const aged = { ...stopping, pid: 999999 }
+    const aged = { ...stopping, pid: unissuedPid() }
     if (Number.isFinite(writtenAtMs)) {
       aged.healthyAt = new Date(writtenAtMs - 30 * 60_000).toISOString()
     }
