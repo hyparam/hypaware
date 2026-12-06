@@ -13,6 +13,7 @@ import { runDaemon } from '../../src/core/daemon/runtime.js'
 import { renderStatusText } from '../../src/core/commands/status.js'
 import { defaultUnitDir, unitFileName } from '../../src/core/daemon/platform.js'
 import { defaultConfigPath } from '../../src/core/config/schema.js'
+import { unissuedPid } from '../helpers/unissued_pid.js'
 
 /** @import { CollectStatusOptions, DaemonState, DaemonStatus, HypAwareStatusReport } from '../../src/core/daemon/types.js' */
 
@@ -53,7 +54,7 @@ function leaveSnapshot(stateRoot, state, opts = {}) {
   /** @type {DaemonStatus} */
   const status = {
     state,
-    pid: 999999,
+    pid: unissuedPid(),
     startedAt: new Date(Date.now() - 60_000).toISOString(),
     uptimeMs: 60_000,
     runId: 'test-run',
