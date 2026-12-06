@@ -91,7 +91,9 @@ Any other error text (a message, a stack, a child's output) is kept, because
 an error without its message is rarely diagnosable, and scrubbed first: the
 shared secret rules, a known token prefix and what follows it (an error quotes
 a key cut short), a URL password, and the value of a name that says it is a
-credential, then cut to 1,000 characters. The file stays on the machine, and
+credential, then cut to 1,000 characters. The quote of its input that a JSON
+parse error carries is removed outright: the input is often a transcript, so
+the quote is a piece of a conversation. The file stays on the machine, and
 these rules are for the day someone sends it to us.
 
 ### Never the first write {#never-the-first-write}

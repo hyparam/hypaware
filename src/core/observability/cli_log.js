@@ -95,24 +95,41 @@ function leadingErrorClass(text) {
 /** An error's text is cut to this many characters after it is scrubbed. */
 const ERROR_TEXT_MAX_CHARS = 1000
 
+/** An error's text is cut to this many characters before it is scrubbed. */
+const ERROR_TEXT_SCRUB_CHARS = 4 * ERROR_TEXT_MAX_CHARS
+
+/**
+ * The excerpt of its input that Node's JSON parse error quotes
+ * (`Unexpected token 's', ..."yHelper": sk-ant-PLA"... is not valid JSON`).
+ * The input is often a transcript or a settings file, so the excerpt is a
+ * piece of a conversation or a key: the message keeps its token and drops the
+ * quote.
+ */
+const JSON_PARSE_EXCERPT = /, (?:\.\.\.)?"[^\n]*?"(?:\.\.\.)? is not valid JSON/g
+
 /**
  * An error's own text, scrubbed: the shared secret rules, then what they
  * miss in the fragment an error quotes (a JSON parse error quotes about ten
  * characters of the file, so a key shows up cut short): a known token prefix
  * and whatever follows it, a URL password, and the value of an env name that
  * says it is a credential. Scrubbed before it is cut, while a credential is
- * still whole. Known limit: a fragment of a secret with none of these shapes
- * (the middle of a key, with no prefix or name in view) passes.
+ * still whole. The quote of its input a JSON parse error carries is dropped
+ * first. Known limit: a fragment of a secret with none of these shapes in any
+ * other error that quotes its input passes.
  *
  * @param {string} text
  * @returns {string}
  */
 export function scrubErrorText(text) {
-  return redactSecretText(text)
+  // Cut first to a bound the scrub's cost cannot outgrow, with room left so a
+  // credential at the final cut is still whole when it is matched.
+  const bounded = text.length > ERROR_TEXT_SCRUB_CHARS ? text.slice(0, ERROR_TEXT_SCRUB_CHARS) : text
+  return redactSecretText(bounded.replace(JSON_PARSE_EXCERPT, ', <input> is not valid JSON'))
     .replace(/\b(sk-ant-|sk-proj-|sk-|ghp_|gho_|ghs_|github_pat_|npm_|xox[abpr]-|AKIA)[^\s"'`,;)}\]]+/g, '$1***')
     // A URL password runs to the last @ before the host.
     .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
-    .replace(/(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH)[A-Za-z0-9_]*["']?\s*[=:]\s*["']?)[^\s"',;}]+/gi, '$1***')
+    // Names bounded on both sides, so a long run of word characters stays linear.
+    .replace(/(\b[A-Za-z0-9_]{0,64}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH)[A-Za-z0-9_]{0,64}["']?\s*[=:]\s*["']?)[^\s"',;}]+/gi, '$1***')
     .slice(0, ERROR_TEXT_MAX_CHARS)
 }
 

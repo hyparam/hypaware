@@ -559,9 +559,10 @@ fail are left out. An error's message and stack are kept so a failure can be
 diagnosed, with credentials masked first and the text cut to 1,000 characters.
 The masking covers the token shapes HypAware knows, a key cut short behind a
 known prefix such as `sk-ant-`, a URL password, and the value of a field or
-variable whose name says it is a credential. An error can quote a few
-characters of the file or input it failed on, so a fragment of a secret with
-none of those shapes can remain. A failed query's message, which quotes the
+variable whose name says it is a credential. The piece of its input that a
+JSON parse error quotes, which can be part of a conversation or a key, is
+removed. Another error that quotes a few characters of what it failed on can
+still leave a fragment of a secret with none of those shapes. A failed query's message, which quotes the
 query, is written as `[dropped: <class>]`, where `<class>` is the error's type.
 There are two exceptions, each kept after HypAware masks
 credentials in it and cuts it to 500 characters: the excerpt of npm's output
