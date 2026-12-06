@@ -37,6 +37,7 @@ const STATE = [
   ['clientActionsPath', `${ROOT}/config-control/client-actions.json`],
   ['clientActionLocksDir', `${ROOT}/config-control/client-action-locks`],
   ['sessionIgnoresDir', `${ROOT}/session-ignores`],
+  ['sessionForkFingerprintsDir', `${ROOT}/session-fork-fingerprints`],
   ['productTelemetryRoot', `${ROOT}/product-telemetry`],
   ['syncCheckProofDir', `${ROOT}/sync-check`],
   ['tlsDir', `${ROOT}/tls`],

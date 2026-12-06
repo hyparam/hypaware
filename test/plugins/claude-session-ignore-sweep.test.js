@@ -22,7 +22,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
+import { SessionIgnoreSet, writeSessionForkFingerprint } from '../../src/core/control/session_ignore_store.js'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -345,4 +345,53 @@ test('unreadable exclusions suppress all Claude telemetry, including events with
     assert.equal((await runner.manual()).ok, false)
     assert.deepEqual(runner.appended, [])
   } finally { await env.cleanup() }
+})
+
+// A fork the managed hook never saw (hooks off, a fork made before this
+// release) carries an ignored conversation under an id the drop set does not
+// hold. The sweep applies the hook's match: it does not import a session that
+// carries a line the ignored session wrote itself, and it still imports the
+// session that ignored one was forked from.
+// @ref LLP 0637#backfill [tests]
+test('the sweep does not import a fork of an ignored session, and still imports the session it was forked from', async () => {
+  const env = await stageEnv()
+  try {
+    const dir = path.join(env.homeDir, '.claude', 'projects', 'repo-a')
+    await fsp.mkdir(dir, { recursive: true })
+    const u = (/** @type {number} */ n) => `0000000b-0000-4000-8000-${String(n).padStart(12, '0')}`
+    /** @param {string} sessionId @param {Array<[number, string]>} turns */
+    const write = async (sessionId, turns) => {
+      const rows = turns.map(([n, text], i) => ({
+        sessionId,
+        uuid: u(n),
+        parentUuid: i === 0 ? null : u(turns[i - 1][0]),
+        type: i % 2 === 0 ? 'user' : 'assistant',
+        cwd: '/work/repo-a',
+        message: i % 2 === 0 ? { role: 'user', content: text } : { role: 'assistant', content: [{ type: 'text', text }] },
+        timestamp: `2026-05-20T10:00:0${i}.000Z`,
+      }))
+      await fsp.writeFile(path.join(dir, `${sessionId}.jsonl`), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+    }
+    // sess-parent was forked into sess-ignored, which wrote turns 3 and 4 and
+    // was ignored; sess-fork is a later copy of sess-ignored nobody's hook saw.
+    await write('sess-parent', [[1, 'shared question'], [2, 'shared answer'], [9, 'parent goes on']])
+    await write('sess-ignored', [[1, 'shared question'], [2, 'shared answer'], [3, PRIVATE_PROMPT], [4, PRIVATE_ANSWER]])
+    await write('sess-fork', [[1, 'shared question'], [2, 'shared answer'], [3, PRIVATE_PROMPT], [4, PRIVATE_ANSWER], [5, 'fork asks more'], [6, 'fork answer']])
+
+    const stateRoot = path.join(env.homeDir, 'hypaware')
+    const ignoredSessions = new SessionIgnoreSet(stateRoot)
+    ignoredSessions.add('sess-ignored')
+    assert.equal(writeSessionForkFingerprint(stateRoot, 'sess-ignored', { head: [u(1), u(2), u(3), u(4)], own: [u(3), u(4)], ownStart: 0 }), true)
+
+    const provider = createClaudeBackfillProvider({ homeDir: env.homeDir, stateFile: env.stateFile, ignoredSessions })
+    const runner = stageRunner(env, provider)
+    const result = await runner.tick()
+    assert.equal(result.ok, true)
+    assert.deepEqual(sessionIds(runner.appended), ['sess-parent'], 'the fork and the ignored session are not imported; the parent is')
+    const written = JSON.stringify(runner.appended)
+    assert.equal(written.includes(PRIVATE_PROMPT), false)
+    assert.equal(written.includes(PRIVATE_ANSWER), false)
+  } finally {
+    await env.cleanup()
+  }
 })
