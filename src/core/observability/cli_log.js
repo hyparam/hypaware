@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { hrTimeToIso } from './runtime.js'
+import { redactSecretText } from '../secret_rules.js'
 
 /**
  * @import { LogRecord } from '../../../src/core/observability/types.js'
@@ -23,12 +24,12 @@ const CONTENT_ATTRIBUTES = new Set(['sql_truncated'])
  * The last word of an attribute name that marks it as error text
  * (`err.message`, `String(err)`, a child's output): `message`,
  * `read_error`, `refresh_first_failure`, `lastError`, `stderr_excerpt`. Such
- * a value, and every string nested inside it, is kept only when it is one
- * of our own fixed forms (see {@link isOwnFixedText}); otherwise only the
- * error's class is. By name suffix, so a new field named like error text
+ * a value, and every string nested inside it, is kept as is when it is one
+ * of our own fixed forms (see {@link isOwnFixedText}), and scrubbed
+ * otherwise. By name suffix, so a new field named like error text
  * starts safe.
  */
-const ERROR_TEXT_SUFFIXES = ['message', 'msg', 'error', 'errors', 'failure', 'failures', 'reason', 'detail', 'details', 'stderr', 'stdout', 'cause', 'excerpt']
+const ERROR_TEXT_SUFFIXES = ['message', 'msg', 'error', 'errors', 'failure', 'failures', 'reason', 'detail', 'details', 'stderr', 'stdout', 'cause', 'excerpt', 'stack']
 
 /**
  * Error-text fields that carry their own scrub and are written as they are.
@@ -64,13 +65,12 @@ function isErrorTextKey(key) {
  * `backfill:claude`, `boot-already-confirmed`). An error's own message is
  * none of these: it can quote what it failed on (a JSON parse error quotes
  * the file around the error, a query error the names in the query), so it
- * never reaches the file. A sentence of our own is dropped too, since a
- * sentence of lowercase words can as easily carry a name someone typed.
+ * is scrubbed before it reaches the file (see {@link scrubErrorText}).
  * Known limit: a whole value shaped like one of our codes passes: one
  * lowercase word, a dotted, colon or hyphen word (`login.acmecorp.example`,
  * `acme-corp-prod`, `ann:hunter2`), a hex or base32 string, an AWS key id.
  *
- * @ref LLP 0638#no-content [implements]: a failed span's status, and any field named like error text, keep only our own fixed forms
+ * @ref LLP 0638#no-content [implements]: our own fixed forms pass as is; other error text is scrubbed
  * @param {string} text
  * @returns {boolean}
  */
@@ -92,17 +92,41 @@ function leadingErrorClass(text) {
   return match ? match[1] : null
 }
 
+/** An error's text is cut to this many characters after it is scrubbed. */
+const ERROR_TEXT_MAX_CHARS = 1000
+
+/**
+ * An error's own text, scrubbed: the shared secret rules, then what they
+ * miss in the fragment an error quotes (a JSON parse error quotes about ten
+ * characters of the file, so a key shows up cut short): a known token prefix
+ * and whatever follows it, a URL password, and the value of an env name that
+ * says it is a credential. Scrubbed before it is cut, while a credential is
+ * still whole. Known limit: a fragment of a secret with none of these shapes
+ * (the middle of a key, with no prefix or name in view) passes.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function scrubErrorText(text) {
+  return redactSecretText(text)
+    .replace(/\b(sk-ant-|sk-proj-|sk-|ghp_|gho_|ghs_|github_pat_|npm_|xox[abpr]-|AKIA)[^\s"'`,;)}\]]+/g, '$1***')
+    // A URL password runs to the last @ before the host.
+    .replace(/(\/\/[^\s/:@]*:)[^\s/]*@/g, '$1***@')
+    .replace(/(\b[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH)[A-Za-z0-9_]*["']?\s*[=:]\s*["']?)[^\s"',;}]+/gi, '$1***')
+    .slice(0, ERROR_TEXT_MAX_CHARS)
+}
+
 /**
  * An error-text value as the file may hold it: every string in it, however
- * deeply it sits in an object or array, is kept only when it is one of our
- * own fixed forms.
+ * deeply it sits in an object or array, is kept as is when it is one of our
+ * own fixed forms, and scrubbed otherwise.
  *
  * @param {unknown} value
  * @param {number} [depth]
  * @returns {unknown}
  */
 function safeErrorText(value, depth = 0) {
-  if (typeof value === 'string') return isOwnFixedText(value) ? value : `[dropped: ${leadingErrorClass(value) ?? 'error text'}]`
+  if (typeof value === 'string') return isOwnFixedText(value) ? value : scrubErrorText(value)
   if (value === null || typeof value !== 'object') return value
   if (depth >= 6) return '[dropped: nested]'
   if (Array.isArray(value)) return value.map((item) => safeErrorText(item, depth + 1))
@@ -137,9 +161,16 @@ function withoutContent(attributes) {
 }
 
 /**
+ * Spans whose failure text is what a person typed: a failed query's message
+ * quotes the SQL around the error. Its class stays; its text does not.
+ */
+const CONTENT_STATUS_SPANS = new Set(['query.execute_sql'])
+
+/**
  * A failed span's status message as the file may hold it: kept when it is
- * one of our own fixed forms, else replaced by the class of the error the
- * span recorded (`exception.type`), never its text.
+ * one of our own fixed forms, else scrubbed. A span whose message quotes
+ * typed text keeps only the class of the error it recorded
+ * (`exception.type`).
  *
  * @param {Span} span
  * @returns {{ status_message?: string }}
@@ -148,6 +179,7 @@ function statusMessageOf(span) {
   const message = span.status.message
   if (!message) return {}
   if (isOwnFixedText(message)) return { status_message: message }
+  if (!CONTENT_STATUS_SPANS.has(span.name)) return { status_message: scrubErrorText(message) }
   const recorded = (span.events ?? []).find((event) => event.name === 'exception')?.attributes?.['exception.type']
   const errorClass = typeof recorded === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(recorded) ? recorded : leadingErrorClass(message)
   return { status_message: `[dropped: ${errorClass ?? 'error text'}]` }

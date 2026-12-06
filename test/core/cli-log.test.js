@@ -188,8 +188,8 @@ test('fast spans and query text stay out of the file; slow or failed spans stay 
   }
 })
 
-// @ref LLP 0638#no-content [tests]: an error's own text never reaches the file, whatever span or field carries it
-test('a failed span or a log line keeps only our own fixed text, never an error message', () => {
+// @ref LLP 0638#no-content [tests]: an error's own text is scrubbed of secrets, and a failed query's text never reaches the file
+test('a failed span or a log line keeps its error message with secrets masked, and a failed query only its class', () => {
   const { dir, filePath } = stage()
   try {
     const file = new CliLogFile({ filePath, command: 'client' })
@@ -210,14 +210,19 @@ test('a failed span or a log line keeps only our own fixed text, never an error 
     ])
     new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
       hrTime: [100, 0], severityNumber: 13, severityText: 'WARN', body: 'cache.cursor_read',
-      attributes: { read_error: `SyntaxError: Unexpected token 'p', "planted-secret" is not valid JSON`, error_kind: 'cursor_unreadable', reason: 'stale_cursor', error: 'ECONNREFUSED' },
+      attributes: { read_error: `SyntaxError: Unexpected token 'p', ..."apiKey": "PLANTEDKEY"... is not valid JSON`, error_kind: 'cursor_unreadable', reason: 'stale_cursor', error: 'ECONNREFUSED' },
     })])
     file.close()
     const text = fs.readFileSync(filePath, 'utf8')
-    for (const planted of ['sk-ant', 'PLANTED', 'planted_column', 'planted-secret']) assert.equal(text.includes(planted), false, planted)
+    for (const planted of ['PLANTED', 'planted_column']) assert.equal(text.includes(planted), false, planted)
     const written = lines(filePath)
-    assert.deepEqual(written.slice(0, 4).map((l) => l.status_message), ['[dropped: Error]', '[dropped: Error]', 'exit 2', 'lock_write_error'])
-    assert.deepEqual(written[4].attributes, { read_error: '[dropped: SyntaxError]', error_kind: 'cursor_unreadable', reason: 'stale_cursor', error: 'ECONNREFUSED' })
+    assert.deepEqual(written.slice(0, 4).map((l) => l.status_message), [
+      `malformed JSON in /home/u/.claude/settings.json: Unexpected token 's', ..."yHelper": sk-ant-***"... is not valid JSON`,
+      '[dropped: Error]',
+      'exit 2',
+      'lock_write_error',
+    ])
+    assert.deepEqual(written[4].attributes, { read_error: `SyntaxError: Unexpected token 'p', ..."apiKey": "***"... is not valid JSON`, error_kind: 'cursor_unreadable', reason: 'stale_cursor', error: 'ECONNREFUSED' })
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -246,22 +251,25 @@ test('a real failing command with a secret in a malformed settings file leaves n
     assert.notEqual(query.status, 0, 'the broken query fails')
     const text = fs.readFileSync(path.join(home, '.hyp', 'hypaware', 'logs', 'cli.log'), 'utf8')
     assert.match(text, /"status":"failed"/, 'the failures are in the file')
-    for (const planted of ['sk-ant', 'PLANTEDSECRET', 'planted_column', 'PLANTEDLITERAL']) assert.equal(text.includes(planted), false, planted)
+    for (const planted of ['PLANTED', 'planted_column', 'PLANTEDLITERAL']) assert.equal(text.includes(planted), false, planted)
+    assert.match(text, /is not valid JSON/, 'the attach failure keeps its scrubbed message')
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
 
 test('error text is matched by the field name suffix, nested values included, and a self-scrubbed field is kept', () => {
+  // Secrets are masked in every error-text field; the rest of the message stays for diagnosis.
   const { dir, filePath } = stage()
   try {
     const file = new CliLogFile({ filePath, command: 'query' })
     new CliLogRecordExporter(file).exportBatch([/** @type {any} */ ({
       hrTime: [100, 0], severityNumber: 13, severityText: 'WARN', body: 'query.refresh_failed',
       attributes: {
-        refresh_first_failure: `Error: cannot read /home/u/data/org=acme/x.parquet near 'PLANTED-A'`,
-        lastError: 'TypeError: PLANTED-B is not a function',
-        detail: { files: [{ path: '/x', error: 'SyntaxError: "PLANTED-C" is not valid JSON' }], kind: 'refresh_failed' },
+        refresh_first_failure: `Error: cannot read https://u:PLANTED-A@host/x.parquet`,
+        lastError: 'TypeError: token ghp_PLANTEDB is not a function',
+        detail: { files: [{ path: '/x', error: 'SyntaxError: "password": "PLANTED-C" is not valid JSON' }], kind: 'refresh_failed' },
+        error_stack: 'Error: HYP_REMOTE_TOKEN=PLANTED-D\n    at run (/x.js:1:1)',
         stderr_excerpt: 'npm error code E404 npm error 404 Not Found - GET https://registry.example/x',
         error_kind: 'refresh_failed',
         flush_reason: 'backfill:claude',
@@ -271,11 +279,12 @@ test('error text is matched by the field name suffix, nested values included, an
     })])
     file.close()
     const text = fs.readFileSync(filePath, 'utf8')
-    for (const planted of ['PLANTED-A', 'PLANTED-B', 'PLANTED-C']) assert.equal(text.includes(planted), false, planted)
+    for (const planted of ['PLANTED-A', 'PLANTEDB', 'PLANTED-C', 'PLANTED-D']) assert.equal(text.includes(planted), false, planted)
     const attrs = lines(filePath)[0].attributes
-    assert.equal(attrs.refresh_first_failure, '[dropped: error text]')
-    assert.equal(attrs.lastError, '[dropped: TypeError]')
-    assert.deepEqual(attrs.detail, { files: [{ path: '[dropped: error text]', error: '[dropped: SyntaxError]' }], kind: 'refresh_failed' })
+    assert.equal(attrs.refresh_first_failure, 'Error: cannot read https://u:***@host/x.parquet')
+    assert.equal(attrs.lastError, 'TypeError: token ghp_*** is not a function')
+    assert.deepEqual(attrs.detail, { files: [{ path: '/x', error: 'SyntaxError: "password": "***" is not valid JSON' }], kind: 'refresh_failed' })
+    assert.equal(attrs.error_stack, 'Error: HYP_REMOTE_TOKEN=***\n    at run (/x.js:1:1)')
     // `npmOutputExcerpt` scrubbed it where it was made (hyparam/hypaware#3125).
     assert.equal(attrs.stderr_excerpt, 'npm error code E404 npm error 404 Not Found - GET https://registry.example/x')
     assert.equal(attrs.error_kind, 'refresh_failed')
