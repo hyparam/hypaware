@@ -555,14 +555,16 @@ duration and status, the command name (never its other arguments), the process
 ID, and the attributes the command emitted, such as file names, sizes, and
 session IDs during a history import. It is designed never to hold credentials,
 prompt content, or the text of a SQL query, and spans under 100 ms that did not
-fail are left out. An error's message is kept only when it is one of HypAware's
-own short forms: `exit` and a number, an error code such as `ECONNREFUSED`, or
-one lowercase word or identifier such as `lock_write_error`. A value that only
-has one of these shapes is kept too, such as a single word, a host name or an
-access key ID; HypAware does not log such a value as an error today. Any other
-error text, which can quote the file or input the command failed on, is written
-as `[dropped: <class>]`, where `<class>` is the error's type, or `error text`
-when none was recorded. There are two exceptions, each kept after HypAware masks
+fail are left out. An error's message and stack are kept so a failure can be
+diagnosed, with credentials masked first and the text cut to 1,000 characters.
+The masking covers the token shapes HypAware knows, a key cut short behind a
+known prefix such as `sk-ant-`, a URL password, and the value of a field or
+variable whose name says it is a credential. The piece of its input that a
+JSON parse error quotes, which can be part of a conversation or a key, is
+removed. Another error that quotes a few characters of what it failed on can
+still leave a fragment of a secret with none of those shapes. A failed query's message, which quotes the
+query, is written as `[dropped: <class>]`, where `<class>` is the error's type.
+There are two exceptions, each kept after HypAware masks
 credentials in it and cuts it to 500 characters: the excerpt of npm's output
 that a failed global install logs, and the excerpt of the output of a failed
 call to the service manager that runs the daemon (launchctl, systemctl or

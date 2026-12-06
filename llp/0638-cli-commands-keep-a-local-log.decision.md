@@ -87,6 +87,15 @@ written; today that is the text of a SQL query (`sql_truncated`), and the status
 message of a failed query, which quotes the SQL around the error (its
 `error_kind` stays). Dev telemetry and OTLP still receive them.
 
+Any other error text (a message, a stack, a child's output) is kept, because
+an error without its message is rarely diagnosable, and scrubbed first: the
+shared secret rules, a known token prefix and what follows it (an error quotes
+a key cut short), a URL password, and the value of a name that says it is a
+credential, then cut to 1,000 characters. The quote of its input that a JSON
+parse error carries is removed outright: the input is often a transcript, so
+the quote is a piece of a conversation. The file stays on the machine, and
+these rules are for the day someone sends it to us.
+
 ### Never the first write {#never-the-first-write}
 
 The log does not create the state root. A setup preview must leave a fresh
