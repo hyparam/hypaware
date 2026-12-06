@@ -220,9 +220,10 @@ async function captureTick(runtime, opts) {
   // none, so `writeCursors` takes whatever verdict is on disk now instead of
   // re-asserting the stale snapshot this tick started from. A cancelled run
   // sized nothing either: its stop cut the rotation short, so like a thrown
-  // tick it records no verdict, and a saved backlog keeps its cadence.
+  // tick it records no verdict, and a saved backlog keeps its cadence. An
+  // inventory that never resolved sized nothing at all, the same way.
   // @ref LLP 0438#writers [implements]: the tick that sized the work records the verdict beside the cursors it advanced
-  if (result.cancelled) delete cursors.pending
+  if (result.cancelled || result.unresolvedInventory) delete cursors.pending
   else if (pending) cursors.pending = true
   else if (!opts.only?.length) cursors.pending = false
   else delete cursors.pending

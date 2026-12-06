@@ -681,3 +681,58 @@ test('a foreign Link header is refused on the response that carried it, so it ne
   })
   assert.equal(fetches, 1, 'only the page that carried the header is requested')
 })
+
+// hyparam/hypaware#1298: an `all_visible` enumeration that fails, for any
+// reason, no longer escapes `captureRepos` and aborts the tick. It is one
+// recorded `(inventory)` failure, nothing is captured, and a foreign origin is
+// still refused before any request reaches it.
+test('a failed all_visible enumeration is recorded, not thrown, and a foreign Link is still never followed', async (t) => {
+  /** @type {string[]} */
+  const foreignRequests = []
+  const foreign = http.createServer((req, res) => {
+    foreignRequests.push(`${req.url} auth=${req.headers.authorization ? 'sent' : 'none'}`)
+    res.end('[]')
+  })
+  await new Promise((resolve) => foreign.listen(0, '127.0.0.1', () => resolve(undefined)))
+  t.after(() => new Promise((resolve) => { foreign.closeAllConnections(); foreign.close(() => resolve(undefined)) }))
+  const foreignPort = /** @type {import('node:net').AddressInfo} */ (foreign.address()).port
+
+  /** @type {Array<[string, (res: http.ServerResponse) => void, string]>} */
+  const cases = [
+    ['a foreign Link', (res) => sendJson(res, [{ full_name: 'acme/one' }], { link: `<http://127.0.0.1:${foreignPort}/user/repos?page=2>; rel="next"` }), 'github_foreign_origin'],
+    ['a 401', (res) => { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"message":"Bad credentials"}') }, 'github_api_error'],
+    ['a 500', (res) => { res.writeHead(500); res.end('oops') }, 'github_api_error'],
+  ]
+  for (const [label, answer, expectedKind] of cases) {
+    const api = await loopbackApi((req, res) => {
+      if (String(req.url).startsWith('/user/repos')) answer(res)
+      else { res.writeHead(404); res.end() }
+    })
+    try {
+      /** @type {Array<{ name: string, attrs: any }>} */
+      const logged = []
+      /** @type {Record<string, unknown>[]} */
+      const rows = []
+      const result = await captureRepos({
+        client: api.client,
+        config: { ignore: [], token_env: 'GITHUB_TOKEN', poll_interval: '24h', inventory: 'all_visible' },
+        cursors: { schema_version: 1, repos: {} },
+        append: async (batch) => { rows.push(...batch) },
+        log: { ...silentLog, error: (name, attrs) => logged.push({ name, attrs }) },
+        mode: 'poll',
+      })
+      assert.equal(result.repos, 0, label)
+      assert.equal(result.events, 0, label)
+      assert.equal(result.unresolvedInventory, true, label)
+      assert.deepEqual(result.errors.map((e) => e.repo), ['(inventory)'], label)
+      assert.equal(rows.length, 0, `${label}: nothing captured`)
+      assert.equal(logged[0]?.name, 'github.inventory_resolve_failed', label)
+      assert.equal(logged[0]?.attrs.mode, 'all_visible', label)
+      assert.equal(logged[0]?.attrs.error_kind, expectedKind, label)
+      assert.doesNotMatch(JSON.stringify(logged), /secret/, `${label}: the token is never logged`)
+    } finally {
+      await api.close()
+    }
+  }
+  assert.deepEqual(foreignRequests, [], 'the foreign origin receives no request, so never the token')
+})
