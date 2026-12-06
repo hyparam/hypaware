@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { PassThrough } from 'node:stream'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -11,7 +12,8 @@ import { deleteMatchingRows } from '../../src/core/cache/iceberg/store.js'
 import { appendRowsToSourceTable, discoverCachePartitions, readCursorSync } from '../../src/core/cache/partition.js'
 import { resolveIcebergDir } from '../../src/core/cache/storage.js'
 import { readRowsFromTable, scanRowsFromTable } from '../../src/core/cache/iceberg/store.js'
-import { runPurge } from '../../src/core/commands/purge.js'
+import { purgeQuestion, runPurge } from '../../src/core/commands/purge.js'
+import { captureSpoolHoldsFiles } from '../../src/core/capture_spool.js'
 import { scopeGovernance, scopeGoverns } from '../../src/core/usage-policy/matcher.js'
 import { claudeBodySpoolDir } from '../../hypaware-core/plugins-workspace/claude/src/telemetry/spool.js'
 
@@ -414,13 +416,13 @@ test('runPurge sweeps the spool for a targeted purge too, and says nothing when 
 
     const { ctx, stdout } = makeCtx({ cacheRoot, hypHome })
     assert.equal(await runPurge([REPO_B, '--yes'], ctx), 0)
-    assert.match(stdout.text, /emptied the capture spool: 1 raw body file deleted/)
+    assert.match(stdout.text, /also deleted unsaved Claude Code recordings from every session \(1 file\); Claude Code's own transcripts are not touched\n/)
     assert.deepEqual(await fs.readdir(spoolDir), [])
 
     // A second purge finds nothing and stays quiet about it.
     const second = makeCtx({ cacheRoot, hypHome })
     assert.equal(await runPurge([REPO_B, '--yes'], second.ctx), 0)
-    assert.doesNotMatch(second.stdout.text, /capture spool/)
+    assert.doesNotMatch(second.stdout.text, /Claude Code recordings/)
   } finally {
     await fs.rm(cacheRoot, { recursive: true, force: true })
     await fs.rm(hypHome, { recursive: true, force: true })
@@ -1121,4 +1123,87 @@ test('an aborted purge never reports a directory whose delete did not return', {
   assert.deepEqual(purgeObservationsFrom(thrown).purgedCwds, [REPO_A], 'only directories whose delete returned')
   const survivors = (await readRowsFromTable(resolveIcebergDir(last))).map(row => row.cwd).sort()
   assert.deepEqual(survivors, [REPO_A, REPO_B], 'the failed partition kept its rows')
+})
+
+// hyparam/hypaware#843 item 10: a yes also empties the capture spool for every
+// session, so the question a person answers says so whenever there is
+// something waiting in it. Wording from the UX pass on the fix.
+// @ref LLP 0253#purge-and-detach-sweep [tests]: the sweep stays, and the confirmation names it
+test('purgeQuestion names the unsaved recordings a yes deletes, only when there are some', () => {
+  const session = /** @type {const} */ ({ kind: 'session', id: 'abc123' })
+  assert.equal(purgeQuestion(session, [], false), 'Delete all cached rows for session abc123 from the local cache? [y/N] ')
+  assert.equal(
+    purgeQuestion(session, [], true),
+    'Delete all cached rows for session abc123 from the local cache? This also deletes unsaved Claude Code recordings from every session. [y/N] '
+  )
+  assert.equal(
+    purgeQuestion(session, ['prod'], true),
+    'Delete all cached rows for session abc123 from the local cache and remotes prod? This also deletes unsaved Claude Code recordings on this machine, from every session. [y/N] '
+  )
+  assert.equal(
+    purgeQuestion({ kind: 'all' }, [], true),
+    'Delete ALL cached rows from the local cache? This also deletes unsaved Claude Code recordings. [y/N] '
+  )
+  assert.equal(
+    purgeQuestion({ kind: 'subtree', path: REPO_B }, [], true),
+    `Delete all cached rows under ${REPO_B} from the local cache? This also deletes unsaved Claude Code recordings from every session. [y/N] `
+  )
+})
+
+test('captureSpoolHoldsFiles finds a waiting file and only a file', async () => {
+  const hypHome = await makeTmpDir('spool-holds')
+  try {
+    const spoolDir = claudeBodySpoolDir(hypHome)
+    assert.equal(await captureSpoolHoldsFiles(spoolDir), false, 'absent')
+    await fs.mkdir(path.join(spoolDir, 'nested'), { recursive: true })
+    assert.equal(await captureSpoolHoldsFiles(spoolDir), false, 'only an empty directory')
+    await fs.writeFile(path.join(spoolDir, 'nested', 'req-1.json'), '{}')
+    assert.equal(await captureSpoolHoldsFiles(spoolDir), true, 'a file one level down')
+  } finally {
+    await fs.rm(hypHome, { recursive: true, force: true })
+  }
+})
+
+/**
+ * A terminal stdin that answers once.
+ * @param {string} answer
+ */
+function ttyAnswering(answer) {
+  const stdin = Object.assign(new PassThrough(), { isTTY: true })
+  setImmediate(() => stdin.end(`${answer}\n`))
+  return stdin
+}
+
+test('an interactive purge asks about the unsaved recordings, and a no deletes neither', async () => {
+  const cacheRoot = await makeTmpDir('cli-ask')
+  const hypHome = await makeTmpDir('cli-ask-home')
+  try {
+    await seed(cacheRoot)
+    const spoolDir = claudeBodySpoolDir(hypHome)
+    await fs.mkdir(spoolDir, { recursive: true })
+    await fs.writeFile(path.join(spoolDir, 'req-1.json'), '{"messages":["a raw prompt"]}')
+
+    const no = makeCtx({ cacheRoot, hypHome })
+    no.ctx.stdin = ttyAnswering('n')
+    assert.equal(await runPurge([REPO_B], no.ctx), 0)
+    assert.match(no.stderr.text, /This also deletes unsaved Claude Code recordings from every session\. \[y\/N\] $/)
+    assert.match(no.stdout.text, /purge cancelled/)
+    assert.deepEqual(await fs.readdir(spoolDir), ['req-1.json'], 'a no leaves the spool')
+    assert.equal((await remainingRows(cacheRoot)).length, 4, 'a no leaves the rows')
+
+    const yes = makeCtx({ cacheRoot, hypHome })
+    yes.ctx.stdin = ttyAnswering('y')
+    assert.equal(await runPurge([REPO_B], yes.ctx), 0)
+    assert.deepEqual(await fs.readdir(spoolDir), [], 'a yes empties the spool, as before')
+    assert.match(yes.stdout.text, /also deleted unsaved Claude Code recordings from every session \(1 file\)/)
+
+    // Nothing waiting: the question is the old one.
+    const quiet = makeCtx({ cacheRoot, hypHome })
+    quiet.ctx.stdin = ttyAnswering('n')
+    assert.equal(await runPurge([REPO_B], quiet.ctx), 0)
+    assert.doesNotMatch(quiet.stderr.text, /Claude Code/)
+  } finally {
+    await fs.rm(cacheRoot, { recursive: true, force: true })
+    await fs.rm(hypHome, { recursive: true, force: true })
+  }
 })
