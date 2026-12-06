@@ -634,11 +634,13 @@ accepts them; an older server receives the other rows without them. An
 agent's shell is recognized by the presence of environment variables that
 known agents set; their values are not read or sent.
 
-The daemon health counts are totals of rows and bytes, with only a stage
-(capture, write or export) attached. Sessions from `local-only` folders and
-clients are recorded on this host, so they are in the captured and written
-totals; they are never exported, so they are not in the export totals.
-Ignored sessions are never recorded and are not counted.
+The daemon health counts and gauges carry only a stage (capture, write or
+export): totals of rows, bytes and failures, the bytes captured but not yet
+written and how long the oldest has waited, and the time since each stage last
+succeeded. Sessions from `local-only` folders and clients are recorded on this
+host, so they are in the capture and write figures; they are never exported,
+so they are not in the export figures. Ignored sessions are never recorded and
+are not counted.
 
 Conversations, prompts, responses, argument values, SQL, file paths, credentials,
 and free-text error messages are excluded. Coverage is partial: a killed process
