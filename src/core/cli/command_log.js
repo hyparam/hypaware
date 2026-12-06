@@ -7,6 +7,7 @@ import { getLogger } from '../observability/index.js'
 import { versionInfo } from '../commands/misc.js'
 import { isNpxBinPath } from './global_install.js'
 import { isTty } from './stdio.js'
+import { redactSecretText } from '../secret_rules.js'
 
 /**
  * One start line, one finish (or failure) line per CLI command, so an
@@ -32,7 +33,9 @@ export function isClientHookCommand(argv) {
 /**
  * The command words of argv: the first token, and the second only when the
  * pair is a known command name. Any other argv is left out, because it can
- * hold a token, a path, or a query.
+ * hold a token, a path, or a query. The first token is kept even when it is
+ * no command, since what an agent guessed at is worth seeing, but with
+ * secrets masked and cut to 64 characters, in case it is a pasted token.
  *
  * @param {string[]} argv
  * @param {(name: string) => boolean} isKnown
@@ -44,7 +47,7 @@ export function commandName(argv, isKnown) {
   if (first && typeof second === 'string' && !second.startsWith('-') && isKnown(`${first} ${second}`)) {
     return `${first} ${second}`
   }
-  return first
+  return redactSecretText(first).slice(0, 64)
 }
 
 /**
@@ -84,7 +87,7 @@ export function errorFields(error) {
  */
 export function createCommandLog(argv, startedAt = performance.now()) {
   const logger = getLogger('cli')
-  let command = typeof argv[0] === 'string' ? argv[0] : ''
+  let command = typeof argv[0] === 'string' ? redactSecretText(argv[0]).slice(0, 64) : ''
   const durationMs = () => Math.round(performance.now() - startedAt)
   return {
     /**

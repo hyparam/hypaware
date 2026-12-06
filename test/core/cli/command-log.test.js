@@ -15,6 +15,10 @@ test('commandName keeps the second word only when the pair is a known command', 
   assert.equal(commandName(['query', 'select * from x'], isKnown), 'query')
   assert.equal(commandName(['daemon', '--help'], () => true), 'daemon')
   assert.equal(commandName([], isKnown), '')
+  assert.equal(commandName(['sessions', 'list'], isKnown), 'sessions', 'a guessed command is kept')
+  const pasted = commandName(['ghp_' + 'a1B2'.repeat(9)], isKnown)
+  assert.ok(!pasted.includes('a1B2'), 'a pasted token is masked')
+  assert.equal(commandName(['x'.repeat(200)], isKnown).length, 64)
 })
 
 test('environmentFlags reports booleans, never values', () => {
