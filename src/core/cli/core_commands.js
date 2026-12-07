@@ -81,6 +81,7 @@ const runSync = lazy(() => import('../commands/sync.js'), 'runSync')
 const runInit = lazy(() => import('../commands/init.js'), 'runInit')
 const runJoin = lazy(() => import('../commands/central.js'), 'runJoin')
 const runLeave = lazy(() => import('../commands/central.js'), 'runLeave')
+const runBitbucketConnect = lazy(() => import('../commands/bitbucket.js'), 'runBitbucketConnect')
 const runGithubConnect = lazy(() => import('../commands/github.js'), 'runGithubConnect')
 const runLinearConnect = lazy(() => import('../commands/linear.js'), 'runLinearConnect')
 const runPurge = lazy(() => import('../commands/purge.js'), 'runPurge')
@@ -154,6 +155,10 @@ const CORE_COMMAND_GROUPS = [
   {
     name: 'github',
     summary: 'Connect GitHub and collect repository activity',
+  },
+  {
+    name: 'bitbucket',
+    summary: 'Connect Bitbucket and collect repository activity',
   },
   {
     name: 'linear',
@@ -376,6 +381,15 @@ function buildCoreCommands(registry) {
       help: 'Enables GitHub collection and opens device-code sign-in. --no-browser prints the URL and code.',
       bootProfile: 'none',
       run: runGithubConnect,
+    },
+    {
+      name: 'bitbucket connect',
+      category: 'capture-movement',
+      summary: 'Enable Bitbucket collection and sign in',
+      usage: coreUsage('bitbucket connect'),
+      help: 'Enables Bitbucket collection and asks for an API token or access token at a masked prompt. --email names the Atlassian account an API token belongs to.',
+      bootProfile: 'none',
+      run: runBitbucketConnect,
     },
     {
       name: 'linear connect',

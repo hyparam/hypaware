@@ -10,34 +10,39 @@ descriptions, comment text, and diffs remain on Bitbucket.
 
 Bitbucket Data Center and the Bitbucket issue tracker are not collected.
 
-## Set it up
+## Connect Bitbucket
 
-`hyp setup` does not offer Bitbucket. Add the plugin and its graph dependency
-to `plugins[]` in your config:
-
-```json
-{ "name": "@hypaware/context-graph" },
-{ "name": "@hypaware/bitbucket" }
-```
-
-Then store a credential and restart the daemon so it loads the plugin:
+Run this command to enable collection and sign in:
 
 ```sh
-hyp bitbucket login --email you@example.com
-hyp bitbucket status
-hyp daemon restart
+hyp bitbucket connect --email you@example.com
 ```
 
-Login asks for the token at a masked prompt. Bitbucket has no browser sign-in
-that HypAware can use, so you create the token yourself:
+The command asks for a token at a masked prompt. It saves the local settings
+and restarts a running service daemon after sign-in. Re-run it to finish an
+interrupted connection. `hyp setup` does not offer Bitbucket.
+
+Bitbucket has no browser sign-in that HypAware can use, so you create the
+token yourself:
 
 - **An Atlassian API token** with Bitbucket read scopes for repositories and
   pull requests. Pass the Atlassian account email it belongs to with `--email`.
 - **A workspace, project, or repository access token** with the same read
-  scopes. Run `hyp bitbucket login` with no email.
+  scopes. Run `hyp bitbucket connect` with no email.
 
 Create the Atlassian API token with scopes, for the Bitbucket app. Bitbucket
 rejects an API token created without scopes with HTTP 401.
+
+If your organization manages Bitbucket collection, connect uses its settings.
+If it turns Bitbucket or the context graph off, connect makes no change and
+asks you to contact your administrator.
+
+Change the token or check access at any time:
+
+```sh
+hyp bitbucket login --email you@example.com
+hyp bitbucket status
+```
 
 The token is checked with Bitbucket before it is saved, privately, in the
 plugin's state directory. A running daemon picks up login and logout on its

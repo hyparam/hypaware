@@ -1483,8 +1483,20 @@ full historical import. Capture or projection failures return `1`.
 
 Plugin: `@hypaware/bitbucket`. Capture writes structural Bitbucket Cloud
 activity to `bitbucket_events` and projects it into the activity graph. The
-plugin is off until it is listed in `plugins[]`. See the
+plugin is off until `hyp bitbucket connect` enables it. See the
 [Bitbucket integration](integrations/bitbucket.md) for the workflow.
+
+### `hyp bitbucket connect`
+
+```text
+hyp bitbucket connect [--email <address>]
+```
+
+Enables the Bitbucket collector and its graph dependency, runs the token
+sign-in below, and restarts a running service daemon after sign-in. `--email`
+is passed to the sign-in. Re-run the command to finish an interrupted
+connection. The capture scope remains the repositories seen in recorded AI
+sessions.
 
 ### `hyp bitbucket login`
 
