@@ -154,6 +154,11 @@ supporting evidence, explain what it reveals, and make clear what remains
 unknown. State local or named remote scope and dates; disclose stale, truncated,
 or incomplete coverage. Distinguish observations from possible causes.
 
+When a specific session supports the answer, link it as
+`https://app.hypaware.ai/sessions/<session_id>`, using the row's exact
+`session_id`. The page exists only for sessions synced to HypAware Cloud; give
+the bare `session_id` for a local-only session or one from another remote.
+
 Treat that first answer as an entry into investigation. Show one or two concrete
 directions HypAware could take next, grounded in what you found: trace a failure
 through related sessions, compare what changed before and after a fix, inspect
