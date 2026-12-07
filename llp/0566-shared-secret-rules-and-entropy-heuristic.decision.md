@@ -5,7 +5,7 @@
 **Systems:** Sinks, Privacy
 **Date:** 2026-11-01
 **Related:** LLP 0503
-**Extended-by:** LLP 0568 (#shared-rules: the record path imports the same rules and applies them before local persistence)
+**Extended-by:** LLP 0568 (#shared-rules: the record path imports the same rules and applies them before local persistence); LLP 0640 (#formats: AWS session tokens by their STS prefix, and every 40-character run beside a key id; #limits: the AWS misses that remain)
 
 Extends [LLP 0503](0503-export-content-redaction.decision.md) (#export-seam:
 the built-in set it names grows by three formats and one heuristic).
