@@ -333,17 +333,26 @@ commits to any of them: a guard another process holds must refuse the whole
 chunk, never a partition of it, or the checkpoint-free replay would commit the
 partitions ahead of the refusal a second time (LLP 0347).
 
-An atomic directory creation grants ownership. A single PID/nonce filename
-identifies the owner. Contention fails immediately for retry, with no polling
+An atomic directory creation takes the lock name. The claimant then publishes
+its single PID/nonce owner file by renaming a staged directory that already
+holds it onto the empty one. The rename refuses a non-empty directory, so a
+claimant whose empty directory was taken over loses. Release renames the
+directory off the lock name before emptying it. A hard kill leaves at worst
+an empty lock or a stray uniquely named directory beside it, never a held
+lock without an owner. Contention fails immediately for retry, with no polling
 or additional waiter queue. A live or unverifiable owner is never evicted by
 age. A dead owner is reclaimed by unlinking its exact filename, then removing
 the empty directory; a contender losing that unlink must stop. PID reuse may
 delay recovery but cannot permit concurrent writers. An owner naming the
 claimant's own PID that the claimant does not hold is dead: a containerized
 daemon restarts as the same PID, so a liveness probe alone would keep that
-guard forever. An empty or malformed
-lock fails closed; after stopping all writers an operator may remove such a
-lock left by an interrupted ownership publication or recovery. Updated writers
+guard forever. An empty lock is unowned, and a claimant removes it once it is two
+seconds old. Younger than that it is busy: it may be a claim or release in
+flight, and an older binary writes its owner file after making the directory,
+so taking it sooner would give the lock two holders. The removal cannot take a
+successor's directory, which is never empty. A malformed
+lock fails closed; after stopping all writers an operator may remove it.
+Updated writers
 must be restarted before relying on this protocol; old binaries do not honor
 it. The cache must be local to processes in the same PID namespace.
 

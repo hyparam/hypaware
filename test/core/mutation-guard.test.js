@@ -12,19 +12,32 @@ import { claimPartitionMutation, isPartitionMutationBusy } from '../../src/core/
 /** @import { TestContext } from 'node:test' */
 
 /**
- * Stage a held lock directory so the guard's own `mkdir` hits EEXIST and falls
- * into the inspect-the-holder path, where the injected `readdir` fires.
+ * Stage a lock directory holding one entry, so the guard's own `mkdir` hits
+ * EEXIST and falls into the inspect-the-holder path, where the injected
+ * `readdir` fires. The default entry names a live owner (the test runner).
  *
  * @param {TestContext} t
+ * @param {string} [entry]
  */
-async function stagedContention(t) {
+async function stagedContention(t, entry = `${process.ppid}-${randomUUID()}`) {
   const base = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hyp-mutation-guard-'))
   t.after(() => fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10 }))
   const partitionDir = path.join(base, 'datasets', 'ds', 'source=a')
   fs.mkdirSync(path.dirname(partitionDir), { recursive: true })
   const lockDir = path.join(path.dirname(partitionDir), `.${path.basename(partitionDir)}.mutation-lock`)
   fs.mkdirSync(lockDir, { recursive: true })
+  if (entry) fs.writeFileSync(path.join(lockDir, entry), '')
   return { partitionDir, lockDir }
+}
+
+/**
+ * Everything the guard left beside the partition: the lock directory and any
+ * staging directory.
+ *
+ * @param {string} partitionDir
+ */
+function guardLeftovers(partitionDir) {
+  return fs.readdirSync(path.dirname(partitionDir)).filter((name) => name.includes('.mutation-lock'))
 }
 
 // On win32, readdir of a lock directory another process is concurrently
@@ -65,9 +78,7 @@ test('claimPartitionMutation still rethrows a non-contention readdir error raw',
  * @param {TestContext} t
  */
 async function stagedDeadOwner(t) {
-  const { partitionDir, lockDir } = await stagedContention(t)
-  fs.writeFileSync(path.join(lockDir, `${process.pid}-${randomUUID()}`), '')
-  return { partitionDir, lockDir }
+  return stagedContention(t, `${process.pid}-${randomUUID()}`)
 }
 
 // Recovery that loses its race reads as busy and stops: a competing reclaimer
@@ -110,9 +121,91 @@ test('claimPartitionMutation reclaims a dead owner and takes the guard', async (
   assert.equal(fs.existsSync(lockDir), false)
 })
 
+// A hard kill between the two steps of a claim or release leaves the directory
+// with no entry, and that used to refuse every later claim until someone
+// removed it by hand. Nothing owns an empty lock, so once it is older than the
+// grace the next claim takes it.
+test('claimPartitionMutation takes an empty lock directory left by a killed process', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t, '')
+  const old = new Date(Date.now() - 60_000)
+  fs.utimesSync(lockDir, old, old)
+  const release = claimPartitionMutation(partitionDir)
+  assert.match(fs.readdirSync(lockDir).join(), new RegExp(`^${process.pid}-`))
+  assert.throws(() => claimPartitionMutation(partitionDir), (err) => isPartitionMutationBusy(err), 'the taken lock is held')
+  release()
+  assert.deepEqual(guardLeftovers(partitionDir), [])
+})
+
+// An empty lock that was just made is a claim or release passing through it:
+// an older binary makes the directory and then writes its owner file, and
+// taking the directory in between would give the lock two holders.
+test('claimPartitionMutation refuses an empty lock directory that was just made', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t, '')
+  assert.throws(() => claimPartitionMutation(partitionDir), (err) => isPartitionMutationBusy(err))
+  assert.deepEqual(guardLeftovers(partitionDir), [path.basename(lockDir)])
+})
+
+// win32 refuses a rename onto an existing directory even when it is our own
+// empty one, so there the claim removes it and renames into the gap.
+test('claimPartitionMutation publishes its owner where the rename will not replace a directory', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t, '')
+  fs.rmdirSync(lockDir)
+  const real = Object.getOwnPropertyDescriptor(process, 'platform')
+  assert.ok(real)
+  Object.defineProperty(process, 'platform', { ...real, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', real))
+  const renameSync = fs.renameSync
+  let refused = false
+  t.mock.method(fs, 'renameSync', (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
+    if (!refused && to === lockDir) {
+      refused = true
+      throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' })
+    }
+    return renameSync(from, to)
+  })
+  const release = claimPartitionMutation(partitionDir)
+  assert.ok(refused)
+  assert.equal(fs.readdirSync(lockDir).length, 1)
+  release()
+  assert.deepEqual(guardLeftovers(partitionDir), [])
+})
+
+// A claimant that stalled past the grace had its empty directory taken over.
+// Its rename lands on the successor's published owner and must lose.
+test('claimPartitionMutation loses when a successor took its empty directory', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t, '')
+  fs.rmdirSync(lockDir)
+  const successor = `${process.ppid}-${randomUUID()}`
+  const mkdirSync = fs.mkdirSync
+  t.mock.method(fs, 'mkdirSync', (/** @type {fs.PathLike} */ dir, /** @type {any} */ options) => {
+    const made = mkdirSync(dir, options)
+    if (dir === lockDir) fs.writeFileSync(path.join(lockDir, successor), '')
+    return made
+  })
+  assert.throws(() => claimPartitionMutation(partitionDir), (err) => isPartitionMutationBusy(err))
+  assert.deepEqual(fs.readdirSync(lockDir), [successor])
+  assert.deepEqual(guardLeftovers(partitionDir), [path.basename(lockDir)])
+})
+
+// The owner file is written before the lock name exists, so a refused claim
+// has a staging directory to take back: a contended partition must not collect
+// one per refusal.
+test('claimPartitionMutation leaves nothing behind when it is refused', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t)
+  assert.throws(() => claimPartitionMutation(partitionDir), (err) => isPartitionMutationBusy(err))
+  assert.deepEqual(guardLeftovers(partitionDir), [path.basename(lockDir)])
+})
+
+// A malformed lock still fails closed: only an empty directory is unowned.
+test('claimPartitionMutation refuses a lock whose entry names no owner', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t, 'not-an-owner')
+  assert.throws(() => claimPartitionMutation(partitionDir), (err) => isPartitionMutationBusy(err))
+  assert.deepEqual(fs.readdirSync(lockDir), ['not-an-owner'])
+})
+
 /**
  * Fail the guard's own claim `mkdir` of the lock directory with `code`, leaving
- * the recursive parent mkdir alone, with `process.platform` set to `platform`.
+ * its other mkdirs alone, with `process.platform` set to `platform`.
  *
  * @param {TestContext} t
  * @param {string} code
@@ -128,7 +221,7 @@ async function failedClaimMkdir(t, code, platform) {
   t.after(() => Object.defineProperty(process, 'platform', real))
   const mkdirSync = fs.mkdirSync
   t.mock.method(fs, 'mkdirSync', (/** @type {fs.PathLike} */ dir, /** @type {any} */ options) => {
-    if (options?.recursive) return mkdirSync(dir, options)
+    if (!String(dir).endsWith('.mutation-lock')) return mkdirSync(dir, options)
     throw Object.assign(new Error(`${code}: injected`), { code })
   })
   return partitionDir
@@ -147,6 +240,8 @@ for (const code of ['EPERM', 'ENOENT', 'EBUSY']) {
       (err) => isPartitionMutationBusy(err),
       `${code} from the claim mkdir should surface as a busy refusal on win32`,
     )
+    t.mock.restoreAll()
+    assert.deepEqual(guardLeftovers(partitionDir), [])
   })
 }
 
