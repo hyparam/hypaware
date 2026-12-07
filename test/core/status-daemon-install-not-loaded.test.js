@@ -140,7 +140,11 @@ test('an unloaded unit with a foreground daemon running stays healthy', async ()
   assert.equal(report.overall, 'healthy')
   const diag = report.diagnostics.find((d) => d.kind === 'daemon_loaded_no_pid')
   assert.equal(diag?.severity, 'warning')
-  assert.deepEqual(diag?.repair, ['hyp daemon restart'], 'the running half keeps the repair it had')
+  // Issue #1390: `hyp daemon restart` exits 1 against a unit the manager
+  // never loaded, so it is not the repair here. The foreground daemon stops
+  // first, or the service the install starts finds it holding the pid.
+  assert.deepEqual(diag?.repair, ['hyp daemon stop && hyp daemon install  # hands capture from the foreground daemon to the service'])
+  assert.match(renderText(report), /Next: hyp daemon stop && hyp daemon install  # hands capture from the foreground daemon to the service/, 'printed whole, since status prints only the first repair')
 })
 
 // The second over-fixing guard, and the reason `capturingNothing` is not just
@@ -168,6 +172,9 @@ test('an unloaded unit whose probe could not answer stays a warning', async () =
   const diag = report.diagnostics.find((d) => d.kind === 'daemon_loaded_no_pid')
   assert.equal(diag?.severity, 'warning')
   assert.doesNotMatch(diag?.message ?? '', /nothing is being captured/)
+  // Whether the unit is loaded is unknown here, so the repair is the one
+  // that works either way: the install's load step (issue #1390).
+  assert.deepEqual(diag?.repair, ['hyp daemon install'])
 })
 
 // The third over-fixing guard, and the one PR #2261 created. `hyp daemon
