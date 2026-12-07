@@ -141,7 +141,7 @@ export async function runPurge(argv, ctx) {
   // hold the rows (LLP 0417 #cache-mutation-guard), so the run is incomplete
   // however much of the rest of the cache it purged. Name them and fail. Both
   // remedies, because the same refusal covers a lock no writer will ever
-  // release: LLP 0417 #cache-mutation-guard has an empty or malformed lock fail
+  // release: LLP 0417 #cache-mutation-guard has a malformed lock fail
   // closed until an operator removes it with every writer stopped, and a
   // retry-only instruction would send that operator round forever.
   const skippedCount = summary.partitionsSkipped.length
