@@ -142,7 +142,10 @@ export function claimPartitionMutation(partitionDir) {
     // A refused claim must not leave its staging directory behind.
     if (!claimed) {
       try {
-        fs.rmSync(staging, { recursive: true, force: true })
+        fs.unlinkSync(path.join(staging, owner))
+      } catch { /* the owner file was never written */ }
+      try {
+        fs.rmdirSync(staging)
       } catch { /* best effort: the refusal itself is the error to report */ }
     }
   }
