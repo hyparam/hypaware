@@ -463,7 +463,10 @@ rules. A secret or session token broken across lines is usually missed, and so
 is a session token shorter than 300 characters or one that starts with a prefix
 the rule does not know. The random-token heuristic below catches nearly every
 such secret access key with no `/` or `+` (about 3 in 10 keys have neither).
-These AWS rules need the first release after HypAware 1.58.0.
+These AWS rules need the first release after HypAware 1.58.0. Two of them need
+the first release after HypAware 1.59.0: masking every 40-character run after
+an access-key ID (1.59.0 masks only the first), and recognizing a session token
+by its prefix with no field name next to it.
 
 A heuristic also masks unknown random tokens: a standalone run of 32 to 128
 letters, digits, `-` and `_` that mixes uppercase, lowercase and digits and is
