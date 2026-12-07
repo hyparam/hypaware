@@ -74,6 +74,7 @@ HypAware 1.42.0. It includes setup, session startup, and upload after replies.
 | Integration | Status | Runs on | How HypAware records it | Backfill | Setup |
 | --- | --- | --- | --- | --- | --- |
 | [OpenRouter Broadcast](integrations/openrouter.md) | Supported | OpenRouter's cloud | OpenRouter sends model requests and usage to your HypAware server | No | HypScope > Service accounts > Connect OpenRouter |
+| [LiteLLM Proxy](integrations/litellm.md) | Beta | Your LiteLLM Proxy | The proxy's OpenTelemetry v2 exporter sends model requests and usage to your HypAware server; message content only when you turn it on | No | HypScope > Service accounts > Connect LiteLLM |
 
 ## Local models
 
