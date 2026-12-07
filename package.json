@@ -1,6 +1,6 @@
 {
   "name": "hypaware",
-  "version": "1.58.0",
+  "version": "1.59.0",
   "type": "module",
   "description": "The improvement loop for all your agents.",
   "mcpName": "ai.hypaware/hypaware",
