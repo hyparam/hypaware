@@ -21,6 +21,22 @@ hyp bitbucket connect --email you@example.com
 The command asks for a token at a masked prompt. It saves the local settings
 and restarts a running service daemon after sign-in. Re-run it to finish an
 interrupted connection. `hyp setup` does not offer Bitbucket.
+`hyp bitbucket connect` needs the first release after HypAware 1.59.0. On
+HypAware 1.59.0 and earlier, add the plugin and its graph dependency to
+`plugins[]` in your config:
+
+```json
+{ "name": "@hypaware/context-graph" },
+{ "name": "@hypaware/bitbucket" }
+```
+
+Then store a credential and restart the daemon so it loads the plugin:
+
+```sh
+hyp bitbucket login --email you@example.com
+hyp bitbucket status
+hyp daemon restart
+```
 
 Bitbucket has no browser sign-in that HypAware can use, so you create the
 token yourself:
