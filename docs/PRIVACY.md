@@ -451,18 +451,19 @@ A secret that follows an access-key ID on the same line, as
 masks every 40-character run that starts within 120 characters after the ID, so
 a commit SHA between the ID and the secret is masked along with it. A session
 token is also recognized with no field name next to it: a run of 300 or more
-base64 characters that starts with the prefix an STS session token begins with,
-wherever it appears, such as on a line of its own, in an error message, under a
-generic name in Terraform or CloudFormation output, or as an unquoted
-`SessionToken` value in YAML. The AWS CLI's credential cache
+base64 characters that starts with one of the four known prefixes STS session
+tokens begin with, wherever it appears, such as on a line of its own, in an
+error message, under a generic name in Terraform or CloudFormation output, or
+as an unquoted `SessionToken` value in YAML. The AWS CLI's credential cache
 (`.aws/cli/cache`) also counts as a credential store for file-tool masking; the
 AWS SSO token cache does not. A secret access key with no field name and no
 access-key ID near it, such as one printed on a line of its own or under a
 generic name in Terraform or CloudFormation output, is not recognized by these
-rules, and a secret or session token broken across lines is usually missed. The
-random-token heuristic below catches nearly every such secret access key with
-no `/` or `+` (about 3 in 10 keys have neither). These AWS rules need the first
-release after HypAware 1.58.0.
+rules. A secret or session token broken across lines is usually missed, and so
+is a session token shorter than 300 characters or one that starts with a prefix
+the rule does not know. The random-token heuristic below catches nearly every
+such secret access key with no `/` or `+` (about 3 in 10 keys have neither).
+These AWS rules need the first release after HypAware 1.58.0.
 
 A heuristic also masks unknown random tokens: a standalone run of 32 to 128
 letters, digits, `-` and `_` that mixes uppercase, lowercase and digits and is

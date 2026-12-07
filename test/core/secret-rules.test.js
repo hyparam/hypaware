@@ -349,8 +349,9 @@ test('every 40-character run near a key id is masked, so a commit SHA between th
 
 // Known misses (LLP 0640#misses). These pin what is NOT masked, so nobody
 // later believes it is: a bare 40-character secret access key holding `/` or
-// `+` with no key id or field name near it, and a session token broken
-// across lines. If a rule ever covers one, change its test on purpose.
+// `+` with no key id or field name near it, a session token broken across
+// lines, and a session token under 300 characters or with a prefix the rule
+// does not know. If a rule ever covers one, change its test on purpose.
 test('KNOWN MISS: a secret access key with no field name and no key id near it is not masked', () => {
   const { string } = generator(43)
   const B64 = ALNUM + '+/'
@@ -393,5 +394,18 @@ test('the session-token and key-id rules stay linear on pathological input', () 
     const started = performance.now()
     redactSecretText(text)
     assert.ok(performance.now() - started < 2000, `took more than 2 s on 1 MB of ${text.slice(0, 16)}`)
+  }
+})
+
+test('KNOWN MISS: a session token under 300 characters, or with a prefix the rule does not know, is not masked', () => {
+  const { string } = generator(53)
+  const B64 = ALNUM + '+/'
+  // Shorter than the rule's 300, though it opens with a known prefix.
+  const short = 'IQoJb3JpZ2lu' + string(260, B64) + '='
+  // Long enough, but its opening is not one of the four prefixes (LLP 0640#sts-token).
+  const unknownPrefix = 'IgoJb3JpZ2lu' + string(600, B64) + '='
+  for (const token of [short, unknownPrefix]) {
+    const text = `An error occurred: the security token '${token}' is invalid`
+    assert.equal(redactSecretText(text), text, token.slice(0, 16))
   }
 })
