@@ -1326,10 +1326,16 @@ test('derivation is memoized per cwd across sessions', async () => {
         return { git_remote: `remote-for:${cwd}` }
       },
     })
-    const items = await collectItems(provider.run(runContext().ctx))
+    const { ctx, entries } = runContext()
+    const items = await collectItems(provider.run(ctx))
     assert.equal(items.length, 3)
     // Two distinct cwds → exactly two derivations despite three sessions.
     assert.deepEqual(derivedFor.sort(), ['/repo/one', '/repo/two'])
+    // The summary line counts them, so a history that is slow because it
+    // spans many folders says so in the log.
+    const done = entries.find((entry) => entry.message === 'claude.backfill.scan_complete')
+    assert.equal(done?.fields?.repo_probes, 2)
+    assert.equal(typeof done?.fields?.repo_probe_ms, 'number')
 
     const byCwd = new Map(items.map((i) => [value(i).cwd, value(i).git_remote]))
     assert.equal(byCwd.get('/repo/one'), 'remote-for:/repo/one')

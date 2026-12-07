@@ -69,6 +69,15 @@ for how long) and `backfill.slow_file` for any file that takes over a second,
 with its path and size. A stall names its file within 5 seconds, and the log
 grows with the length of the run, not the size of the history.
 
+A progress line also says where the time went, because "slow but moving" does
+not name a cause: the time spent building rows and writing them, the process's
+memory, and any numeric counter the provider reports with its progress (the
+Claude importer's git lookups and their total time). Only numbers are taken
+from a provider, under at most 16 short lowercase names, so it cannot put a
+path or text in the line. One last line is
+logged when the scan ends, and `backfill.flush_started` marks the start of the
+final flush, the one step that otherwise logs nothing until it is over.
+
 Spans follow the same rule. A span under 100 ms that did not fail stays out
 of the file: an import emits several per session, and they would fill the cap
 the same way. Slow and failed spans, which are the ones that explain a
