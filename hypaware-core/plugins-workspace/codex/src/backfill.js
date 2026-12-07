@@ -1288,11 +1288,11 @@ function projectedMessageFromItem(item) {
   }
   if (!message) return undefined
 
-  // Codex stamps every review session's messages with the same constant ids
+  // Older Codex stamps every review session's messages with the same constant ids
   // (`review_rollout_user`, `review_rollout_assistant`). They do not identify
   // a message, so leave identity to the fallback, which separates sessions.
   const nativeId = stringValue(payload.id)
-  if (nativeId && !nativeId.startsWith('review_rollout_')) message.message_id = nativeId
+  if (nativeId && nativeId !== 'review_rollout_user' && nativeId !== 'review_rollout_assistant') message.message_id = nativeId
   if (item.timestampMs !== undefined) message.message_created_at = new Date(item.timestampMs).toISOString()
   // The checkpoint helper recovers an id from its matching replacement item.
   // Carry the native item type as a provenance breadcrumb on the row.
