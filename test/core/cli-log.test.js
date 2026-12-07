@@ -182,6 +182,52 @@ test('an import progress line says where the time went, and takes only numbers f
   }
 })
 
+// A progress line is diagnostics. Reading memory throws EMFILE when the
+// process is out of descriptors, and stop() runs in the import's finally.
+test('a progress line that cannot read memory still logs, and stop() never throws', async () => {
+  /** @type {Array<{ message: string, fields: any }>} */
+  const logged = []
+  const record = (/** @type {string} */ message, /** @type {any} */ fields) => { logged.push({ message, fields }) }
+  const log = { debug: record, info: record, warn: record, error: record }
+  const original = process.memoryUsage
+  process.memoryUsage = /** @type {any} */ (() => { throw Object.assign(new Error('EMFILE: too many open files, uv_resident_set_memory'), { code: 'EMFILE' }) })
+  try {
+    const progress = createImportProgress({ provider: 'claude', log, result: /** @type {any} */ ({ items_seen: 1, rows_written: 1 }), intervalMs: 60_000, now: () => 0 })
+    await progress.file({ files_done: 0, files_total: 1 })
+    await progress.stop()
+  } finally {
+    process.memoryUsage = original
+  }
+  const lines = logged.filter((l) => l.message === 'backfill.progress')
+  assert.equal(lines.length, 1)
+  assert.equal('rss_bytes' in lines[0].fields, false)
+  assert.equal('heap_used_bytes' in lines[0].fields, false)
+
+  const throwing = { debug() {}, info() { throw new Error('log sink failed') }, warn() { throw new Error('log sink failed') }, error() {} }
+  const quiet = createImportProgress({ provider: 'claude', log: throwing, result: /** @type {any} */ ({ items_seen: 0, rows_written: 0 }), intervalMs: 60_000, slowFileMs: 0, now: () => 0 })
+  await quiet.file({ files_done: 0, files_total: 1, source_path: '/x/a.jsonl' })
+  await quiet.stop()
+})
+
+test('a progress line takes at most 16 provider counters, only under short lowercase names, after none of the runner fields', async () => {
+  /** @type {Array<{ message: string, fields: any }>} */
+  const logged = []
+  const record = (/** @type {string} */ message, /** @type {any} */ fields) => { logged.push({ message, fields }) }
+  const log = { debug: record, info: record, warn: record, error: record }
+  /** @type {Record<string, unknown>} */
+  const attributes = { files_done: 1, files_total: 2, provider: 9, elapsed_ms: 1, 'Bad-Key': 1, CamelCase: 2, ['x'.repeat(65)]: 3, '/home/ann/repo': 4 }
+  for (let i = 0; i < 20; i++) attributes[`counter_${i}`] = i
+  const progress = createImportProgress({ provider: 'claude', log, result: /** @type {any} */ ({ items_seen: 1, rows_written: 1 }), intervalMs: 60_000, now: () => 0 })
+  await progress.file(attributes)
+  await progress.stop()
+  const { fields } = logged.filter((l) => l.message === 'backfill.progress')[0]
+  assert.equal(fields.provider, 'claude', 'a counter never replaces the provider name')
+  assert.equal(fields.elapsed_ms, 0, 'or a runner field')
+  for (const bad of ['Bad-Key', 'CamelCase', 'x'.repeat(65), '/home/ann/repo']) assert.equal(bad in fields, false, bad)
+  const counters = Object.keys(fields).filter((k) => k.startsWith('counter_'))
+  assert.ok(counters.length <= 16, `${counters.length} counters`)
+})
+
 test('fast spans and query text stay out of the file; slow or failed spans stay in', () => {
   const { dir, filePath } = stage()
   try {

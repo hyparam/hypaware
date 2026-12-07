@@ -768,6 +768,10 @@ const PROGRESS_LOG_MS = 5_000
 /** A file that takes longer than this, read through written, is logged by name. */
 const SLOW_FILE_MS = 1_000
 
+/** A provider counter name the progress line accepts, and how many it takes. */
+const PROGRESS_COUNTER_NAME = /^[a-z][a-z0-9_]{0,63}$/
+const PROGRESS_COUNTER_MAX = 16
+
 /**
  * Track a provider's per-file progress events: hand them to the caller's
  * display, log where the import is every few seconds (a stall then names the
@@ -780,8 +784,12 @@ const SLOW_FILE_MS = 1_000
  * Each progress line also says where the time went: the runner's materialize
  * and write totals, the process's memory, and any numeric counter the
  * provider put on its progress event (the Claude importer's git lookups, for
- * one). Numbers only, so a provider cannot put a path or text in the line.
- * A last line is logged when the scan ends, so a short run has its totals too.
+ * one). Numbers only, under at most 16 short lowercase names, so a provider
+ * cannot put a path or text in the line, and its counters never replace the
+ * runner's own fields. A last line is logged when the scan ends, so a short
+ * run has its totals too. A progress line is diagnostics: nothing in it may
+ * end the import or the process, so a failure to read memory or to log is
+ * swallowed.
  *
  * @ref LLP 0638#import-progress [implements]: periodic progress and slow-file lines instead of one per session
  * @param {{
@@ -805,27 +813,43 @@ export function createImportProgress({ provider, log, result, onProgress, stepMs
   /** @type {Record<string, unknown> | undefined} */
   let latest
   function logProgress() {
-    /** @type {Record<string, number>} */
-    const counters = {}
-    for (const key in latest) {
-      const value = latest[key]
-      if (key !== 'files_done' && key !== 'files_total' && typeof value === 'number' && Number.isFinite(value)) counters[key] = value
+    try {
+      /** @type {Record<string, number>} */
+      const counters = {}
+      let kept = 0
+      for (const key in latest) {
+        if (kept >= PROGRESS_COUNTER_MAX) break
+        const value = latest[key]
+        if (key === 'files_done' || key === 'files_total' || !PROGRESS_COUNTER_NAME.test(key)) continue
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        counters[key] = value
+        kept += 1
+      }
+      // Reading memory opens a file under /proc, so it throws EMFILE when the
+      // process is out of descriptors; the line then goes without it.
+      /** @type {NodeJS.MemoryUsage | undefined} */
+      let memory
+      try {
+        memory = process.memoryUsage()
+      } catch {}
+      log.info('backfill.progress', {
+        // First, so no provider counter can stand in for a runner field.
+        ...counters,
+        [Attr.COMPONENT]: 'backfill',
+        provider,
+        files_done: done,
+        files_total: total,
+        items_seen: result.items_seen,
+        rows_written: result.rows_written,
+        elapsed_ms: now() - started,
+        ...(stepMs ? { materialize_ms: stepMs.materialize, write_ms: stepMs.write } : {}),
+        ...(memory ? { rss_bytes: memory.rss, heap_used_bytes: memory.heapUsed } : {}),
+        ...(file !== undefined ? { file_name: path.basename(file), file_elapsed_ms: now() - fileStarted } : {}),
+      })
+    } catch {
+      // A progress line never ends the import (stop() runs in its finally) or
+      // the process (it also runs from a timer).
     }
-    const memory = process.memoryUsage()
-    log.info('backfill.progress', {
-      [Attr.COMPONENT]: 'backfill',
-      provider,
-      ...counters,
-      files_done: done,
-      files_total: total,
-      items_seen: result.items_seen,
-      rows_written: result.rows_written,
-      elapsed_ms: now() - started,
-      ...(stepMs ? { materialize_ms: stepMs.materialize, write_ms: stepMs.write } : {}),
-      rss_bytes: memory.rss,
-      heap_used_bytes: memory.heapUsed,
-      ...(file !== undefined ? { file_name: path.basename(file), file_elapsed_ms: now() - fileStarted } : {}),
-    })
   }
   const timer = setInterval(logProgress, intervalMs)
   timer.unref?.()
@@ -865,7 +889,11 @@ export function createImportProgress({ provider, log, result, onProgress, stepMs
     },
     async stop() {
       clearInterval(timer)
-      await finishFile()
+      // In runProvider's finally: a slow-file line that fails to log must not
+      // fail an import that finished, or skip its flush.
+      try {
+        await finishFile()
+      } catch {}
       file = undefined
       logProgress()
     },

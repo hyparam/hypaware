@@ -73,7 +73,8 @@ A progress line also says where the time went, because "slow but moving" does
 not name a cause: the time spent building rows and writing them, the process's
 memory, and any numeric counter the provider reports with its progress (the
 Claude importer's git lookups and their total time). Only numbers are taken
-from a provider, so it cannot put a path or text in the line. One last line is
+from a provider, under at most 16 short lowercase names, so it cannot put a
+path or text in the line. One last line is
 logged when the scan ends, and `backfill.flush_started` marks the start of the
 final flush, the one step that otherwise logs nothing until it is over.
 
