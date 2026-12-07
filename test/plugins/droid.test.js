@@ -38,7 +38,7 @@ async function setup(t) {
 /** @param {any} iterable */
 async function collect(iterable) {
   const items = []
-  for await (const item of iterable) items.push(item)
+  for await (const item of iterable) { if (item.type === 'event' && item.event === 'progress') continue; items.push(item) }
   return items
 }
 

@@ -279,11 +279,12 @@ test('sweep fingerprints advance only after successful non-dry recovery and manu
     const logs = []
     const provider = createCursorBackfillProvider(f.opts)
     const ctx = /** @type {any} */ ({ sweep: true, dryRun: false, env: {}, itemsFailed: 0, log: { info: (name) => logs.push(name), warn: (name) => logs.push(name) } })
-    const collect = async () => { const items = []; for await (const item of provider.run(ctx)) items.push(item); return items }
+    const collect = async () => { const items = []; for await (const item of provider.run(ctx)) { if (item.type === 'event' && item.event === 'progress') continue; items.push(item) } return items }
     ctx.dryRun = true
     assert.equal((await collect()).length, 1)
     ctx.dryRun = false
     const failed = provider.run(ctx)[Symbol.asyncIterator]()
+    await failed.next() // the progress event
     await failed.next()
     ctx.itemsFailed++
     await failed.next()

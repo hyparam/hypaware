@@ -90,6 +90,7 @@ async function collect(iterable) {
   /** @type {BackfillEvent[]} */
   const events = []
   for await (const entry of iterable) {
+    if (entry.type === 'event' && entry.event === 'progress') continue
     if (entry.type === 'event') events.push(entry)
     else items.push(entry)
   }

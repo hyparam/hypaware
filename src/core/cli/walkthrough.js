@@ -1285,6 +1285,7 @@ export function resolveSingleSourceEnablement(descriptor) {
  *   config: HypAwareV2Config,
  *   env: NodeJS.ProcessEnv,
  *   stderr: { write(chunk: string): unknown },
+ *   stdout?: { write(chunk: string): unknown, columns?: number },
  *   waitForCaFn?: (args: {
  *     stateRoot: string,
  *     timeoutMs?: number,
@@ -1295,7 +1296,7 @@ export function resolveSingleSourceEnablement(descriptor) {
  * }} args
  * @returns {Promise<{ waited: boolean, ready: boolean }>}
  */
-export async function waitForProxyCaBeforeAttach({ config, env, stderr, waitForCaFn, timeoutMs }) {
+export async function waitForProxyCaBeforeAttach({ config, env, stderr, stdout, waitForCaFn, timeoutMs }) {
   const stateRoot = defaultStateRoot(env)
 
   /** @type {PluginConfigInstance | undefined} */
@@ -1329,10 +1330,14 @@ export async function waitForProxyCaBeforeAttach({ config, env, stderr, waitForC
 
   const waitFn = waitForCaFn ?? waitForLocalCa
   const startedAt = Date.now()
-  const caWait = await waitFn({
+  const wait = () => waitFn({
     stateRoot,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   })
+  // Up to 15 seconds with nothing on screen otherwise.
+  const caWait = stdout
+    ? await withSpinner({ stdout, env, label: 'Waiting for the daemon to start…', quietWhenPlain: true }, wait)
+    : await wait()
   const caFields = {
     [Attr.COMPONENT]: 'walkthrough',
     [Attr.OPERATION]: 'walkthrough.proxy_ca_wait',
@@ -1608,6 +1613,7 @@ export async function runPickerFinale(args) {
         config,
         env,
         stderr,
+        stdout,
         ...(args.waitForCaFn ? { waitForCaFn: args.waitForCaFn } : {}),
       })
     }
@@ -1883,7 +1889,7 @@ export async function runPickerFinale(args) {
         }
       }
       if (restartable) {
-        await service.restartServiceDaemon(serviceOptions)
+        await withSpinner({ stdout, env, label: 'Restarting the daemon…', quietWhenPlain: true }, () => service.restartServiceDaemon(serviceOptions))
         summary.daemonRestart = { skipped: false, dryRun: false, ok: true }
       }
     } catch (err) {

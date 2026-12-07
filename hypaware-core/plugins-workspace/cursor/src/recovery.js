@@ -101,8 +101,10 @@ export function createCursorBackfillProvider(opts = {}) {
         const present = new Set(sessions.map((session) => session.dbPath + ':' + session.id))
         for (const key of fingerprints.keys()) if (!present.has(key)) fingerprints.delete(key)
         ctx.log.info('cursor.recovery.selected', { component: 'plugin.cursor', operation: 'recovery.select', sessions: sessions.length, status: 'ok' })
+        let sessionsDone = 0
         for (const session of sessions) {
           if (ctx.signal?.aborted) return
+          yield { type: 'event', event: 'progress', attributes: { files_done: sessionsDone++, files_total: sessions.length } }
           const key = session.dbPath + ':' + session.id
           if (!admission.session(session)) {
             fingerprints.delete(key)

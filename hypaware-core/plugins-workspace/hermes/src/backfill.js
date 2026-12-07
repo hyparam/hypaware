@@ -15,7 +15,7 @@ import { hermesReconcileScope, hermesTimestampToIso, projectHermesSession } from
 import { openHermesStateDb } from './state_db.js'
 
 /**
- * @import { BackfillContribution, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { HermesSessionRow } from './types.js'
  * @import { HermesStateDb } from './state_db.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
@@ -132,7 +132,7 @@ export function createHermesBackfillProvider(opts) {
  *   clientName: string,
  *   resolver: UsagePolicyResolver,
  * }} args
- * @returns {AsyncGenerator<BackfillItem>}
+ * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runHermesBackfill(args) {
   const { ctx, stateDbPath, homeDir, clientName, resolver } = args
@@ -192,8 +192,10 @@ async function* runHermesBackfill(args) {
     )
     sessionsSkippedWindow = sessions.length - windowed.length
 
+    let listedDone = 0
     for (const { session: listed } of windowed) {
       if (ctx.signal?.aborted) break
+      yield { type: 'event', event: 'progress', attributes: { files_done: listedDone++, files_total: windowed.length } }
 
       // @ref LLP 0449#read-commit-guard [implements]: the session is re-read
       // under its scope guard, and the guard is held across the yield so the

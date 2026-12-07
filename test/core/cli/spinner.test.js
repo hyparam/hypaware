@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { withSpinner } from '../../../src/core/cli/spinner.js'
+import { withSpinner, importProgressStatus } from '../../../src/core/cli/spinner.js'
 
 /**
  * @param {{ isTTY?: boolean, columns?: number }} [opts]
@@ -164,4 +164,15 @@ test('withSpinner reads a function above on every frame, and leaves it to the ca
   const plain = makeStdout()
   await withSpinner({ stdout: plain, label: 'waiting', env: {}, quietWhenPlain: true, above: () => ['never printed'] }, async () => {})
   assert.equal(plain.text(), '')
+})
+
+test('importProgressStatus shows files out of the total, then saving once the files are read', () => {
+  const { onProgress, status } = importProgressStatus()
+  assert.match(status(), /^\(\d+s\)$/)
+  onProgress({ done: 1234, total: 14404 })
+  assert.match(status(), /^1,234 of 14,404 transcripts \(\d+s\)$/)
+  onProgress({ done: 14404, total: 14404, saving: true })
+  assert.match(status(), /^saving 14,404 transcripts \(\d+s\)$/)
+  onProgress({ done: 0, total: 0, saving: true })
+  assert.match(status(), /^saving \(\d+s\)$/)
 })

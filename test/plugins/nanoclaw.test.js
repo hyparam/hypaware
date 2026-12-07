@@ -39,7 +39,7 @@ async function setup(t) {
 /** @param {any} provider @param {any} [extra] */
 async function collect(provider, extra = {}) {
   const items = []
-  for await (const item of provider.run({ log: silent, env: {}, itemsFailed: 0, ...extra })) items.push(item)
+  for await (const item of provider.run({ log: silent, env: {}, itemsFailed: 0, ...extra })) { if (item.type === 'event' && item.event === 'progress') continue; items.push(item) }
   return items
 }
 /** @param {any[]} items */

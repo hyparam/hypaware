@@ -105,7 +105,10 @@ async function writeSession(root, raw, name) {
 async function collect(provider, context) {
   const items = []
   const events = []
-  for await (const entry of provider.run(context)) (entry.type === 'event' ? events : items).push(entry)
+  for await (const entry of provider.run(context)) {
+    if (entry.type === 'event' && entry.event === 'progress') continue
+    ;(entry.type === 'event' ? events : items).push(entry)
+  }
   return { items, events }
 }
 

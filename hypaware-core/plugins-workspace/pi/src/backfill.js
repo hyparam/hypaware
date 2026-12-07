@@ -91,6 +91,7 @@ export function createPiBackfillProvider(opts = {}) {
         if (ctx.signal?.aborted) return
         const file = files[(start + index) % files.length]
         if (ctx.sweep) nextFile = file
+        yield { type: 'event', event: 'progress', attributes: { files_done: index, files_total: files.length, source_path: file } }
         try {
           const stat = await fs.lstat(file)
           const fingerprint = `${stat.ino}:${stat.size}:${stat.mtimeMs}`

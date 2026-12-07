@@ -301,6 +301,7 @@ test('native recovery retries failed writes, survives restart, and serializes wi
     const provider = createCursorBackfillProvider({ ...f.readOptions, activeRecoveries })
     const ctx = /** @type {any} */ ({ dryRun: false, env: {}, log: { info() {}, warn() {} } })
     const iterator = provider.run(ctx)[Symbol.asyncIterator]()
+    await iterator.next() // the progress event
     await iterator.next()
     assert.equal(activeRecoveries.has(native.session.id), true)
     await f.restart()

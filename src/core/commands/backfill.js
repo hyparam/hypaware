@@ -237,7 +237,7 @@ export async function runBackfillList(argv, ctx) {
  *   until?: string,
  *   devRunId?: string,
  *   sweep?: boolean,
- *   onProgress?: (progress: { done: number, total: number }) => void,
+ *   onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void,
  * }} args
  * @returns {Promise<{ ok: boolean, scanned: number, rowsWritten: number, skipped: number, errorKind?: string, note?: string }>}
  */
@@ -331,7 +331,7 @@ function markItemFailed(runCtx, result, error, errorKind) {
  *   folder?: string,
  *   dryRun: boolean,
  *   sweep?: boolean,
- *   onProgress?: (progress: { done: number, total: number }) => void,
+ *   onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void,
  * }} args
  * @returns {Promise<BackfillProviderResult>}
  */
@@ -552,6 +552,12 @@ async function runProvider(args) {
       //   touched table gets its forced-flush attempt before the failure is
       //   declared; strictness constrains the outcome, not the abort order
       if (!dryRun) {
+        // The write to disk can take a while on a big import, and the count
+        // would otherwise sit at its last value as if stuck.
+        if (datasetsTouched.size > 0) {
+          if (progress) progress.saving()
+          else onProgress?.({ done: 0, total: 0, saving: true })
+        }
         for (const dataset of datasetsTouched) {
           try {
             await flushDataset({
@@ -796,7 +802,7 @@ const PROGRESS_COUNTER_MAX = 16
  *   provider: string,
  *   log: PluginLogger,
  *   result: BackfillProviderResult,
- *   onProgress?: (progress: { done: number, total: number }) => void,
+ *   onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void,
  *   stepMs?: { materialize: number, write: number },
  *   intervalMs?: number,
  *   slowFileMs?: number,
@@ -886,6 +892,10 @@ export function createImportProgress({ provider, log, result, onProgress, stepMs
       }
       file = typeof attributes?.source_path === 'string' ? attributes.source_path : undefined
       fileStarted = now()
+    },
+    /** Tell the caller the rows are being written, after the last file. */
+    saving() {
+      onProgress?.({ done: total, total, saving: true })
     },
     async stop() {
       clearInterval(timer)

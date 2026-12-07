@@ -6,6 +6,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { isTty } from './stdio.js'
+import { withSpinner } from './spinner.js'
 import { fileURLToPath } from 'node:url'
 import { Attr, getLogger, withSpan } from '../observability/index.js'
 import { redactSecretText } from '../secret_rules.js'
@@ -128,10 +129,11 @@ async function ensureDurableBinSteps(opts, span) {
     })
     try {
       const startedAt = Date.now()
-      const install = await run('npm', ['install', '-g', packageSpec], {
-        env: opts.env,
-        cwd: PACKAGE_ROOT,
-      })
+      // npm prints nothing we pass on, and a cold install can take a minute or more.
+      const install = await withSpinner(
+        { stdout: opts.stdout, env: opts.env, label: 'Installing with npm…', quietWhenPlain: true },
+        () => run('npm', ['install', '-g', packageSpec], { env: opts.env, cwd: PACKAGE_ROOT }),
+      )
       const durationMs = Date.now() - startedAt
       if (install.exitCode !== 0) {
         const output = install.stderr || install.stdout
