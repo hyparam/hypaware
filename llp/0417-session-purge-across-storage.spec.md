@@ -333,24 +333,24 @@ commits to any of them: a guard another process holds must refuse the whole
 chunk, never a partition of it, or the checkpoint-free replay would commit the
 partitions ahead of the refusal a second time (LLP 0347).
 
-An atomic rename grants ownership. The claimant stages a uniquely named
-directory that already holds its single PID/nonce owner file, then renames it
-onto the lock name: the rename replaces an empty directory and refuses a
-non-empty one, so a lock is never visible without its owner. Release renames
-the directory off the lock name before emptying it. A hard kill inside either
-window leaves a stray uniquely named directory beside the lock, never a held
-lock. Contention fails immediately for retry, with no polling
+An atomic directory creation takes the lock name. The claimant then publishes
+its single PID/nonce owner file by renaming a staged directory that already
+holds it onto the empty one. The rename refuses a non-empty directory, so a
+claimant whose empty directory was taken over loses. Release renames the
+directory off the lock name before emptying it. A hard kill leaves at worst
+an empty lock or a stray uniquely named directory beside it, never a held
+lock without an owner. Contention fails immediately for retry, with no polling
 or additional waiter queue. A live or unverifiable owner is never evicted by
 age. A dead owner is reclaimed by unlinking its exact filename, then removing
 the empty directory; a contender losing that unlink must stop. PID reuse may
 delay recovery but cannot permit concurrent writers. An owner naming the
 claimant's own PID that the claimant does not hold is dead: a containerized
 daemon restarts as the same PID, so a liveness probe alone would keep that
-guard forever. An empty lock is unowned and the next claimant takes it: it is
-what a kill inside an older binary's two-step claim or release left, or an
-interrupted recovery. Where the platform will not rename onto an existing
-directory (win32), the claimant removes the empty directory first, and that
-removal cannot take a successor's, which is never empty. A malformed
+guard forever. An empty lock is unowned, and a claimant removes it once it is two
+seconds old. Younger than that it is busy: it may be a claim or release in
+flight, and an older binary writes its owner file after making the directory,
+so taking it sooner would give the lock two holders. The removal cannot take a
+successor's directory, which is never empty. A malformed
 lock fails closed; after stopping all writers an operator may remove it.
 Updated writers
 must be restarted before relying on this protocol; old binaries do not honor

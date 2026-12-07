@@ -272,8 +272,11 @@ test('mutation guard never expires a live owner, recovers a dead owner, takes an
   await assert.rejects(fs.stat(guard), { code: 'ENOENT' })
   await assert.rejects(withPartitionMutationLock(partition, async () => { throw new Error('injected') }), /injected/)
   await withPartitionMutationLock(partition, async () => {})
-  // Empty is what a hard kill inside the old two-step claim or release left.
+  // Empty is what a hard kill inside a claim or release leaves. A fresh one
+  // may be a claim in flight, so it is only taken once it has aged.
   await fs.mkdir(guard)
+  await assert.rejects(withPartitionMutationLock(partition, async () => assert.fail('must refuse')), isPartitionMutationBusy)
+  await fs.utimes(guard, new Date(0), new Date(0))
   await withPartitionMutationLock(partition, async () => {})
   await assert.rejects(fs.stat(guard), { code: 'ENOENT' })
   await fs.mkdir(guard)
@@ -309,7 +312,7 @@ for (const source of [false, true]) test(`buffered append rechecks under the gua
     { session_id: 'keep', org: 'a', body: 'neighbor' },
   ]
   if (source) await storage.appendRows(partition, columns, input)
-  // The guard is taken by renaming a staged directory onto the lock name.
+  // The guard's owner is published by renaming a staged directory onto the lock name.
   const rename = sync.renameSync
   let fenced = false
   sync.renameSync = /** @type {typeof sync.renameSync} */ (function (from, to) {

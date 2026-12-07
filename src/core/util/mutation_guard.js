@@ -42,15 +42,24 @@ export function isPartitionMutationBusy(error) {
 }
 
 /**
+ * How long an empty lock directory is presumed to be mid-claim or mid-release
+ * rather than abandoned. Only an older binary's two-step claim and release
+ * depend on it; they finish in microseconds.
+ */
+const EMPTY_LOCK_GRACE_MS = 2000
+
+/**
  * A directory grants ownership; its single PID/nonce filename publishes the
  * owner. Never steal from a live process, however long its rewrite takes.
- * The owner is published atomically: the directory is staged under a unique
- * name with its owner file already inside, then renamed onto the lock name,
- * so a hard kill never leaves a held lock without an owner. Release renames
- * the directory away before emptying it, for the same reason. An empty lock
- * directory is therefore unowned (a leftover of an older binary or of an
- * interrupted recovery) and is taken. A kill inside either window leaves a
- * stray `.<name>.mutation-lock.<owner>` directory, which nothing reads.
+ * An exclusive mkdir takes the lock name, the same call older binaries make,
+ * so old and new claimants exclude each other. The owner is then published
+ * by renaming a staged directory that already holds the owner file onto the
+ * empty one: rename refuses a non-empty target, so a claimant that stalled
+ * and had its empty directory taken over loses instead of joining. Release
+ * renames the directory away before emptying it. A hard kill therefore leaves
+ * at worst an empty lock, which is unowned and is removed once it is older
+ * than the grace, plus a stray `.<name>.mutation-lock.<owner>` directory,
+ * which nothing reads.
  * Recovery unlinks that exact dead owner's entry before rmdir: a competing
  * reclaimer that lost the unlink must not remove a successor's directory.
  * Malformed locks fail closed.
@@ -76,40 +85,32 @@ export function claimPartitionMutation(partitionDir) {
     fs.writeFileSync(path.join(staging, owner), '', { flag: 'wx', mode: 0o600 })
     for (let attempt = 0; ; attempt++) {
       try {
-        // POSIX replaces an empty directory and refuses a non-empty one, so
-        // this is both the exclusion and the takeover of an unowned lock.
-        fs.renameSync(staging, directory)
+        fs.mkdirSync(directory, { mode: 0o700 })
         break
       } catch (error) {
-        // POSIX reports a held lock as ENOTEMPTY (EEXIST on some systems) and
-        // keeps every other error raw, where EPERM is a real permission
-        // problem. win32 refuses a rename onto any existing directory, held,
-        // empty or delete-pending, with EPERM, EBUSY or ENOENT: all of them
-        // mean look at the holder.
-        const code = errCode(error)
-        if (code !== 'ENOTEMPTY' && code !== 'EEXIST' && !(process.platform === 'win32' && isLockContention(error))) throw error
+        // On win32 a mkdir of a lock directory another process is removing
+        // fails EPERM (delete-pending) or ENOENT rather than EEXIST: the same
+        // lost race as the recovery path below, so report it as busy. POSIX
+        // keeps the raw error, where EPERM here is a real permission problem.
+        if (process.platform === 'win32' && isLockContention(error)) throw busy()
+        if (errCode(error) !== 'EEXIST') throw error
         if (attempt) throw busy()
         /** @type {string[]} */
         let entries
         try {
           entries = fs.readdirSync(directory)
+          if (!entries.length) {
+            // Unowned, unless a claim or release is passing through it.
+            if (Date.now() - fs.statSync(directory).mtimeMs < EMPTY_LOCK_GRACE_MS) throw busy()
+            // rmdir removes only an empty directory, never a successor's.
+            fs.rmdirSync(directory)
+            continue
+          }
         } catch (readError) {
-          // The holder let go between our rename and this read: contention,
+          // The holder let go between our mkdir and this read: contention,
           // not corruption, so report it the way every caller already retries.
           if (isLockContention(readError)) throw busy()
           throw readError
-        }
-        if (entries.length === 0) {
-          // Unowned. POSIX only gets here by a race (the rename would have
-          // replaced it); win32 has to clear it first. rmdir removes nothing
-          // but an empty directory, so it cannot take a successor's.
-          try {
-            fs.rmdirSync(directory)
-          } catch (emptyError) {
-            if (isLockContention(emptyError)) throw busy()
-            throw emptyError
-          }
-          continue
         }
         if (entries.length !== 1 || !/^[1-9]\d*-[a-f0-9-]{36}$/.test(entries[0])) throw busy()
         const pid = Number(entries[0].split('-')[0])
@@ -136,6 +137,22 @@ export function claimPartitionMutation(partitionDir) {
           throw recoverError
         }
       }
+    }
+    try {
+      try {
+        fs.renameSync(staging, directory)
+      } catch (error) {
+        // win32 will not rename onto a directory, even our own empty one:
+        // remove it and rename into the gap, where the rename is exclusive.
+        if (process.platform !== 'win32' || !isLockContention(error)) throw error
+        fs.rmdirSync(directory)
+        fs.renameSync(staging, directory)
+      }
+    } catch (error) {
+      // Our empty directory outlived the grace and a successor took it.
+      const code = errCode(error)
+      if (code === 'ENOTEMPTY' || code === 'EEXIST' || (process.platform === 'win32' && isLockContention(error))) throw busy()
+      throw error
     }
     claimed = true
   } finally {
