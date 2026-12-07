@@ -68,23 +68,27 @@ include them.
 
 ## What is recorded
 
-By default the proxy exports metadata only: the model, timing, token usage and
-the cost LiteLLM reports. No prompt or response text leaves the proxy.
+By default the proxy exports metadata only, such as the model, timing, token
+usage, the cost LiteLLM reports, and the end-user ID your application sends
+with a request, which can be an email address. HypAware stores that end-user ID
+as the request's user, and keeps every span the proxy exports, with all its
+attributes. No prompt or response text leaves the proxy.
 
 To record message content too, set
 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=span_only` and restart the
 proxy. Prompts, responses and tool messages in the request then appear in
 Sessions. HypAware reads content from the spans, so content that LiteLLM writes
 to log events alone (`event_only`) does not appear in Sessions. Before content
-is stored,
-HypAware masks credentials it recognizes in it. Masking is pattern-based and
-does not catch everything.
+is stored, HypAware masks credentials it recognizes in it. Masking is
+pattern-based and does not catch everything.
 
 Each model call through the proxy becomes one request in Sessions, with the
 input it was sent and the response. To group related calls into one session,
-set `metadata.session_id` on your model requests. Without it, HypAware groups
-by trace ID. If your application resends the conversation history with each
-call, earlier messages appear in more than one request. The proxy's own
+set `metadata.session_id` on your model requests. LiteLLM's code turns it into
+the conversation ID that HypAware groups by, but we have not run that path
+end to end. Without it, HypAware groups by trace ID. If your application
+resends the conversation history with each call, earlier messages appear in
+more than one request. The proxy's own
 internal work (authentication, guardrails, routing and database calls) is kept
 as raw spans and does not appear as requests.
 
