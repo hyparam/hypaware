@@ -421,11 +421,14 @@ async function runProvider(args) {
       let failingStep = 'provider_run_failed'
       /** @type {ReturnType<typeof createImportProgress> | undefined} */
       let progress
+      // Time spent outside the provider's own scan, so a slow import's log
+      // says which step the time went to. Two clock reads per item.
+      const stepMs = { materialize: 0, write: 0 }
       try {
         for await (const yielded of provider.run(runCtx)) {
           if (isEvent(yielded)) {
             if (yielded.event === 'progress') {
-              progress ??= createImportProgress({ provider: provider.name, log, result, onProgress })
+              progress ??= createImportProgress({ provider: provider.name, log, result, onProgress, stepMs })
               await progress.file(yielded.attributes)
               continue
             }
@@ -481,6 +484,7 @@ async function runProvider(args) {
           }
 
           failingStep = 'materialize_failed'
+          const materializeStarted = Date.now()
           const rows = await materializeItem({
             materializer,
             item: yielded,
@@ -491,6 +495,7 @@ async function runProvider(args) {
             runToken,
             sweep,
           })
+          stepMs.materialize += Date.now() - materializeStarted
           failingStep = 'provider_run_failed'
           if (!Array.isArray(rows) || (rows.length === 0 && !yielded.reconcile)) {
             result.rows_skipped += 1
@@ -503,6 +508,7 @@ async function runProvider(args) {
           }
           result.sessions_seen += 1
           failingStep = 'write_failed'
+          const writeStarted = Date.now()
           const written = await writeRows({
             rows,
             dataset: yielded.dataset,
@@ -512,6 +518,7 @@ async function runProvider(args) {
             ctx,
             log,
           })
+          stepMs.write += Date.now() - writeStarted
           failingStep = 'provider_run_failed'
           result.rows_written += written.rowsWritten
           if (written.status === 'failed') {
@@ -733,6 +740,14 @@ async function flushDataset(args) {
       /** @type {any} */
       const storage = ctx.storage
       if (registered && typeof storage?.flushTable === 'function') {
+        // The flush is the one step with no progress of its own, and its span
+        // is written only when it ends. This line is what a stalled or
+        // interrupted flush leaves behind.
+        log.info('backfill.flush_started', {
+          [Attr.COMPONENT]: 'backfill',
+          provider,
+          [Attr.DATASET]: dataset,
+        })
         const tablePath = storage.cacheTablePath(dataset, [BACKFILL_PARTITION_SEGMENT])
         await storage.flushTable(tablePath, { force: true, reason: `backfill:${provider}` })
       } else {
@@ -762,36 +777,57 @@ const SLOW_FILE_MS = 1_000
  * interval and per slow file, so the log stays small however large the
  * history.
  *
+ * Each progress line also says where the time went: the runner's materialize
+ * and write totals, the process's memory, and any numeric counter the
+ * provider put on its progress event (the Claude importer's git lookups, for
+ * one). Numbers only, so a provider cannot put a path or text in the line.
+ * A last line is logged when the scan ends, so a short run has its totals too.
+ *
  * @ref LLP 0638#import-progress [implements]: periodic progress and slow-file lines instead of one per session
  * @param {{
  *   provider: string,
  *   log: PluginLogger,
  *   result: BackfillProviderResult,
  *   onProgress?: (progress: { done: number, total: number }) => void,
+ *   stepMs?: { materialize: number, write: number },
  *   intervalMs?: number,
  *   slowFileMs?: number,
  *   now?: () => number,
  * }} args
  */
-export function createImportProgress({ provider, log, result, onProgress, intervalMs = PROGRESS_LOG_MS, slowFileMs = SLOW_FILE_MS, now = Date.now }) {
+export function createImportProgress({ provider, log, result, onProgress, stepMs, intervalMs = PROGRESS_LOG_MS, slowFileMs = SLOW_FILE_MS, now = Date.now }) {
   const started = now()
   let done = 0
   let total = 0
   /** @type {string | undefined} */
   let file
   let fileStarted = started
-  const timer = setInterval(() => {
+  /** @type {Record<string, unknown> | undefined} */
+  let latest
+  function logProgress() {
+    /** @type {Record<string, number>} */
+    const counters = {}
+    for (const key in latest) {
+      const value = latest[key]
+      if (key !== 'files_done' && key !== 'files_total' && typeof value === 'number' && Number.isFinite(value)) counters[key] = value
+    }
+    const memory = process.memoryUsage()
     log.info('backfill.progress', {
       [Attr.COMPONENT]: 'backfill',
       provider,
+      ...counters,
       files_done: done,
       files_total: total,
       items_seen: result.items_seen,
       rows_written: result.rows_written,
       elapsed_ms: now() - started,
+      ...(stepMs ? { materialize_ms: stepMs.materialize, write_ms: stepMs.write } : {}),
+      rss_bytes: memory.rss,
+      heap_used_bytes: memory.heapUsed,
       ...(file !== undefined ? { file_name: path.basename(file), file_elapsed_ms: now() - fileStarted } : {}),
     })
-  }, intervalMs)
+  }
+  const timer = setInterval(logProgress, intervalMs)
   timer.unref?.()
 
   async function finishFile() {
@@ -816,6 +852,7 @@ export function createImportProgress({ provider, log, result, onProgress, interv
     /** @param {Record<string, unknown> | undefined} attributes */
     async file(attributes) {
       await finishFile()
+      latest = attributes
       const nextDone = Number(attributes?.files_done)
       const nextTotal = Number(attributes?.files_total)
       if (Number.isFinite(nextDone) && Number.isFinite(nextTotal)) {
@@ -830,6 +867,7 @@ export function createImportProgress({ provider, log, result, onProgress, interv
       clearInterval(timer)
       await finishFile()
       file = undefined
+      logProgress()
     },
   }
 }

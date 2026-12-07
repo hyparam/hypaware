@@ -151,6 +151,37 @@ test('an import logs a slow file by name and size, and where it is on an interva
   }
 })
 
+// @ref LLP 0638#import-progress [tests]
+test('an import progress line says where the time went, and takes only numbers from the provider', async () => {
+  const { dir } = stage()
+  try {
+    /** @type {Array<{ message: string, fields: any }>} */
+    const logged = []
+    const record = (/** @type {string} */ message, /** @type {any} */ fields) => { logged.push({ message, fields }) }
+    const log = { debug: record, info: record, warn: record, error: record }
+    const result = /** @type {any} */ ({ items_seen: 3, rows_written: 40 })
+    const stepMs = { materialize: 0, write: 0 }
+    const progress = createImportProgress({ provider: 'claude', log, result, stepMs, intervalMs: 60_000, now: () => 0 })
+    await progress.file({ files_done: 2, files_total: 9, source_path: path.join(dir, 'a.jsonl'), repo_probes: 7, repo_probe_ms: 300, note: dir })
+    stepMs.materialize = 120
+    stepMs.write = 45
+    await progress.stop()
+    const lines = logged.filter((l) => l.message === 'backfill.progress')
+    assert.equal(lines.length, 1, 'a run shorter than the interval still logs its totals once')
+    const { fields } = lines[0]
+    assert.equal(fields.repo_probes, 7)
+    assert.equal(fields.repo_probe_ms, 300)
+    assert.equal(fields.materialize_ms, 120)
+    assert.equal(fields.write_ms, 45)
+    assert.equal(fields.files_done, 2)
+    assert.equal(fields.files_total, 9)
+    assert.ok(fields.rss_bytes > 0 && fields.heap_used_bytes > 0)
+    assert.equal(JSON.stringify(fields).includes(dir), false, 'a provider string never reaches the line')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('fast spans and query text stay out of the file; slow or failed spans stay in', () => {
   const { dir, filePath } = stage()
   try {

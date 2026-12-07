@@ -210,12 +210,19 @@ async function* runClaudeBackfill(args) {
   // sessions runs one git probe per distinct directory, not per session.
   /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
   const repoByCwd = new Map()
+  // How many folders were asked about and how long that took in all. Each
+  // lookup runs git, so a history spread over many folders (one worktree per
+  // session, say) spends its time here, and the log should say so.
+  let repoProbes = 0
+  let repoProbeMs = 0
   /** @param {string | undefined} cwd */
   const deriveRepoCached = (cwd) => {
     if (!cwd) return Promise.resolve({})
     let pending = repoByCwd.get(cwd)
     if (!pending) {
-      pending = deriveRepo(cwd)
+      repoProbes += 1
+      const started = Date.now()
+      pending = Promise.resolve(deriveRepo(cwd)).finally(() => { repoProbeMs += Date.now() - started })
       repoByCwd.set(cwd, pending)
     }
     return pending
@@ -372,7 +379,7 @@ async function* runClaudeBackfill(args) {
   for (const { filePath, inContainer, fingerprint } of orderedCandidates()) {
     if (ctx.signal?.aborted) break
     // Lets an interactive caller show how far a large import has got.
-    yield { type: 'event', event: 'progress', attributes: { files_done: filesRead, files_total: candidates.length, source_path: filePath } }
+    yield { type: 'event', event: 'progress', attributes: { files_done: filesRead, files_total: candidates.length, source_path: filePath, repo_probes: repoProbes, repo_probe_ms: repoProbeMs } }
     filesRead += 1
     // Read before this file yields anything, so the stamp below can tell a
     // written session from a consumed and dropped one.
@@ -605,6 +612,8 @@ async function* runClaudeBackfill(args) {
     sessions_gated: sessionsGated,
     // Beside it, and for the same reason: what the live opt-out held back.
     sessions_ignored: sessionsIgnored,
+    repo_probes: repoProbes,
+    repo_probe_ms: repoProbeMs,
     ...(unclaimedEntrypoints.size > 0
       ? {
         unclaimed_entrypoints: [...unclaimedEntrypoints]
