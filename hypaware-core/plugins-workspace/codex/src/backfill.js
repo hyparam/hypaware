@@ -1250,8 +1250,9 @@ function codexAttributes(session, identitySource) {
  * Project one Codex rollout response item into a normalized gateway
  * message. Returns `undefined` for items with no projectable content
  * (blank messages, empty/encrypted reasoning, unknown item types). When the
- * item carries a native `id` it becomes `message_id` (verbatim identity);
- * otherwise identity is left to the gateway's deterministic fallback.
+ * item carries a native `id` that is unique to it, that id becomes
+ * `message_id` (verbatim identity); otherwise identity is left to the
+ * gateway's deterministic fallback.
  *
  * @param {CodexRolloutItem} item
  * @returns {AiGatewayProjectedMessage | undefined}
@@ -1287,8 +1288,11 @@ function projectedMessageFromItem(item) {
   }
   if (!message) return undefined
 
+  // Codex stamps every review session's messages with the same constant ids
+  // (`review_rollout_user`, `review_rollout_assistant`). They do not identify
+  // a message, so leave identity to the fallback, which separates sessions.
   const nativeId = stringValue(payload.id)
-  if (nativeId) message.message_id = nativeId
+  if (nativeId && !nativeId.startsWith('review_rollout_')) message.message_id = nativeId
   if (item.timestampMs !== undefined) message.message_created_at = new Date(item.timestampMs).toISOString()
   // The checkpoint helper recovers an id from its matching replacement item.
   // Carry the native item type as a provenance breadcrumb on the row.

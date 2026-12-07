@@ -1210,6 +1210,43 @@ test('native ids are preserved verbatim; sidechain inferred from thread_source',
   }
 })
 
+test('review rollout ids are constant across sessions, so they never become message ids', async () => {
+  const env = await stageEnv()
+  try {
+    for (const session of ['sess-review-a', 'sess-review-b']) {
+      await writeModernRollout(env, `2026/05/26/rollout-${session}.jsonl`, {
+        meta: { id: session, timestamp: '2026-05-26T10:00:00.000Z', cwd: '/work/repo', cli_version: '0.133.0' },
+        items: [
+          {
+            timestamp: '2026-05-26T10:00:01.000Z',
+            payload: { type: 'message', id: 'review_rollout_user', role: 'user', content: [{ type: 'input_text', text: 'review this change' }] },
+          },
+          {
+            timestamp: '2026-05-26T10:00:02.000Z',
+            payload: { type: 'message', id: 'review_rollout_assistant', role: 'assistant', content: [{ type: 'output_text', text: 'no findings' }] },
+          },
+        ],
+      })
+    }
+
+    const provider = createCodexBackfillProvider({ homeDir: env.homeDir })
+    const { items } = await collect(provider.run(runContext().ctx))
+    assert.equal(items.length, 2)
+    /** @type {Record<string, unknown>[]} */
+    const rows = []
+    for (const item of items) {
+      assert.equal(value(item).attributes.codex.identity_source, 'gateway_fallback')
+      rows.push(...await materialize(item))
+    }
+    assert.equal(rows.length, 4)
+    assert.ok(rows.every(row => typeof row.message_id === 'string' && !row.message_id.startsWith('review_rollout_')))
+    // Same role and text in two sessions must still be two messages.
+    assert.equal(new Set(rows.map(row => row.message_id)).size, 4)
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('sessions are grouped one-per-file across nested date partitions', async () => {
   const env = await stageEnv()
   try {
