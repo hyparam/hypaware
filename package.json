@@ -93,14 +93,14 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1185.0",
     "@aws-sdk/credential-provider-ini": "3.973.34",
-    "hyparquet": "1.34.2",
+    "hyparquet": "1.34.3",
     "hyparquet-compressors": "1.1.4",
     "hysnappy": "1.1.1",
-    "icebird": "0.10.2",
+    "icebird": "0.10.3",
     "squirreling": "0.17.13"
   },
   "optionalDependencies": {
-    "hyparquet-writer": "0.18.4",
+    "hyparquet-writer": "0.18.5",
     "hypvector": "0.2.2"
   },
   "devDependencies": {
