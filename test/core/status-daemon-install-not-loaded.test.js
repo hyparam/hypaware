@@ -143,8 +143,8 @@ test('an unloaded unit with a foreground daemon running stays healthy', async ()
   // Issue #1390: `hyp daemon restart` exits 1 against a unit the manager
   // never loaded, so it is not the repair here. The foreground daemon stops
   // first, or the service the install starts finds it holding the pid.
-  assert.deepEqual(diag?.repair, ['hyp daemon stop && hyp daemon install'])
-  assert.match(renderText(report), /Next: hyp daemon stop && hyp daemon install/, 'printed whole, since status prints only the first repair')
+  assert.deepEqual(diag?.repair, ['hyp daemon stop && hyp daemon install  # hands capture from the foreground daemon to the service'])
+  assert.match(renderText(report), /Next: hyp daemon stop && hyp daemon install  # hands capture from the foreground daemon to the service/, 'printed whole, since status prints only the first repair')
 })
 
 // The second over-fixing guard, and the reason `capturingNothing` is not just
