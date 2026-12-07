@@ -134,8 +134,9 @@ test('an import logs a slow file by name and size, and where it is on an interva
     await progress.file({ files_done: 1, files_total: 2, source_path: slow })
     clock += 5_000
     await new Promise((resolve) => setTimeout(resolve, 30))
+    progress.saving()
     await progress.stop()
-    assert.deepEqual(shown, [{ done: 0, total: 2 }, { done: 1, total: 2 }])
+    assert.deepEqual(shown, [{ done: 0, total: 2 }, { done: 1, total: 2 }, { done: 2, total: 2, saving: true }])
     const slowLines = logged.filter((l) => l.message === 'backfill.slow_file')
     assert.equal(slowLines.length, 1)
     assert.equal(slowLines[0].fields.file_name, 'slow.jsonl')

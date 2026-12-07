@@ -119,7 +119,7 @@ async function stage(opts = {}) {
      */
     async direct(args = {}, items = []) {
       const runCtx = /** @type {any} */ ({ env: ctx.env, storage, cacheRoot: storage.cacheRoot, dryRun: false, itemsFailed: 0, log: harness.ctx.log, ...args })
-      for await (const item of provider.run(runCtx)) items.push(item)
+      for await (const item of provider.run(runCtx)) { if (item.type === 'event' && item.event === 'progress') continue; items.push(item) }
       return items
     },
     /** Run one poll tick on the shared runner. */

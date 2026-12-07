@@ -164,16 +164,17 @@ function clampToWidth(head, label, suffix, stdout) {
  * once the provider has reported them, beside the elapsed seconds so the line
  * keeps moving even on one slow file.
  *
- * @returns {{ onProgress: (progress: { done: number, total: number }) => void, status: () => string }}
+ * @returns {{ onProgress: (progress: { done: number, total: number, saving?: boolean }) => void, status: () => string }}
  */
 export function importProgressStatus() {
   const started = Date.now()
-  /** @type {{ done: number, total: number } | undefined} */
+  /** @type {{ done: number, total: number, saving?: boolean } | undefined} */
   let progress
   return {
     onProgress: (p) => { progress = p },
     status: () => {
       const elapsed = `(${Math.floor((Date.now() - started) / 1000)}s)`
+      if (progress?.saving) return progress.total > 0 ? `saving ${groupThousands(progress.total)} transcripts ${elapsed}` : `saving ${elapsed}`
       if (!progress || progress.total === 0) return elapsed
       return `${groupThousands(progress.done)} of ${groupThousands(progress.total)} transcripts ${elapsed}`
     },

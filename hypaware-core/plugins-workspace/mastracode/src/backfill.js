@@ -13,7 +13,7 @@
  *   falls in the window, or every thread when unset, read one at a time on
  *   one connection.
  *
- * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  * @import { MastraDbLocation, MastraRunnerHolder, MastraSkipCounts, MastraThreadWatermark, MastraWatermarkState } from './types.js'
  */
@@ -92,7 +92,7 @@ export function createMastracodeBackfillProvider(opts) {
  * @param {BackfillRunContext} ctx
  * @param {Parameters<typeof createMastracodeBackfillProvider>[0]} opts
  * @param {UsagePolicyResolver} resolver
- * @returns {AsyncGenerator<BackfillItem>}
+ * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runMastracodeBackfill(ctx, opts, resolver) {
   const log = ctx.log
@@ -205,8 +205,10 @@ async function* runMastracodeBackfill(ctx, opts, resolver) {
     const windowed = filterByWindow(keyed, window)
     threadsSkippedWindow = threads.length - windowed.length
 
+    let listedDone = 0
     for (const { thread: listed } of windowed) {
       if (ctx.signal?.aborted) break
+      yield { type: 'event', event: 'progress', attributes: { files_done: listedDone++, files_total: windowed.length } }
       if (isExcluded(opts.ignoredSessions, mastracodeScopeId(listed.id))) {
         // Not projected, and its watermark entry does not advance, so the
         // next sweep after `session unignore` recovers a change made meanwhile.

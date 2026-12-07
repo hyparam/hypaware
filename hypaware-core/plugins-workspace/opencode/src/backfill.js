@@ -118,8 +118,11 @@ async function* runBackfill(deps) {
     status: 'ok',
   })
 
+  let sessionsDone = 0
   for (const item of selected) {
     if (deps.ctx.signal?.aborted) break
+    // A subprocess per session makes this the slowest import, so the count matters most here.
+    yield /** @type {BackfillEvent} */ ({ type: 'event', event: 'progress', attributes: { files_done: sessionsDone++, files_total: selected.length } })
     if (deps.ignoredSessions?.has(item.id)) {
       yield /** @type {BackfillEvent} */ ({
         type: 'event',
