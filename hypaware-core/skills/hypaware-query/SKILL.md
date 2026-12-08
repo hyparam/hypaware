@@ -43,7 +43,7 @@ Common fields:
 | Tool name / arguments | `tool_name` / `tool_args` |
 | Capture source | `conversation_source`, not `source` |
 | Token usage | Nullable top-level token columns when present in the schema; older schemas use `attributes.usage` |
-| Human-typed turn | `attributes.claude.origin.kind = 'human'` (Claude) or `attributes.codex.content_item_kinds` containing `user.text` (Codex), not `role = 'user'` alone; rows from before 1.48.0 carry no label, see [sql.md](sql.md) |
+| User input | `is_user_input`: true for a prompt given to the agent (typed, queued, or sent by an SDK or headless run), false for known harness text, NULL when unknown; not `role = 'user'` alone |
 
 Example, replacing the dates and session with the requested scope:
 
@@ -69,16 +69,8 @@ usage is unknown, not zero consumption; bytes are not tokens. COALESCE every tok
 and each operand in an addition, without treating missing usage as measured zero.
 
 Before aggregating usage, check for duplicate captures or cumulative updates.
-Factory Droid carries own-session lifetime totals on `role = 'system'`,
-`conversation_source = 'droid'`, `provider_subtype = 'session_usage'` rows.
-The local cache replaces these snapshots; remote exports can retain revisions.
-Keep the latest `attributes.droid.usage_observed_at` per `gateway_id, message_id`
-before summing, taking every counter from the same row. Children have separate
-totals and `parent_thread_id` links. The accounting date is the session's first
-message day, not the spending day, and model/provider are unattributed.
-Read these totals from `attributes.usage` on that row; its token columns are
-NULL, or hold a running total on rows written by HypAware 1.53.0. Missing usage
-is not zero; `total_tokens` is absent for Droid and is not a universal total.
+Factory Droid records lifetime session totals, not per-response usage: read
+[sql.md](sql.md) before summing rows with `conversation_source = 'droid'`.
 One carrier row per response does not establish uniqueness across capture sources
 or historical stream updates.
 Deduplicate only with verified response identity, keeping counters from the
@@ -87,20 +79,23 @@ or deduplicate on identical token values. If identity is unresolved, disclose
 the limitation rather than claiming an exact total.
 
 `user_id` identifies a provider account, not a HypAware person. `gateway_id`
-identifies an installation. Verify which installations belong to the requested
-person or agent; names, repositories, and working directories are clues, not
-proof.
+identifies an installation (a collector). On a team remote, the `collectors`
+dataset names each collector's owner: join it on `gateway_id` and filter by
+`email` to scope to a person. A service-account collector has no `email`, and
+revoked collectors stay listed so older rows still resolve. Locally there is
+no `collectors` dataset; names, repositories, and working directories are
+clues, not proof.
 
-**Start with what the person typed.** Unless the question is specifically
+**Start with what the user asked.** Unless the question is specifically
 about something else (tool usage, token cost, assistant behavior, one error),
-begin any analysis of recorded activity with the human-typed turns. They state
+begin any analysis of recorded activity with the user-input rows. They state
 the intent every other row serves, and they are a small share of the table:
 most `role = 'user'` rows are injected text, and assistant and tool rows
-outnumber human turns many times over, so sampling rows without this filter
-describes the harness rather than the person. Select human turns first with the
-predicate in [sql.md](sql.md) (the label since 1.48.0, the text fallback
-before it), read them to establish what was asked, then widen to the assistant
-and tool rows that answered.
+outnumber prompts many times over, so sampling rows without this filter
+describes the harness rather than the person. Select `part_type = 'text' AND
+is_user_input` first, read those rows to establish what was asked, then widen
+to the assistant and tool rows that answered. See [sql.md](sql.md) for rows
+where the column is NULL.
 
 ## Results and coverage
 

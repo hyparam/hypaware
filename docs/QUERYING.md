@@ -164,103 +164,64 @@ do not assume every message part has usage or represents another request.
 > **Tip:** Keep scans economical: choose dates or a session before selecting large text
 > fields. Use `LIMIT` for exploration and select only the columns you need.
 
-## Find the turns a person typed
+## Find what the user gave the agent
 
-A `role = 'user'` text row is not always something a person typed. Skill
-expansions, system reminders, tool output echoes, task notifications, messages
-from other agents, interrupts, and compaction summaries are recorded as user
-text too. Since HypAware 1.48.0, Claude Code and Codex rows record who
-submitted the turn:
+A `role = 'user'` text row is not always input from the person or program
+driving the agent. Skill expansions, system reminders, tool output echoes,
+task notifications, messages from other agents, subagent prompts, and
+compaction summaries are recorded as user text too. The `is_user_input` column
+(HypAware 1.60.0 and later) separates them:
 
-- Claude Code and Claude Desktop:
-  `JSON_EXTRACT_STRING(attributes, '$.claude.origin.kind') = 'human'`.
-  `attributes.claude.prompt_source` adds how the turn was submitted: `typed`,
-  `queued`, `suggestion_accepted`, `sdk`, or `system`. A `'human'` turn can be
-  any of the first three; add
-  `JSON_EXTRACT_STRING(attributes, '$.claude.prompt_source') = 'typed'` to keep
-  only turns typed at the prompt. A headless `claude -p` turn has
-  `prompt_source = 'sdk'` and no `origin`.
-- Codex: `JSON_EXTRACT_STRING(attributes, '$.codex.content_item_kinds')`
-  contains `"user.text"`.
+- `true`: a prompt given to the agent. A typed, queued, or accepted-suggestion
+  turn counts, and so does the prompt of a headless or SDK run, whoever or
+  whatever started it.
+- `false`: known not to be one. Every assistant and tool row, every tool
+  result, every subagent thread, and every injected block the client labels.
+- `NULL`: not known. The client recorded no marker, so HypAware does not
+  guess.
 
-This counts typed turns per client per day:
+This counts prompts per client per day:
 
-<!-- agent: Use HypAware to count the turns a person typed per client per day for the week of 2026-11-02. Over MCP, run the same SQL with query_sql. -->
+<!-- agent: Use HypAware to count the prompts given to each client per day for the week of 2026-12-07. Over MCP, run the same SQL with query_sql. -->
 ```sh
-hyp sql "select date, client_name, count(*) as typed_turns
+hyp sql "select date, client_name, count(*) as prompts
   from ai_gateway_messages
-  where date >= '2026-11-02' and date < '2026-11-09'
-    and role = 'user' and part_type = 'text'
-    and (JSON_EXTRACT_STRING(attributes, '$.claude.origin.kind') = 'human'
-      or JSON_EXTRACT_STRING(attributes, '$.codex.content_item_kinds') like '%\"user.text\"%')
+  where date >= '2026-12-07' and date < '2026-12-14'
+    and part_type = 'text' and is_user_input
   group by date, client_name
   order by date desc, client_name" --format markdown
 ```
 
-Not every other row is unlabeled. Claude Code gives task notifications, peer
-messages, and coordinator turns their own `origin.kind` (`task-notification`,
-`peer`, `coordinator`), and leaves tool results, subagent prompts, skill
-expansions, interrupts, and compaction summaries with no `origin` at all.
-Codex labels injected blocks with other kinds, such as
-`agents_md.instructions` and `environments.environment_context`. Filter on
-`= 'human'` and `"user.text"`; a row with some label is not a typed turn.
+Write `is_user_input` for rows known to be input, and `is_user_input is not
+false` to also keep the rows nobody could classify.
 
-The labels need HypAware 1.48.0 or later on the machine that recorded the row,
-Claude Code 2.1.241 or later, and Codex 0.151.0 or later. Rows recorded before
-that never get a label, and maintenance does not add one later, so a
-label-only count is low for every earlier day and every machine that has not
-upgraded. Check coverage first:
+Claude Code and Claude Desktop rows keep more detail in `attributes`.
+`attributes.claude.prompt_source` says how the turn was submitted (`typed`,
+`queued`, `suggestion_accepted`, `sdk`, or `system`), so adding
+`JSON_EXTRACT_STRING(attributes, '$.claude.prompt_source') = 'typed'` keeps
+only turns typed at the prompt.
 
-<!-- agent: Use HypAware to compare user text rows with labeled typed turns per client per day since 2026-10-01. Over MCP, run the same SQL with query_sql. -->
+A `NULL` comes from a row recorded without a marker: Claude Code before
+2.1.241, Codex before 0.151.0, a machine that ran HypAware before 1.48.0, or a
+client that records none. Maintenance fills the column on rows recorded before
+it existed from the markers they already store, and does not invent one. Check
+coverage before trusting a count over older days:
+
+<!-- agent: Use HypAware to compare user text rows with known and unknown user input per client per day since 2026-10-01. Over MCP, run the same SQL with query_sql. -->
 ```sh
 hyp sql "select date, client_name, count(*) as user_rows,
-    sum(case when JSON_EXTRACT_STRING(attributes, '$.claude.origin.kind') = 'human'
-      or JSON_EXTRACT_STRING(attributes, '$.codex.content_item_kinds') like '%\"user.text\"%'
-      then 1 else 0 end) as typed_turns
+    sum(case when is_user_input then 1 else 0 end) as prompts,
+    sum(case when is_user_input is null then 1 else 0 end) as unknown
   from ai_gateway_messages
   where date >= '2026-10-01' and role = 'user' and part_type = 'text'
   group by date, client_name
   order by date desc, client_name" --format markdown
 ```
 
-A day with user rows but no typed turns most likely predates the label. On a
-remote target, add `gateway_id` to the grouping to find the collectors that
-have not upgraded.
-
-For those days, estimate Claude Code typed turns from the text. This keeps
-main-thread rows and drops the common injected prefixes:
-
-<!-- agent: Use HypAware to estimate typed Claude Code turns per day for October 2026 from the message text. Over MCP, run the same SQL with query_sql. -->
-```sh
-hyp sql "select date, count(*) as estimated_typed_turns
-  from ai_gateway_messages
-  where date >= '2026-10-01' and date < '2026-11-01'
-    and client_name = 'claude' and role = 'user' and part_type = 'text'
-    and coalesce(is_sidechain, false) = false
-    and (agent_id is null or agent_id = '')
-    and (user_type is null or user_type in ('external', 'user'))
-    and (entrypoint is null or entrypoint <> 'sdk-cli')
-    and content_text not like '<%'
-    and content_text not like '[%'
-    and content_text not like 'Base directory for this skill%'
-    and content_text not like 'Tool loaded.%'
-    and content_text not like 'Skill /%'
-    and content_text not like 'Re-invocation of %'
-    and content_text not like 'Another Claude session sent%'
-    and content_text not like 'The user sent a new message while%'
-    and content_text not like 'This session is being continued%'
-    and content_text not like 'From my HypAware history%'
-    and content_text not like 'Message Type:%'
-  group by date
-  order by date desc" --format markdown
-```
-
-Report these counts as estimates. The filter still counts smoke prompts and
-pasted documents, and it drops a typed message that starts with a bracket.
-Codex has no reliable text rule before the label. Count its main-thread user
-text rows (`client_name = 'codex' and role = 'user' and part_type = 'text' and
-coalesce(is_sidechain, false) = false`) and say that they include injected
-blocks.
+A day with many unknown rows mostly predates the markers. On a remote target,
+add `gateway_id` to the grouping to find the collectors that have not
+upgraded. Report a count over such days as a lower bound, and say how many
+rows were unknown.
 
 Over MCP, every SQL query in this section runs with `query_sql`.
 
