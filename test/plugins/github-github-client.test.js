@@ -20,6 +20,16 @@ test('API redirects are refused and malformed response bodies never appear in er
   await assert.rejects(client.listViewerRepos(), /response was unreadable or timed out/)
 })
 
+test('an empty repository (409 on commits) lists as no commits, and any other 409 still fails', async () => {
+  const client = createGithubClient({ tokenEnv: 'GITHUB_TOKEN', env: { GITHUB_TOKEN: 'secret' }, log: silentLog,
+    async fetchImpl() {
+      return new Response('{"message":"Git Repository is empty."}', { status: 409 })
+    },
+  })
+  assert.deepEqual(await client.listCommitsPage('o', 'empty', undefined, undefined), { items: [], next: null })
+  await assert.rejects(client.listIssuesPage('o', 'empty', undefined, undefined), /GitHub API 409 for GET/)
+})
+
 test('a refused redirect reports its status and hint without the Location target', async () => {
   /** @type {string[]} */
   const urls = []

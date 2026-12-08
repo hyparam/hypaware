@@ -274,7 +274,15 @@ export function createGithubClient({ tokenEnv, env, log, stateDir, fetchImpl, ba
     async listCommitsPage(owner, repo, since, page, budget) {
       const q = sinceQuery(since)
       const url = page ?? `/repos/${enc(owner)}/${enc(repo)}/commits?per_page=${PER_PAGE}${q}`
-      return listingPage(url, commitOf, undefined, budget)
+      try {
+        return await listingPage(url, commitOf, undefined, budget)
+      } catch (err) {
+        // GitHub answers 409 "Git Repository is empty" for a repository with
+        // no commits yet: that is no commits, not a failure to report on
+        // every tick until someone pushes.
+        if (/** @type {HypError} */ (err)?.status === 409) return { items: [], next: null }
+        throw err
+      }
     },
 
     // Changed files come from the single-commit resource, which is not a
