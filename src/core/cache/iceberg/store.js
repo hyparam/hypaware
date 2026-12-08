@@ -811,7 +811,7 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
     pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
   )
   // Variant columns decode to object trees many times their stored size, so
-  // they are read a slice at a time (#3164); the rest are read per batch.
+  // they are read in measured slices (#3164); the rest are read per batch.
   const variants = (currentSchema(metadata)?.fields ?? []).filter(field => field.type === 'variant').map(field => field.name)
   for await (const resolved of scanResolvedRows(source, projected, where, variants)) {
     if (filtering) {
@@ -829,13 +829,63 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
 }
 
 /**
- * The most selected rows `scanResolvedRows` decodes a sliced column for at
- * once. A VARIANT value decodes into a JS object tree many times its stored
- * size: a claude message row's `tools` list, about 60 KB of JSON, holds about
- * 0.8 MB of heap, so a 1,794-row batch held 1.4 GB (#3164). At this bound one
- * slice of that column holds about 50 MB. The bound is in rows, not bytes.
+ * How many selected rows of a variant column `scanResolvedRows` reads first,
+ * measuring all of them to size the next read.
  */
-export const SCAN_SLICE_ROWS = 64
+export const SCAN_PROBE_ROWS = 64
+
+/**
+ * How many rows of each later read of a variant column are measured, spread
+ * across the read, to size the read after it.
+ */
+export const SCAN_SAMPLE_ROWS = 16
+
+/**
+ * The most JSON one read of a variant column should decode, by the last
+ * measured average row width. A VARIANT value decodes into a JS object tree
+ * many times its JSON: a claude message row's `tools` list, about 60 KB of
+ * JSON, holds about 0.8 MB of heap, so a 1,794-row batch held 1.4 GB decoded at
+ * once (#3164). At 4 MiB a read of that column is about 68 rows.
+ */
+export const SCAN_SLICE_BYTES = 1024 * 1024
+
+/**
+ * The most rows one read of a variant column covers however narrow its values
+ * measure. It bounds the read that follows a narrow measurement, which is the
+ * one read that can still meet wide values unmeasured.
+ */
+export const SCAN_MAX_SLICE_ROWS = 8192
+
+/**
+ * Approximate JSON size of up to `samples` decoded values spread evenly over a
+ * vector, as an average per row.
+ *
+ * @param {ColumnVector} vector
+ * @param {number} samples
+ * @returns {number}
+ */
+function averageJsonBytes(vector, samples) {
+  const n = Math.min(samples, vector.length)
+  if (n === 0) return 0
+  let bytes = 0
+  for (let k = 0; k < n; k++) {
+    const value = valueAt(vector, Math.floor(k * vector.length / n))
+    if (value === null || value === undefined) continue
+    bytes += typeof value === 'string' ? value.length : JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v.toString() : v)?.length ?? 0
+  }
+  return bytes / n
+}
+
+/**
+ * Rows for the next read of a variant column, from the measured row width.
+ *
+ * @param {number} perRow
+ * @returns {number}
+ */
+function sliceRows(perRow) {
+  if (perRow <= 0) return SCAN_MAX_SLICE_ROWS
+  return Math.max(1, Math.min(SCAN_MAX_SLICE_ROWS, Math.floor(SCAN_SLICE_BYTES / perRow)))
+}
 
 /**
  * Materialize only the current batch into row objects at the consumer boundary.
@@ -844,18 +894,21 @@ export const SCAN_SLICE_ROWS = 64
  * semantics across types without allocating an AsyncRow per candidate row.
  * Unknown projected columns retain the row reader's padding behavior.
  *
- * Columns named in `sliced` are decoded `SCAN_SLICE_ROWS` selected rows at a
- * time instead of for the whole batch, so a batch of wide variant values is
- * never held decoded at once. Every other column is read once per batch, as a
- * per-slice read of a narrow column costs a decode of its pages per slice.
+ * A column named in `variants` is read in consecutive slices instead of for the
+ * whole batch, so a batch of wide values is never held decoded at once. The
+ * first slice is `SCAN_PROBE_ROWS` rows, all measured. Each later slice is sized
+ * from the last measurement to about `SCAN_SLICE_BYTES` of JSON, at most
+ * `SCAN_MAX_SLICE_ROWS` rows, and `SCAN_SAMPLE_ROWS` of its rows are measured to
+ * size the next. Every row is decoded once. Every other column is read once for
+ * the batch: a narrow column read per slice decodes its pages once per slice.
  *
  * @param {ScannableDataSource} source
  * @param {string[]} columns
  * @param {ExprNode | undefined} where
- * @param {readonly string[]} [sliced] column names to decode a slice at a time
+ * @param {readonly string[]} [variants] columns read in measured slices
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
-export async function* scanResolvedRows(source, columns, where, sliced = []) {
+export async function* scanResolvedRows(source, columns, where, variants = []) {
   if (source.schema && source.prepareScan) {
     // @ref LLP 0417#performance [implements]: optional fence columns must not disable native scans
     const physical = columns.filter(name => source.schema?.fields.some(field => field.name === name))
@@ -867,29 +920,34 @@ export async function* scanResolvedRows(source, columns, where, sliced = []) {
     })
     if (result.batches) {
       const indices = physical.map((name) => result.columns.indexOf(name))
-      const isSliced = physical.map((name) => sliced.includes(name))
-      const anySliced = isSliced.some(Boolean)
+      const sliced = physical.map((name) => variants.includes(name))
       for await (const batch of result.batches()) {
         const count = selectedRowCount(batch.selection)
-        const step = anySliced ? SCAN_SLICE_ROWS : count
-        // Narrow columns: one read for the batch. Sliced columns: one read per
-        // slice, each on its own sub-batch, because the engine caches a column
-        // read per batch object for the batch's lifetime.
-        const whole = await Promise.all(indices.map((columnIndex, j) => isSliced[j] ? undefined : readBatchColumn({ batch, columnIndex })))
-        for (let start = 0; start < count; start += step) {
-          const end = Math.min(count, start + step)
-          const slice = end - start === count ? batch : selectBatch(batch, { type: 'range', start, end, length: count })
-          const parts = await Promise.all(indices.map((columnIndex, j) => isSliced[j] ? readBatchColumn({ batch: slice, columnIndex }) : undefined))
-          for (let i = 0; i < end - start; i++) {
-            /** @type {Record<string, unknown>} */
-            const row = {}
-            for (let j = 0; j < physical.length; j++) {
-              const sliceVector = parts[j]
-              row[physical[j]] = sliceVector ? valueAt(sliceVector, i) : valueAt(/** @type {ColumnVector} */ (whole[j]), start + i)
+        // A slice reads on its own sub-batch, because the engine caches a
+        // column read per batch object for the batch's lifetime.
+        /** @param {number} start @param {number} end */
+        const sub = (start, end) => end - start === count ? batch : selectBatch(batch, { type: 'range', start, end, length: count })
+        /** @type {Array<{ start: number, end: number, next: number, vector: ColumnVector }>} */
+        const windows = await Promise.all(indices.map(async (columnIndex, j) => {
+          if (!sliced[j] || count <= SCAN_PROBE_ROWS) return { start: 0, end: count, next: count, vector: await readBatchColumn({ batch, columnIndex }) }
+          const vector = await readBatchColumn({ batch: sub(0, SCAN_PROBE_ROWS), columnIndex })
+          return { start: 0, end: SCAN_PROBE_ROWS, next: sliceRows(averageJsonBytes(vector, SCAN_PROBE_ROWS)), vector }
+        }))
+        for (let i = 0; i < count; i++) {
+          /** @type {Record<string, unknown>} */
+          const row = {}
+          for (let j = 0; j < physical.length; j++) {
+            const window = windows[j]
+            if (i >= window.end) {
+              window.start = i
+              window.end = Math.min(count, i + window.next)
+              window.vector = await readBatchColumn({ batch: sub(window.start, window.end), columnIndex: indices[j] })
+              window.next = sliceRows(averageJsonBytes(window.vector, SCAN_SAMPLE_ROWS))
             }
-            for (const name of missing) row[name] = undefined
-            yield row
+            row[physical[j]] = valueAt(window.vector, i - window.start)
           }
+          for (const name of missing) row[name] = undefined
+          yield row
         }
       }
     } else {

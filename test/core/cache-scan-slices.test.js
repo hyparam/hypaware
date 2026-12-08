@@ -8,7 +8,7 @@ import { selectedRowCount } from 'squirreling'
 
 import { createQueryStorageService, resolveIcebergDir } from '../../src/core/cache/storage.js'
 import { discoverCachePartitions } from '../../src/core/cache/partition.js'
-import { SCAN_SLICE_ROWS, dataSourceForTable, scanResolvedRows, scanRowsFromTable } from '../../src/core/cache/iceberg/store.js'
+import { SCAN_MAX_SLICE_ROWS, SCAN_PROBE_ROWS, SCAN_SLICE_BYTES, dataSourceForTable, scanResolvedRows, scanRowsFromTable } from '../../src/core/cache/iceberg/store.js'
 
 /**
  * @import { ColumnSpec } from '../../hypaware-plugin-kernel-types.js'
@@ -54,12 +54,16 @@ function recordingSource(source, reads) {
   }
 }
 
-test('a sliced column is decoded a slice of rows at a time, never for the whole batch; other columns once per batch (#3164)', async () => {
-  const rows = 1000
-  /** @type {Array<{ column: string, first: number, last: number, rows: number }>} */
-  const reads = []
+/**
+ * A native-batch source of one batch whose `tools` value for row i is
+ * `toolsAt(i)`; every column read records the rows it decodes.
+ * @param {number} rows
+ * @param {(i: number) => string | null} toolsAt
+ * @param {Array<{ column: string, first: number, last: number, rows: number }>} reads
+ */
+function stubSource(rows, toolsAt, reads) {
   const fields = [{ name: 'id', type: 'INT64', nullable: false }, { name: 'tools', type: 'STRING', nullable: true }]
-  const source = {
+  return {
     numRows: rows,
     columns: fields.map(field => field.name),
     schema: { fields },
@@ -75,7 +79,7 @@ test('a sliced column is decoded a slice of rows at a time, never for the whole 
               read(/** @type {{ selection: RowSelection }} */ { selection }) {
                 const { first, rows: count } = span(selection)
                 reads.push({ column: field.name, ...span(selection) })
-                const values = Array.from({ length: count }, (_, i) => field.name === 'id' ? first + i : `row ${first + i}`)
+                const values = Array.from({ length: count }, (_, i) => field.name === 'id' ? first + i : toolsAt(first + i))
                 return { type: 'values', values, length: count }
               },
             })),
@@ -84,23 +88,62 @@ test('a sliced column is decoded a slice of rows at a time, never for the whole 
       }
     },
   }
+}
+
+/** @param {any} source @param {string[]} [variants] */
+async function drain(source, variants) {
   const out = []
-  for await (const row of scanResolvedRows(/** @type {any} */ (source), ['id', 'tools'], undefined, ['tools'])) out.push(row)
+  for await (const row of scanResolvedRows(source, ['id', 'tools'], undefined, variants)) out.push(row)
+  return out
+}
+
+/** @param {Array<{ rows: number }>} reads */
+const totalRows = (reads) => reads.reduce((sum, read) => sum + read.rows, 0)
+
+test('a wide variant is decoded in slices of about SCAN_SLICE_BYTES, every row once; other columns once per batch (#3164)', async () => {
+  const rows = 1000
+  const wide = 'w'.repeat(100_000)
+  /** @type {Array<{ column: string, first: number, last: number, rows: number }>} */
+  const reads = []
+  const out = await drain(stubSource(rows, i => `${i}:${wide}`, reads), ['tools'])
 
   assert.equal(out.length, rows)
   assert.deepEqual(out.map(row => row.id), Array.from({ length: rows }, (_, i) => i), 'every row, in order')
-  assert.ok(out.every(row => row.tools === `row ${row.id}`), 'each value stays with its row')
+  assert.ok(out.every(row => row.tools === `${row.id}:${wide}`), 'each value stays with its row')
   const toolReads = reads.filter(read => read.column === 'tools')
-  const widest = Math.max(...toolReads.map(read => read.rows))
-  assert.ok(widest <= SCAN_SLICE_ROWS, `no tools read decodes more than ${SCAN_SLICE_ROWS} rows (widest read: ${widest})`)
-  assert.deepEqual(reads.filter(read => read.column === 'id').map(read => read.rows), [rows], 'a column not sliced is read once for the batch')
+  assert.equal(toolReads[0].rows, SCAN_PROBE_ROWS, 'the first read is the probe')
+  for (const read of toolReads.slice(1)) assert.ok(read.rows * wide.length <= SCAN_SLICE_BYTES, `a read after the probe holds at most ${SCAN_SLICE_BYTES} bytes of values (${read.rows} rows)`)
+  assert.equal(totalRows(toolReads), rows, 'no row is decoded twice')
+  assert.deepEqual(reads.filter(read => read.column === 'id').map(read => read.rows), [rows], 'a column that is not a variant is read once for the batch')
+})
 
-  // With nothing to slice, every column is read once for the batch, as before.
+test('a narrow variant is read in at most SCAN_MAX_SLICE_ROWS rows after its probe, every row once; with no variants every column is read once (#3164)', async () => {
+  const rows = SCAN_MAX_SLICE_ROWS + 500
+  /** @type {Array<{ column: string, first: number, last: number, rows: number }>} */
+  const reads = []
+  await drain(stubSource(rows, i => `a${i % 10}`, reads), ['tools'])
+  const toolReads = reads.filter(read => read.column === 'tools')
+  assert.deepEqual(toolReads.map(read => read.rows), [SCAN_PROBE_ROWS, SCAN_MAX_SLICE_ROWS, rows - SCAN_PROBE_ROWS - SCAN_MAX_SLICE_ROWS], 'the probe, then reads of SCAN_MAX_SLICE_ROWS')
+  assert.equal(totalRows(toolReads), rows, 'the probe rows are not read again')
+
   reads.length = 0
-  let n = 0
-  for await (const _ of scanResolvedRows(/** @type {any} */ (source), ['id', 'tools'], undefined)) n++
-  assert.equal(n, rows)
-  assert.deepEqual(reads.map(read => read.rows), [rows, rows])
+  assert.equal((await drain(stubSource(rows, i => `a${i}`, reads))).length, rows)
+  assert.deepEqual(reads.map(read => read.rows), [rows, rows], 'not a variant: one read per column, as before')
+})
+
+test('a narrow probe followed by wide values: one read of at most SCAN_MAX_SLICE_ROWS meets them, and every read after it is back within the byte budget (#3164)', async () => {
+  const rows = SCAN_MAX_SLICE_ROWS + 3000
+  const wide = 'w'.repeat(4096)
+  /** @type {Array<{ column: string, first: number, last: number, rows: number }>} */
+  const reads = []
+  // The first 64 rows (the probe) carry nothing; every row after carries 4 KB.
+  await drain(stubSource(rows, i => i < SCAN_PROBE_ROWS ? null : wide, reads), ['tools'])
+  const toolReads = reads.filter(read => read.column === 'tools')
+  assert.equal(toolReads[0].rows, SCAN_PROBE_ROWS)
+  assert.ok(toolReads[1].rows <= SCAN_MAX_SLICE_ROWS, 'the read after a narrow probe is bounded in rows')
+  assert.ok(toolReads.length > 2, 'reads continue after the unmeasured one')
+  for (const read of toolReads.slice(2)) assert.ok(read.rows * wide.length <= SCAN_SLICE_BYTES, `once measured wide, each read holds at most ${SCAN_SLICE_BYTES} bytes (${read.rows} rows)`)
+  assert.equal(totalRows(toolReads), rows)
 })
 
 test('a file spanning the watermark decodes only rows past it, a slice at a time, with the same rows out (#3164)', async t => {
@@ -151,5 +194,6 @@ test('a file spanning the watermark decodes only rows past it, a slice at a time
   const payload = reads.filter(read => read.column === 'tools')
   assert.ok(payload.length > 0)
   assert.ok(payload.every(read => read.first >= 400), 'no payload read reaches a row at or before the watermark')
-  assert.ok(payload.every(read => read.rows <= SCAN_SLICE_ROWS), `no payload read decodes more than ${SCAN_SLICE_ROWS} rows (widest: ${Math.max(...payload.map(read => read.rows))})`)
+  assert.equal(payload[0].rows, SCAN_PROBE_ROWS, 'the first payload read is the probe')
+  assert.equal(totalRows(payload), 200, 'each row past the watermark is decoded once')
 })
