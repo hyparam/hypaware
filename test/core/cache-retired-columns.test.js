@@ -12,7 +12,7 @@ import path from 'node:path'
 import { loadLatestFileCatalogMetadata } from 'icebird'
 
 import { maintainCache } from '../../src/core/cache/maintenance.js'
-import { appendRowsToSourceTable, readCursorSync } from '../../src/core/cache/partition.js'
+import { appendRowsToPartition, appendRowsToSourceTable, readCursorSync } from '../../src/core/cache/partition.js'
 import { currentSchema, readRowsFromTable } from '../../src/core/cache/iceberg/store.js'
 import { createLocalIcebergIO, tableUrlForDir } from '../../src/core/cache/iceberg/resolver.js'
 import { aiGatewayDatasetRegistration } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
@@ -123,6 +123,16 @@ test('maintenance drops a retired column from a table nothing appends to, once, 
   assert.equal(forced.totalFailed, 0)
   assert.deepEqual(await messageIds(cacheRoot), ['old'])
   assert.equal((await schemaOf(cacheRoot)).names.includes('gone'), false)
+}))
+
+// The legacy epoch layout keeps no live stats, so the tick has no loaded
+// schema to check and reads the table's metadata to find out.
+test('maintenance drops a retired column from a legacy epoch-layout partition', () => withCache(async (cacheRoot) => {
+  await appendRowsToPartition(cacheRoot, DATASET, ['org=acme', 'date=2026-12-01'], WITH_GONE, [row('old', { gone: 'x' })])
+  const report = await maintainCache({ cacheRoot, compactOnly: true, getDeclaration: () => after })
+  assert.deepEqual(report.partitions[0].droppedColumns, ['gone'])
+  const again = await maintainCache({ cacheRoot, compactOnly: true, getDeclaration: () => after })
+  assert.equal(again.partitions[0].droppedColumns, undefined)
 }))
 
 test('a required or a partition column is never dropped, whatever the declaration says', () => withCache(async (cacheRoot) => {
