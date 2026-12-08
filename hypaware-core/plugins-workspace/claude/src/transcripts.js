@@ -600,6 +600,42 @@ export async function loadTranscriptFile(filePath, onRow) {
   const entries = []
   await readTranscriptFile(filePath, entries, onRow)
   entries.sort(byTimestampAsc)
+  return linkCompactionSummaries(entries)
+}
+
+/**
+ * Give each compaction summary the metadata Claude Code wrote on the line
+ * before it.
+ *
+ * A compaction is two transcript lines. A `system` / `compact_boundary` line
+ * holds `compactMetadata` (the trigger and the token counts before and
+ * after). The `user` line after it holds the summary, and its `parentUuid`
+ * names the boundary. Only the summary becomes a row, so without this its
+ * `compact_metadata` is always empty.
+ *
+ * `parent_uuid` is left as Claude Code wrote it. The boundary's
+ * `logicalParentUuid` usually names a `turn_duration` or `away_summary`
+ * line, which is no more a row than the boundary is.
+ *
+ * In place, and a second call changes nothing.
+ *
+ * @param {TranscriptEntry[]} entries
+ * @returns {TranscriptEntry[]} the same array
+ */
+export function linkCompactionSummaries(entries) {
+  /** @type {Map<string, TranscriptEntry> | undefined} */
+  let boundaries
+  for (const entry of entries) {
+    if (entry.provider_subtype === 'compact_boundary' && entry.provider_uuid && entry.compact_metadata !== undefined) {
+      (boundaries ??= new Map()).set(entry.provider_uuid, entry)
+    }
+  }
+  if (!boundaries) return entries
+  for (const entry of entries) {
+    if (!entry.is_compact_summary || !entry.parent_uuid || entry.compact_metadata !== undefined) continue
+    const boundary = boundaries.get(entry.parent_uuid)
+    if (boundary) entry.compact_metadata = boundary.compact_metadata
+  }
   return entries
 }
 
@@ -649,6 +685,7 @@ export function indexTranscriptEntries(entries) {
   const byToolCallId = new Map()
   /** @type {Map<string, TranscriptEntry | null>} null marks a signature two lines share */
   const byThinkingSignature = new Map()
+  linkCompactionSummaries(entries)
   for (const entry of entries) {
     if (entry.provider_uuid) byUuid.set(entry.provider_uuid, entry)
     if (entry.request_id) {
@@ -857,7 +894,6 @@ export function assignTranscriptIdentity(target, match) {
     target.provider_uuid = match.provider_uuid
   }
   if (match.parent_uuid) target.parent_uuid = match.parent_uuid
-  if (match.logical_parent_uuid) target.logical_parent_uuid = match.logical_parent_uuid
   if (match.source_tool_assistant_uuid) target.source_tool_assistant_uuid = match.source_tool_assistant_uuid
   if (match.request_id) target.request_id = match.request_id
   if (match.prompt_id) target.prompt_id = match.prompt_id
@@ -868,7 +904,6 @@ export function assignTranscriptIdentity(target, match) {
   if (match.permission_mode) target.permission_mode = match.permission_mode
   if (match.is_sidechain !== undefined) target.is_sidechain = match.is_sidechain
   if (match.agent_id) target.agent_id = match.agent_id
-  if (match.attachment_type) target.attachment_type = match.attachment_type
   if (match.hook_event) target.hook_event = match.hook_event
   if (match.is_compact_summary !== undefined) target.is_compact_summary = match.is_compact_summary
   if (match.compact_metadata !== undefined) target.compact_metadata = match.compact_metadata
@@ -893,7 +928,6 @@ export function minimizedRawFrame(entry) {
   const frame = {}
   if (entry.provider_uuid) frame.uuid = entry.provider_uuid
   if (entry.parent_uuid) frame.parent_uuid = entry.parent_uuid
-  if (entry.logical_parent_uuid) frame.logical_parent_uuid = entry.logical_parent_uuid
   if (entry.provider_type) frame.type = entry.provider_type
   if (entry.provider_subtype) frame.subtype = entry.provider_subtype
   if (entry.messageId) frame.message_id = entry.messageId
@@ -1067,7 +1101,6 @@ export function transcriptEntryFromRow(row) {
     contentKey: role ? contentKey(role, normalizeContent(content)) : undefined,
     provider_uuid: stringValue(row.uuid),
     parent_uuid: stringValue(row.parentUuid) ?? stringValue(row.parent_uuid),
-    logical_parent_uuid: stringValue(row.logicalParentUuid) ?? stringValue(row.logical_parent_uuid),
     source_tool_assistant_uuid: stringValue(row.sourceToolAssistantUUID) ?? stringValue(row.source_tool_assistant_uuid),
     request_id: stringValue(row.requestId) ?? stringValue(row.request_id),
     prompt_id: stringValue(row.promptId) ?? stringValue(row.prompt_id),
@@ -1080,7 +1113,6 @@ export function transcriptEntryFromRow(row) {
     permission_mode: stringValue(row.permissionMode) ?? stringValue(row.permission_mode),
     is_sidechain: typeof row.isSidechain === 'boolean' ? row.isSidechain : undefined,
     agent_id: stringValue(row.agentId) ?? stringValue(row.agent_id),
-    attachment_type: stringValue(readKey(attachment, 'type')),
     hook_event: stringValue(readKey(attachment, 'hookEvent')) ?? stringValue(row.hookEvent),
     is_compact_summary: typeof row.isCompactSummary === 'boolean' ? row.isCompactSummary : undefined,
     compact_metadata: readKey(row, 'compactMetadata') ?? readKey(row, 'compact_metadata'),

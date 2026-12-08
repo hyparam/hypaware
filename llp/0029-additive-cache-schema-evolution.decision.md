@@ -6,7 +6,7 @@
 **Author:** Phil / Claude
 **Date:** 2026-06-16
 **Related:** LLP 0013, LLP 0022, LLP 0015
-**Extended-by:** LLP 0631 (a batch that omits a nullable column appends; it is not a dropped column)
+**Extended-by:** LLP 0631 (a batch that omits a nullable column appends; it is not a dropped column. #retired: a nullable, non-partition column the dataset retires is dropped from the table's schema, metadata only)
 
 > Adding a **nullable** column to a cached dataset (e.g. `agent_id` v5,
 > `parent_thread_id`, `session_id` on `ai_gateway_messages`) evolves the

@@ -835,7 +835,6 @@ function stampProvenance(row, line) {
     changed = true
   }
   fill('parent_uuid', line.parent_uuid)
-  fill('logical_parent_uuid', line.logical_parent_uuid)
   fill('entrypoint', line.entrypoint)
   fill('user_type', line.user_type)
   fill('permission_mode', line.permission_mode)

@@ -385,6 +385,8 @@ export interface MaintenancePartitionReport {
   // The rewrite filled the dataset's backfilled columns into a partition
   // written before they existed (LLP 0590#old-rows).
   backfilled?: boolean
+  /** Retired columns this tick removed from the partition's table schema (metadata only). */
+  droppedColumns?: string[]
   // The re-partition was due but its target layout could not be derived
   // from the table's metadata, so this tick deferred it. The partition
   // still compacts in place under its recorded spec; the layout has not

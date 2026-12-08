@@ -171,7 +171,6 @@ export interface TranscriptEntry {
   contentKey: string | undefined
   provider_uuid: string | undefined
   parent_uuid: string | undefined
-  logical_parent_uuid: string | undefined
   source_tool_assistant_uuid: string | undefined
   request_id: string | undefined
   prompt_id: string | undefined
@@ -193,7 +192,6 @@ export interface TranscriptEntry {
   permission_mode: string | undefined
   is_sidechain: boolean | undefined
   agent_id: string | undefined
-  attachment_type: string | undefined
   hook_event: string | undefined
   is_compact_summary: boolean | undefined
   compact_metadata: unknown

@@ -18,6 +18,16 @@ export interface CachePartitioningDeclaration {
   iceberg: {
     fields: CachePartitionField[]
   }
+  /**
+   * Columns the dataset once declared and has stopped declaring. A table
+   * that still holds one has it removed from its schema, a metadata-only
+   * change, on the next append or maintenance tick. The data files keep the
+   * bytes until a compaction rewrites them, and no reader sees them. A batch
+   * from an older writer that still carries one has it left out. Only a
+   * nullable, non-partition column can be retired. A retired name must never
+   * be declared again: a table would not get the column back.
+   */
+  retiredColumns?: string[]
 }
 
 export interface CachePartitionField {

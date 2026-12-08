@@ -284,6 +284,11 @@ export function aiGatewayDatasetRegistration(state) {
         columns: ['client_name', 'conversation_source', 'provider'],
         fallback: 'unknown',
       },
+      // Declared once and never filled: both are read from Claude transcript
+      // line types (`compact_boundary`, `attachment`) that never become
+      // message rows. Dropped from every table that still holds them.
+      // @ref LLP 0631#retired [implements]
+      retiredColumns: ['logical_parent_uuid', 'attachment_type'],
       iceberg: {
         // @ref LLP 0311#date-partition [implements]: the cache partitions on
         // date alone; the identity columns are sortOnly lookup columns, so
@@ -487,7 +492,7 @@ const CLAUDE_TOOL_PAIRS = Object.freeze({
 /** Identity columns the survivor always takes from the native row. */
 const NATIVE_IDENTITY_COLUMNS = Object.freeze([
   'message_id', 'provider_uuid', 'part_id', 'part_index', 'message_index', 'previous_message_id',
-  'parent_uuid', 'logical_parent_uuid', 'source_tool_assistant_uuid', 'agent_id', 'is_sidechain', 'raw_frame',
+  'parent_uuid', 'source_tool_assistant_uuid', 'agent_id', 'is_sidechain', 'raw_frame',
 ])
 
 /**
@@ -496,7 +501,7 @@ const NATIVE_IDENTITY_COLUMNS = Object.freeze([
  */
 const NATIVE_WHEN_SET_COLUMNS = Object.freeze([
   'request_id', 'prompt_id', 'provider_type', 'provider_subtype', 'entrypoint', 'user_type', 'permission_mode',
-  'parent_thread_id', 'attachment_type', 'hook_event', 'is_compact_summary', 'compact_metadata',
+  'parent_thread_id', 'hook_event', 'is_compact_summary', 'compact_metadata',
 ])
 
 /** The call's content and time, which come from its earliest copy. */

@@ -25,7 +25,7 @@ import { reportPlantedSweepPath } from './sweep_guard.js'
 import { fsyncDirectory } from '../util/fs_atomic.js'
 import { createLocalIcebergIO, isStagedWriteName, tableUrlForDir } from './iceberg/resolver.js'
 import { columnsFromIcebergSchema } from './iceberg/schema.js'
-import { appendRowsToTable, currentPartitionSpec, currentSchema, listLiveDataFiles, scanRowsFromTable, sortColumnsFromMetadata, tableExists } from './iceberg/store.js'
+import { appendRowsToTable, currentPartitionSpec, currentSchema, dropRetiredColumns, listLiveDataFiles, scanRowsFromTable, sortColumnsFromMetadata, tableExists } from './iceberg/store.js'
 import { partitionSpecForDeclaration, partitionSpecMigrationDue, sortColumnsForDeclaration } from '../iceberg/partition-spec.js'
 import { openStreamingAppend } from './iceberg/stream_append.js'
 import { sidecarPathFor } from '../search/searchable_columns.js'
@@ -47,7 +47,7 @@ import { createRecordRedactor } from '../sinks/redaction.js'
  * } from '../../../src/core/cache/types.js'
  * @import { ColumnSpec, DatasetColumnBackfill, DatasetRegistration, DatasetResettlePairs } from '../../../hypaware-plugin-kernel-types.js'
  * @import { CachePartitioningDeclaration } from '../../../src/core/iceberg/types.js'
- * @import { PartitionSpec, Resolver, TableMetadata } from 'icebird/src/types.js'
+ * @import { PartitionSpec, Resolver, Schema, TableMetadata } from 'icebird/src/types.js'
  * @import { Dirent } from 'node:fs'
  */
 
@@ -529,6 +529,26 @@ async function maintainGeneration(r, cursor, cfg, opts, settle, snapshotsExpired
   // for the live counts, so a migrated (or never-mismatched) partition pays
   // nothing for it.
   const declaration = opts.getDeclaration?.(r.dataset)
+  // A table nothing appends to any more would keep a retired column for
+  // ever, so the tick drops it: one metadata commit, no rewrite. Before the
+  // dueness checks, so a rewrite this tick copies a schema without it. The
+  // check reads the schema `liveTableStats` already loaded, so a table that
+  // holds none costs nothing; only the legacy layout, which has no live
+  // stats, pays a metadata read to find out.
+  const retiredColumns = declaration?.retiredColumns
+  const holdsRetired = retiredColumns?.length && !opts.dryRun &&
+    (liveStats ? liveStats.schemaFields.some((field) => retiredColumns.includes(field.name)) : true)
+  if (holdsRetired) {
+    try {
+      const dropped = await dropRetiredColumns(liveDir, declaration)
+      if (dropped.length > 0) r.droppedColumns = dropped
+    } catch (err) {
+      getLogger('cache').warn('cache.retired_columns_failed', {
+        [Attr.COMPONENT]: 'cache', [Attr.OPERATION]: 'cache.drop_retired_columns', status: 'failed',
+        dataset: r.dataset, error_kind: errCode(err) ?? 'unknown',
+      })
+    }
+  }
   const repartitionDue = Boolean(
     declaration && liveStats?.partitionSpec &&
     partitionSpecMigrationDue(declaration, liveStats.partitionSpec)
@@ -1165,7 +1185,7 @@ function needsCompaction(tableDir, cfg, liveStats, layoutKind) {
  * missing outright.
  *
  * @param {string} tableDir
- * @returns {Promise<{ dataFiles: number | null, dataBytes: number | null, records: number | null, deletedRows: number | null, partitionSpec: PartitionSpec | undefined, snapshotId: string, firstSchemaColumns: Set<string> | undefined } | null>}
+ * @returns {Promise<{ dataFiles: number | null, dataBytes: number | null, records: number | null, deletedRows: number | null, partitionSpec: PartitionSpec | undefined, snapshotId: string, firstSchemaColumns: Set<string> | undefined, schemaFields: Schema['fields'] } | null>}
  */
 async function liveTableStats(tableDir) {
   if (!tableExists(tableDir)) return null
@@ -1193,6 +1213,9 @@ async function liveTableStats(tableDir) {
       snapshotId: String(currentId),
       // The column backfill's dueness check (LLP 0590), for the same reason.
       firstSchemaColumns: firstSchemaColumnNames(metadata),
+      // The retired-column check (LLP 0631#retired), likewise. The table's
+      // own array, not a copy.
+      schemaFields: currentSchema(metadata)?.fields ?? [],
     }
   } catch {
     return null

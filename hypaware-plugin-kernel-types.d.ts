@@ -2733,7 +2733,6 @@ export interface AiGatewayProjectedMessage {
   message_created_at?: string
   provider_uuid?: string
   parent_uuid?: string
-  logical_parent_uuid?: string
   source_tool_assistant_uuid?: string
   request_id?: string
   prompt_id?: string
@@ -2783,7 +2782,6 @@ export interface AiGatewayProjectedMessage {
   agent_id?: string
   /** Parent thread that spawned this subagent thread (e.g. Codex's `parent_thread_id`). */
   parent_thread_id?: string
-  attachment_type?: string
   hook_event?: string
   is_compact_summary?: boolean
   compact_metadata?: JsonValue

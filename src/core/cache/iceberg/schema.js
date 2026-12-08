@@ -58,9 +58,14 @@ export function icebergSchemaForColumns(columns) {
  * @param {readonly ColumnSpec[]} columns
  * @param {Schema} existing
  * @param {Set<string>} [partitionColumns]
+ * @param {{ retired?: ReadonlySet<string>, lastColumnId?: number }} [opts]
+ *   `retired`: names the dataset has stopped declaring; a nullable,
+ *   non-partition field among them is left out of the result, which drops it
+ *   from the table. `lastColumnId`: the table's `last-column-id`, so a new
+ *   column never takes the id of one that was dropped.
  * @returns {Schema}
  */
-export function mergeFieldIdsFromTable(columns, existing, partitionColumns) {
+export function mergeFieldIdsFromTable(columns, existing, partitionColumns, opts) {
   /** @type {Map<string, Field>} */
   const existingByName = new Map()
   /** @type {Set<string>} */
@@ -70,6 +75,7 @@ export function mergeFieldIdsFromTable(columns, existing, partitionColumns) {
     existingByName.set(f.name, f)
     if (typeof f.id === 'number' && f.id > maxId) maxId = f.id
   }
+  if (typeof opts?.lastColumnId === 'number' && opts.lastColumnId > maxId) maxId = opts.lastColumnId
   /** @type {Field[]} */
   const fields = []
   for (const column of columns) {
@@ -113,6 +119,8 @@ export function mergeFieldIdsFromTable(columns, existing, partitionColumns) {
         `${prefix} "${prior.name}" cannot be dropped`
       )
     }
+    // @ref LLP 0631#retired [implements]: a retired column is the one omission that is a drop, because the dataset said so
+    if (opts?.retired?.has(prior.name)) continue
     // @ref LLP 0631#omitted-nullable [implements]: a batch spooled before the column existed still drains
     fields.push(prior)
   }
