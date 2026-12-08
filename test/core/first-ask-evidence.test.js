@@ -350,7 +350,7 @@ function candidateLines(rows) {
  * @param {string} query
  */
 function evidenceRows(rows, query) {
-  const columns = ['date', 'session_id', 'role', 'part_type', 'conversation_source', 'is_sidechain', 'user_type', 'message_created_at', 'content_text', 'tool_name', 'tool_args']
+  const columns = ['date', 'session_id', 'role', 'part_type', 'conversation_source', 'is_sidechain', 'user_type', 'is_user_input', 'message_created_at', 'content_text', 'tool_name', 'tool_args']
   /** @type {AsyncDataSource} */
   const source = {
     columns,
@@ -903,7 +903,7 @@ test('the trigger statement is bounded by the sessions of a window, not by what 
   // bound is asserted against more lines than the statement is ever given.
   const texts = Array.from({ length: 8 }, (_, i) => `commit on branch ${i} and open a pull request when green`)
   const lines = texts.map(keyOf)
-  const columns = ['date', 'session_id', 'role', 'part_type', 'conversation_source', 'is_sidechain', 'user_type', 'message_created_at', 'content_text']
+  const columns = ['date', 'session_id', 'role', 'part_type', 'conversation_source', 'is_sidechain', 'user_type', 'is_user_input', 'message_created_at', 'content_text']
   const base = Date.UTC(2026, 7, 10)
 
   /** @param {number} typings */
@@ -976,7 +976,7 @@ test('a session that typed two candidate lines is budgeted for both of them', as
   // `limit`. Through the same `executeQuerySql` the gather runs on, over
   // the ordinary shape: the line is typed, the agent works, and the person
   // types the second line later in the same session.
-  const columns = ['date', 'session_id', 'role', 'part_type', 'conversation_source', 'is_sidechain', 'user_type', 'message_created_at', 'tool_name', 'tool_args', 'content_text']
+  const columns = ['date', 'session_id', 'role', 'part_type', 'conversation_source', 'is_sidechain', 'user_type', 'is_user_input', 'message_created_at', 'tool_name', 'tool_args', 'content_text']
   // The first line is typed the way a person types it, filler, case and
   // punctuation included: the key has to fold those or the engine finds
   // no trigger for the candidate at all.

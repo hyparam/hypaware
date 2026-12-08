@@ -183,6 +183,9 @@ const NOT_DUPLICATE_LANE = "(conversation_source is null or conversation_source 
 
 const HUMAN_TURN = [
   'coalesce(is_sidechain, false) = false',
+  // Text the client marked as its own is dropped by the column. A row the
+  // client left unmarked reads null, and the prefixes below still sort it.
+  '(is_user_input is null or is_user_input = true)',
   "(user_type is null or user_type in ('external', 'user'))",
   "content_text not like '<%'",
   "content_text not like '[Request%'",
