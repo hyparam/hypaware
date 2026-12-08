@@ -236,12 +236,13 @@ per session) - the duplicate lane changes only the raw `typed` total and
 the 30-call procedure window. A predicate that picks the duplicate rather
 than the label both producers share is the better answer and needs a
 column neither lane carries today. Every user-text
-query keeps only rows that are not sidechains and whose `user_type` is
-null, `external`, or `user`, and drops injected preambles (the AGENTS.md
-block Codex prepends, compaction summaries, skill invocations, and the
-turns Claude Code itself stores as user text: "Tool loaded.", "Skill /x is
-already loaded above", "Re-invocation of /x"). The first
-org run without these filters found "assess the exact planned action
+query keeps only rows whose `is_user_input` is true (LLP 0642). That
+column reads false for a sidechain, a Codex guardian review, and the text
+a client stores under the user role itself (the AGENTS.md block,
+compaction summaries, skill invocations, "Tool loaded."), and null where
+the client left no marker. A null row is not counted: the lists of text
+prefixes this section once carried are gone. The first
+org run without any filter found "assess the exact planned action
 below" typed in 86 sessions: a Codex guardian review, not a person.
 
 <a id="run-directory"></a>**The client starts inside the evidence.** The

@@ -151,7 +151,6 @@ test('recovers a detached worktree only from one exact branch push just before o
   assert.match(queries[1], /fix\/v1\[\.\]2/)
   assert.match(queries[1], /limit 2/)
   assert.match(queries[3], /is_user_input = true/)
-  assert.match(queries[3], /lower\(trim\(content_text\)\) not like '\{%'/)
   assert.deepEqual(result.sessions[0].candidates.map(c => c.turn.message_id), ['request', 'clarification'])
 
   const ambiguous = [[], [{ session_id: 'one' }, { session_id: 'two' }]]

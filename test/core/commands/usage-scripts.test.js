@@ -76,7 +76,7 @@ async function seededHome(t) {
     rows.push(row({ session_id: sid, provider: 'openai', conversation_source: 'codex', model: 'gpt-5', at: '2026-11-18T12:00:00Z', attributes: usage(out) }))
     rows.push(row({ session_id: sid, provider: 'openai', conversation_source: 'codex', model: 'gpt-5', role: 'user', content_text: `typed in ${sid.slice(-1)}`, at: '2026-11-18T11:59:00Z', attributes: typed }))
   }
-  rows.push(row({ session_id: C1, provider: 'openai', conversation_source: 'codex', model: 'codex-auto-review', role: 'user', content_text: 'APPROVAL REVIEW', at: '2026-11-18T12:01:00Z', attributes: typed }))
+  rows.push(row({ session_id: C1, provider: 'openai', conversation_source: 'codex', model: 'codex-auto-review', user_type: 'guardian_review', role: 'user', content_text: 'APPROVAL REVIEW', at: '2026-11-18T12:01:00Z', attributes: typed }))
   // The flush decides is_user_input from each row's markers, and so does this.
   withIsUserInput(rows)
   const cacheRoot = cacheRootOf(stateRootOf(hypHome))

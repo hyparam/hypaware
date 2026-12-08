@@ -61,16 +61,8 @@ const OWNER = opt('--owner', null);
 const WHERE = `date >= '${D0}' AND date <= '${D1}' AND conversation_source IN ('claude_code','claude','claude-desktop','codex')` + (GW.length ? ` AND gateway_id IN (${GW.map((g) => `'${g}'`).join(',')})` : '');
 const USAGE = `JSON_EXTRACT(attributes,'$.usage') IS NOT NULL`;
 const tsum = (f) => `SUM(COALESCE(CAST(JSON_EXTRACT(attributes,'$.usage.${f}') AS BIGINT),0)) AS ${f}`;
-// Prompts given to the agent: is_user_input says so. A row the client left unmarked reads NULL, and for those a
-// text heuristic is kept here (the hypaware-query skill's sql.md no longer carries one).
-// Codex's approval reviewer runs under the parent session id and is handed the transcript and the planned action
-// as user text. Its turns carry the model "codex-auto-review"; nobody typed them, and on a machine with approvals on
-// they outnumber typed messages a hundred to one.
-const HUMAN = `((is_user_input = true AND (model IS NULL OR model <> 'codex-auto-review'))
- OR (is_user_input IS NULL AND conversation_source IN ('claude_code','claude','claude-desktop')
-     AND COALESCE(is_sidechain,false) = false AND (agent_id IS NULL OR agent_id = '') AND (entrypoint IS NULL OR entrypoint <> 'sdk-cli')
-     AND substr(content_text,1,1) NOT IN ('<','[') AND content_text NOT LIKE 'Base directory for this skill%' AND content_text NOT LIKE 'Tool loaded.%'
-     AND content_text NOT LIKE 'Skill /%' AND content_text NOT LIKE 'This session is being continued%' AND content_text NOT LIKE 'Another Claude session sent%'))`;
+// Prompts given to the agent: is_user_input says so. A row the client left unmarked reads NULL and is not counted.
+const HUMAN = `is_user_input = true`;
 const PR_RE = `github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`;
 
 // 1. tokens per session-day-model, with repo/branch samples

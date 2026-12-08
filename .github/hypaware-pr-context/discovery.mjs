@@ -172,14 +172,9 @@ export const rootText = `(is_sidechain is null or is_sidechain = false) and agen
   and (conversation_id is null or conversation_id = session_id)`
 
 // is_user_input marks a prompt given to the agent. A row the client left
-// unmarked reads NULL: there, drop known injected text before it can be
-// attributed to a developer, including tool echoes recorded with the user role.
+// unmarked reads NULL and is not attributed to a developer.
 const codexKinds = "json_extract_string(attributes, '$.codex.content_item_kinds')"
-const injected = ['<', '[', '{', '# agents.md', '# /loop', 'retained source order', 'base directory for this skill',
-  'this session is being continued', 'message type:', 'tool loaded.', 'another claude session sent']
-export const developerText = `(is_user_input = true
-  or (is_user_input is null and coalesce(user_type, 'user') in ('user','external')
-  and coalesce(entrypoint, '') <> 'sdk-cli' and ${injected.map(prefix => 'lower(trim(content_text)) not like ' + quote(prefix + '%')).join(' and ')}))`
+export const developerText = 'is_user_input = true'
 
 export function repoFilter(repo) {
   const remoteNames = ['https://github.com/', 'git@github.com:', 'ssh://git@github.com/']

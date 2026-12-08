@@ -52,16 +52,12 @@ test('evidenceSql: every statement excludes the duplicate OTEL lane; user text i
   const stmts = [sql.record, sql.lines, sql.triggers(['x']), sql.calls([{ id: 'a', at: 0, triggers: 1 }]), sql.replies([{ id: 'a', at: 0, triggers: 1 }])]
   for (const stmt of stmts) assert.ok(stmt.includes("conversation_source <> 'claude_code'"))
   for (const stmt of [sql.lines, sql.triggers(['x'])]) {
-    assert.ok(stmt.includes("user_type in ('external', 'user')"), 'Codex human turns count, guardian reviews do not')
-    assert.ok(stmt.includes("not like 'Message Type:%'"), 'a pasted relay header is not a typed request')
-    assert.ok(stmt.includes("not like '# AGENTS.md instructions%'"))
+    assert.ok(stmt.includes('is_user_input = true'), 'only text the client marked as given to the agent counts')
   }
   assert.ok(sql.lines.includes(`having count(distinct session_id) >= ${CANDIDATE_CUT.sessions} and count(distinct date) >= ${CANDIDATE_CUT.days}`))
   assert.deepEqual([CANDIDATE_CUT.sessions, CANDIDATE_CUT.days], [2, 2], 'a line typed again on another day is a candidate, graded under the habit floor')
   for (const stmt of [sql.lines, sql.triggers(['x']), sql.openerTimes(['a']), sql.openers([{ id: 'a', at: 0 }])]) {
-    assert.ok(stmt.includes("not like 'Tool loaded.%'"), 'a deferred tool load is not a person')
-    assert.ok(stmt.includes("not like 'Skill /% is already loaded%'"))
-    assert.ok(stmt.includes("not like 'Re-invocation of %'"))
+    assert.ok(stmt.includes('is_user_input = true'), 'a deferred tool load is not a person, and the column says so')
   }
   assert.ok(sql.recent.includes("part_type = 'tool_call'") && sql.recent.includes('order by last desc limit 40'), 'the fallback samples the newest sessions that ran tools, bounded')
   for (const stmt of [sql.lines, sql.triggers(['x'])]) {
@@ -291,7 +287,7 @@ function keyOf(t) {
  * @returns {Record<string, SqlPrimitive>}
  */
 function typedRow(sessionId, day, hour, text) {
-  return { date: `2026-08-${day}`, session_id: sessionId, role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, user_type: 'external', message_created_at: new Date(Date.UTC(2026, 7, day, hour)), content_text: text }
+  return { date: `2026-08-${day}`, session_id: sessionId, role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, is_user_input: true, user_type: 'external', message_created_at: new Date(Date.UTC(2026, 7, day, hour)), content_text: text }
 }
 
 /**
@@ -649,12 +645,12 @@ test('prepareFirstAskEvidence: when no line repeats, the newest sessions\' proce
 })
 
 test('candidate lines: Claude Code\'s injected user turns are not requests, through the engine', async () => {
-  // @ref LLP 0398#human-turns [tests]: a tool load, a loaded-skill notice, and a re-invocation echo are typed in more sessions than any request and are not one
+  // @ref LLP 0398#human-turns [tests]: a tool load, a loaded-skill notice, and a re-invocation echo appear in more sessions than any request, and the client marks them as its own
   /** @type {Record<string, SqlPrimitive>[]} */
   const rows = []
   const injected = ['Tool loaded.', 'Skill /neutral-reconcile is already loaded above. Follow its instructions.', 'Re-invocation of /commit: the skill instructions are above.']
   for (const [i, text] of injected.entries()) {
-    for (const [j, s] of ['a', 'b', 'c', 'd', 'e'].entries()) rows.push({ ...typedRow(`inj-${i}-${s}`, 10 + j, i, text), user_type: i === 0 ? null : 'external' })
+    for (const [j, s] of ['a', 'b', 'c', 'd', 'e'].entries()) rows.push({ ...typedRow(`inj-${i}-${s}`, 10 + j, i, text), is_user_input: false })
   }
   rows.push(typedRow('real-1', 10, 9, 'commit and push'), typedRow('real-2', 11, 9, 'Commit and push'))
   const found = await candidateLines(rows)
@@ -912,14 +908,14 @@ test('the trigger statement is bounded by the sessions of a window, not by what 
       const at = base + (s % 30) * 86_400_000
       const date = new Date(at).toISOString().slice(0, 10)
       for (let k = 0; k < typings; k += 1) {
-        yield { date, session_id: `s${String(s).padStart(4, '0')}`, role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, user_type: 'external', message_created_at: new Date(at + s * 1000 + k * 60_000), content_text: texts[s % texts.length] }
+        yield { date, session_id: `s${String(s).padStart(4, '0')}`, role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, is_user_input: true, user_type: 'external', message_created_at: new Date(at + s * 1000 + k * 60_000), content_text: texts[s % texts.length] }
       }
       // One session types a second candidate line, so the row count carries
       // the per-line half of the bound: without it every count below holds
       // just as well for a statement grouped by session alone. The oldest
       // session, so `sampleTriggers` (newest a line) never reaches it and
       // the sample assertions stay exact.
-      if (s === 0) yield { date, session_id: 's0000', role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, user_type: 'external', message_created_at: new Date(at + 30_000), content_text: texts[1] }
+      if (s === 0) yield { date, session_id: 's0000', role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, is_user_input: true, user_type: 'external', message_created_at: new Date(at + 30_000), content_text: texts[1] }
     }
   }
 
@@ -988,7 +984,7 @@ test('a session that typed two candidate lines is budgeted for both of them', as
   const rows = []
   const at = () => new Date(base + rows.length * 60_000)
   /** @param {string} text */
-  const typed = (text) => rows.push({ date: '2026-08-10', session_id: 's0', role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, user_type: 'external', message_created_at: at(), tool_name: null, tool_args: null, content_text: text })
+  const typed = (text) => rows.push({ date: '2026-08-10', session_id: 's0', role: 'user', part_type: 'text', conversation_source: null, is_sidechain: false, is_user_input: true, user_type: 'external', message_created_at: at(), tool_name: null, tool_args: null, content_text: text })
   /** @param {string} command @param {number} n */
   const ran = (command, n) => {
     for (let i = 0; i < n; i += 1) rows.push({ date: '2026-08-10', session_id: 's0', role: 'assistant', part_type: 'tool_call', conversation_source: null, is_sidechain: false, user_type: null, message_created_at: at(), tool_name: 'Bash', tool_args: `{"command":"${command}"}`, content_text: null })
