@@ -208,11 +208,34 @@ it in its own projector, and the gateway copies it to the row the way it
 copies `is_sidechain`. An adapter that sets nothing gets the common rules
 (#common) and NULL on the user-role parts they do not settle.
 
-Each adapter is its own small change with its own evidence: Cursor, OpenCode,
-pi, Goose, Grok, Droid, Crush, Hermes, OpenClaw, NanoClaw, Mastra Code,
-Copilot, Antigravity, LangGraph. None of them is worked out here. A rule is
-added only where the client records a marker. An adapter whose format has
-none stays NULL rather than borrowing a text rule.
+A rule is added only where the client records a marker. An adapter whose
+format has none stays NULL rather than borrowing a text rule.
+
+Settled, each in its projector:
+
+| Adapter | `true` | `false` |
+|---|---|---|
+| Cursor (native) | the turn's user record | a subagent thread (#common) |
+| Cursor (cloud API) | message type `user_message` | |
+| OpenCode | a user message with a text part not flagged `synthetic` (v1), message type `user` (v2) | every text part `synthetic`, or a session with a `parentID` |
+| pi | a `message` entry with role `user` | a `custom_message` entry |
+| Goose | user text Goose shows the user | the same in a `sub_agent` session |
+| Grok | a `user_message_chunk` run | a run marked `syntheticPrompt` |
+| Crush | a user row's parts in a root session | a task session, or a `!` shell part |
+| Mastra Code | a `signal` of type `user` | |
+| Copilot | a root `invoke_agent` span's input | a child chat's input |
+| Antigravity | step type `USER_INPUT` | a subagent conversation (#common) |
+| Codex cloud | thread item type `userMessage` | |
+| Droid | | a session with a `callingSessionId` |
+| NanoClaw | Claude Code's markers on its transcript lines (#claude) | the same |
+
+Still NULL, because no marker was found: a Droid root session's user text,
+Hermes, OpenClaw, a LangGraph root `human` message, a Cursor cloud hook
+prompt, and a nested Copilot span with no parent chat id.
+
+A row stored before its adapter set the value keeps NULL. The value is
+the projector's knowledge and is not in the stored row, so the backfill
+(#old-rows) cannot recover it.
 
 ### One function decides {#derivation}
 

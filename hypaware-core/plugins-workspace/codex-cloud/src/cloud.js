@@ -35,7 +35,8 @@ export function projectCloudHistory(history, window = {}) {
         if (part.type === 'text' && typeof part.text === 'string') content.push({ type: 'text', text: part.text })
         else unsupported++
       }
-      if (content.length) messages.push({ ...base, message_id: item.id, role: 'user', content })
+      // @ref LLP 0642#others [implements]: a `userMessage` thread item is the submitted prompt; harness context is not one
+      if (content.length) messages.push({ ...base, message_id: item.id, role: 'user', is_user_input: true, content })
     } else if (item.type === 'agentMessage' && typeof item.text === 'string') {
       messages.push({ ...base, message_id: item.id, role: 'assistant', content: item.text })
     } else if (item.type === 'commandExecution' || item.type === 'mcpToolCall') {

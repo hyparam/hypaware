@@ -11,6 +11,7 @@ import { drainRequestBody } from '../../../../src/core/util/reject_body.js'
 import { createProjectedExchangeWriter } from '../../ai-gateway/src/exchange_writer.js'
 import { AI_GATEWAY_SCHEMA_COLUMNS, withUsageColumns } from '../../ai-gateway/src/dataset.js'
 import { aiGatewayRowsFromProjectedExchange } from '../../ai-gateway/src/message_projector.js'
+import { withIsUserInput } from '../../ai-gateway/src/is_user_input.js'
 import { droidListenPort } from './config.js'
 import { droidSessionsRoot, MAX_LIVE_BYTES, present, readDroidTranscript } from './transcript.js'
 
@@ -107,7 +108,8 @@ export function createStartDroidSource(deps) {
             if (item.projection) {
               if (item.reconcile) {
                 if (!ctx.storage.reconcileRows) throw new Error('Droid usage requires snapshot reconciliation')
-                const usageRows = withUsageColumns(aiGatewayRowsFromProjectedExchange(item.projection))
+                // A reconcile skips the flush settle step, so derive what it would, as the backfill lane does.
+                const usageRows = withIsUserInput(withUsageColumns(aiGatewayRowsFromProjectedExchange(item.projection)))
                 const written = await ctx.storage.reconcileRows('ai_gateway_messages', [...AI_GATEWAY_SCHEMA_COLUMNS], usageRows, item.reconcile)
                 rows += written
                 ctx.log.info('droid.usage.reconciled', { component: 'plugin.droid', operation: 'usage.reconcile', status: 'ok', rows_written: written })

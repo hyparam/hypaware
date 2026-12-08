@@ -148,6 +148,7 @@ test('each message shape projects to its part, turnContext rows are skipped', as
   assert.equal(parts[0].provider_uuid, '1')
   assert.equal(parts[1].model, 'fixture-model')
   assert.equal(parts[0].model, undefined)
+  assert.deepEqual(parts.map((/** @type {any} */ m) => m.is_user_input), [true, undefined, undefined, undefined, undefined])
 })
 
 test('usage rides only the last part of its assistant row', async () => {
@@ -227,6 +228,8 @@ test('a sub_agent session links to its parent (D2)', async () => {
   const exchange = (await project({ session })).value
   assert.equal(exchange.entrypoint, 'goose-sub_agent')
   assert.equal(exchange.parent_thread_id, 'goose-20261102_1')
+  const prompts = exchange.messages.filter((/** @type {any} */ m) => m.role === 'user')
+  assert.deepEqual(prompts.map((/** @type {any} */ m) => m.is_user_input), [false], 'the parent agent wrote a sub_agent prompt')
 })
 
 test('the session name is captured as a title part, revisioned by the name (D3)', async () => {

@@ -444,6 +444,10 @@ test('only an exact SDK input pair collapses within a turn, mixed histories stay
     const attrs = readAttributes(f.db, span)
     assert.equal(projectSpan(span, attrs, 'session-agent-host', f.cwd, 'agent-host').messages.length, 1)
     assert.equal(projectSpan(span, attrs, 'session-agent-host', f.cwd, 'local').messages.length, 0)
+    const userInput = (/** @type {any} */ s, /** @type {Record<string, string>} */ a) => projectSpan(s, a, 'session-agent-host', f.cwd, 'agent-host').messages[0].is_user_input
+    assert.equal(userInput(span, attrs), true, 'a root turn span carries the submitted turn')
+    assert.equal(userInput(span, { ...attrs, 'copilot_chat.parent_chat_session_id': 'parent-chat' }), false, 'the parent agent wrote a child chat prompt')
+    assert.equal(userInput({ ...span, parent_span_id: 'outer' }, attrs), undefined, 'a nested turn span is not settled')
     const input = JSON.parse(attrs['gen_ai.input.messages'])
     input[1].parts[0].content = 'A different earlier prompt'
     attrs['gen_ai.input.messages'] = JSON.stringify(input)

@@ -391,7 +391,8 @@ export function readCursorSession(session, previousRoot) {
         // inspected stores, not documented, so only the exact varint 1 is read
         // that way: any other value keeps the prompt. A prompt missing from a
         // real client is the signal to recheck this.
-        if (user.get(5)?.[0] !== 1) messages.push({ role: 'user', message_id: id('user'), provider_uuid: userId,
+        // @ref LLP 0642#others [implements]: a turn's user record is the submitted prompt; simulated ones are refused above
+        if (user.get(5)?.[0] !== 1) messages.push({ role: 'user', message_id: id('user'), provider_uuid: userId, is_user_input: true,
           content: string(user, 1), message_created_at: time(user, 25), request_id: generation, attributes: attrs })
         let index = 0
         for (const stepRef of agent.get(2) ?? []) {

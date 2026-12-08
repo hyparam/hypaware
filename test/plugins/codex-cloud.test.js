@@ -238,6 +238,8 @@ test('projection preserves long outputs and structured MCP results, excludes unf
   h.items.push(wrap({ type: 'unknownFutureItem', id: 'unknown' }))
   const p = projectCloudHistory(h)
   assert.equal(p.exchange.messages.length, 6)
+  assert.ok(p.exchange.messages.every(m => m.is_user_input === (m.role === 'user' ? true : undefined)), 'a userMessage item is the prompt')
+  assert.ok(p.exchange.messages.some(m => m.role === 'user'))
   assert.equal(p.unsupported, 1)
   assert.equal(p.unfinished, 1)
   assert.equal(p.exchange.cwd, undefined)
