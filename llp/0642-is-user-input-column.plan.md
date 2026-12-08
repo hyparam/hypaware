@@ -254,6 +254,21 @@ What the backfill can fill depends on what was stored:
 
 This follows LLP 0590 #mixed-fleet step for step.
 
+Checked by forwarding real client rows to the real server daemon on a
+temporary data dir, in the four combinations:
+
+| Client | Server | Result |
+| --- | --- | --- |
+| new | new, fresh data | Stored and queryable: `true`, `false` and NULL round-trip. |
+| new | old | Accepted and stored without the column. A query naming it fails with "column not found". No row is lost. |
+| new | new, on a day table created before the column | Accepted, but the day's table keeps its old schema and the value is not stored. `select is_user_input` returns no value and `where is_user_input` fails with "Unknown scan column". |
+| old | new | Accepted. The column reads NULL on every row, assistant rows included. |
+
+So on a server with existing data the column is not usable until its tables
+are rewritten, and a query that names it fails rather than reading NULL.
+Nothing is lost in the meantime, because the value is derived from
+`attributes`, which is stored either way.
+
 - The server's catalog entry for `ai_gateway_messages` has to gain the
   column. An upgraded client's registration does not add it.
 - A client older than this change forwards rows without the column. The
