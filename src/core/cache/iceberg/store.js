@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { fileMightMatch } from 'icebird/src/prune.js'
-import { executePlan, readBatchColumn, selectedRowCount, valueAt } from 'squirreling'
+import { executePlan, readBatchColumn, selectBatch, selectedRowCount, valueAt } from 'squirreling'
 
 import { parquetMetadataAsync, parquetReadObjects, parquetSchema } from 'hyparquet'
 import {
@@ -51,7 +51,7 @@ import { withheldStringTimestampBounds } from '../../query/string-timestamp-boun
  * @import { AppendOptions } from '../../../../src/core/cache/types.js'
  * @import { CachePartitioningDeclaration } from '../../../../src/core/iceberg/types.js'
  * @import { Catalog, Lister, Manifest, ManifestEntry, PartitionSpec, Resolver, Schema, TableMetadata } from 'icebird/src/types.js'
- * @import { AsyncDataSource, AsyncRow, ExprNode } from 'squirreling'
+ * @import { AsyncDataSource, AsyncRow, ColumnVector, ExprNode } from 'squirreling'
  * @import { AsyncBuffer, FileMetaData, ParquetQueryFilter } from 'hyparquet'
  */
 
@@ -810,7 +810,10 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
     whereInExpr(source, opts?.whereIn),
     pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
   )
-  for await (const resolved of scanResolvedRows(source, projected, where)) {
+  // Variant columns decode to object trees many times their stored size, so
+  // they are read a slice at a time (#3164); the rest are read per batch.
+  const variants = (currentSchema(metadata)?.fields ?? []).filter(field => field.type === 'variant').map(field => field.name)
+  for await (const resolved of scanResolvedRows(source, projected, where, variants)) {
     if (filtering) {
       const seq = hasSeqColumn ? seqValue(resolved[INGEST_SEQ_COLUMN.name]) : null
       if (seq === null) {
@@ -826,18 +829,33 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
 }
 
 /**
+ * The most selected rows `scanResolvedRows` decodes a sliced column for at
+ * once. A VARIANT value decodes into a JS object tree many times its stored
+ * size: a claude message row's `tools` list, about 60 KB of JSON, holds about
+ * 0.8 MB of heap, so a 1,794-row batch held 1.4 GB (#3164). At this bound one
+ * slice of that column holds about 50 MB. The bound is in rows, not bytes.
+ */
+export const SCAN_SLICE_ROWS = 64
+
+/**
  * Materialize only the current batch into row objects at the consumer boundary.
  * Let the SQL engine schedule predicate columns, apply residual filters, and
  * compose selections before reading output vectors. This preserves its equality
  * semantics across types without allocating an AsyncRow per candidate row.
  * Unknown projected columns retain the row reader's padding behavior.
  *
+ * Columns named in `sliced` are decoded `SCAN_SLICE_ROWS` selected rows at a
+ * time instead of for the whole batch, so a batch of wide variant values is
+ * never held decoded at once. Every other column is read once per batch, as a
+ * per-slice read of a narrow column costs a decode of its pages per slice.
+ *
  * @param {ScannableDataSource} source
  * @param {string[]} columns
  * @param {ExprNode | undefined} where
+ * @param {readonly string[]} [sliced] column names to decode a slice at a time
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
-async function* scanResolvedRows(source, columns, where) {
+export async function* scanResolvedRows(source, columns, where, sliced = []) {
   if (source.schema && source.prepareScan) {
     // @ref LLP 0417#performance [implements]: optional fence columns must not disable native scans
     const physical = columns.filter(name => source.schema?.fields.some(field => field.name === name))
@@ -849,15 +867,29 @@ async function* scanResolvedRows(source, columns, where) {
     })
     if (result.batches) {
       const indices = physical.map((name) => result.columns.indexOf(name))
+      const isSliced = physical.map((name) => sliced.includes(name))
+      const anySliced = isSliced.some(Boolean)
       for await (const batch of result.batches()) {
-        const vectors = await Promise.all(indices.map((columnIndex) => readBatchColumn({ batch, columnIndex })))
         const count = selectedRowCount(batch.selection)
-        for (let i = 0; i < count; i++) {
-          /** @type {Record<string, unknown>} */
-          const row = {}
-          for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i)
-          for (const name of missing) row[name] = undefined
-          yield row
+        const step = anySliced ? SCAN_SLICE_ROWS : count
+        // Narrow columns: one read for the batch. Sliced columns: one read per
+        // slice, each on its own sub-batch, because the engine caches a column
+        // read per batch object for the batch's lifetime.
+        const whole = await Promise.all(indices.map((columnIndex, j) => isSliced[j] ? undefined : readBatchColumn({ batch, columnIndex })))
+        for (let start = 0; start < count; start += step) {
+          const end = Math.min(count, start + step)
+          const slice = end - start === count ? batch : selectBatch(batch, { type: 'range', start, end, length: count })
+          const parts = await Promise.all(indices.map((columnIndex, j) => isSliced[j] ? readBatchColumn({ batch: slice, columnIndex }) : undefined))
+          for (let i = 0; i < end - start; i++) {
+            /** @type {Record<string, unknown>} */
+            const row = {}
+            for (let j = 0; j < physical.length; j++) {
+              const sliceVector = parts[j]
+              row[physical[j]] = sliceVector ? valueAt(sliceVector, i) : valueAt(/** @type {ColumnVector} */ (whole[j]), start + i)
+            }
+            for (const name of missing) row[name] = undefined
+            yield row
+          }
         }
       }
     } else {
