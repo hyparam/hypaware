@@ -1198,6 +1198,8 @@ function expandMessageParts(ctx) {
       //   part id is the canonical dedupe identity across live and replay
       part_id: stringValue(block.part_id) ?? `${ctx.identity.messageId}#${partIndex}`,
       part_index: partIndex,
+      // @ref LLP 0642#others [implements]: a part the adapter marks itself overrides its message, for a client that flags harness text part by part
+      ...(typeof block.is_user_input === 'boolean' ? { is_user_input: block.is_user_input } : {}),
       part_type: partType,
       provider_type: stringValue(ctx.message.provider_type),
       provider_subtype: stringValue(ctx.message.provider_subtype) ?? blockType,

@@ -265,6 +265,14 @@ test('a typed prompt is user input; a synthetic part, a synthetic message and a 
   assert.deepEqual(userInput((raw) => {
     raw.messages[0].parts.push({ ...raw.messages[0].parts[0], id: 'part_injected', synthetic: true })
   }), [true, undefined], 'a prompt with harness text riding along is still the prompt')
+  // The typed part's row reads the message's value; the synthetic part's row carries its own.
+  const mixed = /** @type {any} */ (exportFixture())
+  delete mixed.info.parentID
+  mixed.messages[0].parts.push({ ...mixed.messages[0].parts[0], id: 'part_injected', synthetic: true })
+  const mixedProjection = projectOpenCodeSnapshot(mixed)
+  assert.ok(mixedProjection)
+  const userRows = aiGatewayRowsFromProjectedExchange(mixedProjection).filter((row) => row.role === 'user' && row.part_type === 'text')
+  assert.deepEqual(userRows.map((row) => row.is_user_input), [true, false], 'attached text is not what the person typed')
   assert.deepEqual(userInput((raw) => { raw.messages[0].parts[0].type = 'file' }), [undefined, undefined])
   assert.deepEqual(userInput((raw) => { raw.info.parentID = 'ses_parent' }), [false, undefined])
 

@@ -217,7 +217,7 @@ Settled, each in its projector:
 |---|---|---|
 | Cursor (native) | the turn's user record | a subagent thread (#common) |
 | Cursor (cloud API) | message type `user_message` | |
-| OpenCode | a user message with a text part not flagged `synthetic` (v1), message type `user` (v2) | every text part `synthetic`, or a session with a `parentID` |
+| OpenCode | a text part not flagged `synthetic` (v1), message type `user` (v2) | a `synthetic` text part, or a session with a `parentID` |
 | pi | a `message` entry with role `user` | a `custom_message` entry |
 | Goose | user text Goose shows the user | the same in a `sub_agent` session |
 | Grok | a `user_message_chunk` run | a run marked `syntheticPrompt` |
@@ -233,9 +233,19 @@ Still NULL, because no marker was found: a Droid root session's user text,
 Hermes, OpenClaw, a LangGraph root `human` message, a Cursor cloud hook
 prompt, and a nested Copilot span with no parent chat id.
 
-A row stored before its adapter set the value keeps NULL. The value is
-the projector's knowledge and is not in the stored row, so the backfill
-(#old-rows) cannot recover it.
+A row stored before its adapter set the value mostly keeps NULL. The value
+is the projector's knowledge and is not in the stored row, so the backfill
+(#old-rows) cannot recover it, and neither can the server for a day table
+written before the column (#server). The exception is an adapter that
+rewrites a whole session when it changes (Crush, Goose, Mastra Code): an old
+session that changes again gets the value on its old rows.
+
+OpenCode flags harness text part by part, so a part may carry its own
+value, which the gateway prefers to its message's. A typed prompt reads
+`true` and an attached file's text in the same message reads `false`.
+
+Grok records a `!` shell line as an ordinary user chunk with no marker, so
+it reads `true`. Telling it apart would take a rule on the text.
 
 ### One function decides {#derivation}
 
@@ -299,8 +309,10 @@ temporary data dir, in the four combinations:
 
 So on a server with existing data the column is not usable until its tables
 are rewritten, and a query that names it fails rather than reading NULL.
-Nothing is lost in the meantime, because the value is derived from
-`attributes`, which is stored either way.
+For Claude and Codex nothing is lost in the meantime, because the value is
+derived from `attributes`, which is stored either way. A value that came
+from another adapter's projector (#others) is not in the stored row, so a
+day table written before the column cannot get it back.
 
 - The server's catalog entry for `ai_gateway_messages` has to gain the
   column. An upgraded client's registration does not add it.

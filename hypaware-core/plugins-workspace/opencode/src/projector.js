@@ -228,7 +228,8 @@ function projectPart(part) {
     })
   }
   if (type === 'text') {
-    return /** @type {JsonObject} */ ({ type: 'text', part_id: id, text: stringValue(part.text) ?? '', raw_frame: jsonObject(part) })
+    // A `synthetic` text part is text OpenCode wrote into the message, such as an attached file's contents.
+    return /** @type {JsonObject} */ ({ type: 'text', part_id: id, text: stringValue(part.text) ?? '', ...(part.synthetic === true ? { is_user_input: false } : {}), raw_frame: jsonObject(part) })
   }
   if (type === 'reasoning') {
     return /** @type {JsonObject} */ ({ type: 'thinking', part_id: id, thinking: stringValue(part.text) ?? '', raw_frame: jsonObject(part) })
