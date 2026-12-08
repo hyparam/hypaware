@@ -845,8 +845,9 @@ export const SCAN_SAMPLE_ROWS = 16
  * measured average row width. A VARIANT value decodes into a JS object tree
  * many times its JSON: a claude message row's `tools` list, about 60 KB of
  * JSON, holds about 0.8 MB of heap, so a 1,794-row batch held 1.4 GB decoded at
- * once (#3164). At 4 MiB a read of that column is about 68 rows.
+ * once (#3164). At 1 MiB a read of that column is about 17 rows.
  */
+// @ref LLP 0643#decision [implements]: a variant column is read in measured reads of about this much JSON, every row once
 export const SCAN_SLICE_BYTES = 1024 * 1024
 
 /**
@@ -855,6 +856,15 @@ export const SCAN_SLICE_BYTES = 1024 * 1024
  * one read that can still meet wide values unmeasured.
  */
 export const SCAN_MAX_SLICE_ROWS = 8192
+
+/**
+ * The most a read of a variant column may grow over the read before it, as a
+ * multiple of that read's rows. A narrow measurement (a probe of nulls before a
+ * run of wide rows, say) then lets the next read cover 256 rows, not 8,192,
+ * before wide values are measured.
+ */
+// @ref LLP 0643#narrow-then-wide [implements]: a read meeting unmeasured wide values covers at most this many times the read before it
+export const SCAN_READ_GROWTH = 4
 
 /**
  * Approximate JSON size of up to `samples` decoded values spread evenly over a
@@ -898,8 +908,8 @@ function sliceRows(perRow) {
  * whole batch, so a batch of wide values is never held decoded at once. The
  * first slice is `SCAN_PROBE_ROWS` rows, all measured. Each later slice is sized
  * from the last measurement to about `SCAN_SLICE_BYTES` of JSON, at most
- * `SCAN_MAX_SLICE_ROWS` rows, and `SCAN_SAMPLE_ROWS` of its rows are measured to
- * size the next. Every row is decoded once. Every other column is read once for
+ * `SCAN_MAX_SLICE_ROWS` rows and at most `SCAN_READ_GROWTH` times the read
+ * before it, and `SCAN_SAMPLE_ROWS` of its rows are measured to size the next. Every row is decoded once. Every other column is read once for
  * the batch: a narrow column read per slice decodes its pages once per slice.
  *
  * @param {ScannableDataSource} source
@@ -945,7 +955,7 @@ export async function* scanResolvedRows(source, columns, where, variants = []) {
           : readBatchColumn({ batch, columnIndex })))
         const starts = physical.map(() => 0)
         const ends = physical.map((_, j) => slicedAt.includes(j) ? SCAN_PROBE_ROWS : count)
-        const next = physical.map((_, j) => slicedAt.includes(j) ? sliceRows(averageJsonBytes(vectors[j], SCAN_PROBE_ROWS)) : count)
+        const next = physical.map((_, j) => slicedAt.includes(j) ? Math.min(SCAN_READ_GROWTH * SCAN_PROBE_ROWS, sliceRows(averageJsonBytes(vectors[j], SCAN_PROBE_ROWS))) : count)
         let i = 0
         while (i < count) {
           // Rows up to the first read that ends need no new read.
@@ -963,7 +973,7 @@ export async function* scanResolvedRows(source, columns, where, variants = []) {
             starts[j] = i
             ends[j] = Math.min(count, i + next[j])
             vectors[j] = await readBatchColumn({ batch: sub(starts[j], ends[j]), columnIndex: indices[j] })
-            next[j] = sliceRows(averageJsonBytes(vectors[j], SCAN_SAMPLE_ROWS))
+            next[j] = Math.min(SCAN_READ_GROWTH * (ends[j] - starts[j]), sliceRows(averageJsonBytes(vectors[j], SCAN_SAMPLE_ROWS)))
           }
         }
       }

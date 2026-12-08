@@ -8,7 +8,7 @@ import { selectedRowCount } from 'squirreling'
 
 import { createQueryStorageService, resolveIcebergDir } from '../../src/core/cache/storage.js'
 import { discoverCachePartitions } from '../../src/core/cache/partition.js'
-import { SCAN_MAX_SLICE_ROWS, SCAN_PROBE_ROWS, SCAN_SLICE_BYTES, dataSourceForTable, scanResolvedRows, scanRowsFromTable } from '../../src/core/cache/iceberg/store.js'
+import { SCAN_MAX_SLICE_ROWS, SCAN_PROBE_ROWS, SCAN_READ_GROWTH, SCAN_SLICE_BYTES, dataSourceForTable, scanResolvedRows, scanRowsFromTable } from '../../src/core/cache/iceberg/store.js'
 
 /**
  * @import { ColumnSpec } from '../../hypaware-plugin-kernel-types.js'
@@ -117,13 +117,17 @@ test('a wide variant is decoded in slices of about SCAN_SLICE_BYTES, every row o
   assert.deepEqual(reads.filter(read => read.column === 'id').map(read => read.rows), [rows], 'a column that is not a variant is read once for the batch')
 })
 
-test('a narrow variant is read in at most SCAN_MAX_SLICE_ROWS rows after its probe, every row once; with no variants every column is read once (#3164)', async () => {
+test('a narrow variant is read in reads that grow from the probe to at most SCAN_MAX_SLICE_ROWS rows, every row once; with no variants every column is read once (#3164)', async () => {
   const rows = SCAN_MAX_SLICE_ROWS + 500
   /** @type {Array<{ column: string, first: number, last: number, rows: number }>} */
   const reads = []
   await drain(stubSource(rows, i => `a${i % 10}`, reads), ['tools'])
   const toolReads = reads.filter(read => read.column === 'tools')
-  assert.deepEqual(toolReads.map(read => read.rows), [SCAN_PROBE_ROWS, SCAN_MAX_SLICE_ROWS, rows - SCAN_PROBE_ROWS - SCAN_MAX_SLICE_ROWS], 'the probe, then reads of SCAN_MAX_SLICE_ROWS')
+  // The probe, then reads growing SCAN_READ_GROWTH times each up to SCAN_MAX_SLICE_ROWS.
+  /** @type {number[]} */
+  const expected = []
+  for (let at = 0, next = SCAN_PROBE_ROWS; at < rows; at += next, next = Math.min(SCAN_MAX_SLICE_ROWS, next * SCAN_READ_GROWTH)) expected.push(Math.min(next, rows - at))
+  assert.deepEqual(toolReads.map(read => read.rows), expected, 'the probe, then reads growing by SCAN_READ_GROWTH to SCAN_MAX_SLICE_ROWS')
   assert.equal(totalRows(toolReads), rows, 'the probe rows are not read again')
 
   reads.length = 0
@@ -131,7 +135,7 @@ test('a narrow variant is read in at most SCAN_MAX_SLICE_ROWS rows after its pro
   assert.deepEqual(reads.map(read => read.rows), [rows, rows], 'not a variant: one read per column, as before')
 })
 
-test('a narrow probe followed by wide values: one read of at most SCAN_MAX_SLICE_ROWS meets them, and every read after it is back within the byte budget (#3164)', async () => {
+test('a probe of nulls followed by wide values: the next read covers at most SCAN_READ_GROWTH times the probe, and every read after it is back within the byte budget (#3164)', async () => {
   const rows = SCAN_MAX_SLICE_ROWS + 3000
   const wide = 'w'.repeat(4096)
   /** @type {Array<{ column: string, first: number, last: number, rows: number }>} */
@@ -140,7 +144,7 @@ test('a narrow probe followed by wide values: one read of at most SCAN_MAX_SLICE
   await drain(stubSource(rows, i => i < SCAN_PROBE_ROWS ? null : wide, reads), ['tools'])
   const toolReads = reads.filter(read => read.column === 'tools')
   assert.equal(toolReads[0].rows, SCAN_PROBE_ROWS)
-  assert.ok(toolReads[1].rows <= SCAN_MAX_SLICE_ROWS, 'the read after a narrow probe is bounded in rows')
+  assert.ok(toolReads[1].rows <= SCAN_READ_GROWTH * SCAN_PROBE_ROWS, `the read after a probe of nulls covers at most ${SCAN_READ_GROWTH * SCAN_PROBE_ROWS} rows (${toolReads[1].rows})`)
   assert.ok(toolReads.length > 2, 'reads continue after the unmeasured one')
   for (const read of toolReads.slice(2)) assert.ok(read.rows * wide.length <= SCAN_SLICE_BYTES, `once measured wide, each read holds at most ${SCAN_SLICE_BYTES} bytes (${read.rows} rows)`)
   assert.equal(totalRows(toolReads), rows)
