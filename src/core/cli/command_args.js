@@ -102,6 +102,10 @@ export const CORE_COMMAND_ARGS = {
     usage: 'hyp backfill list [--json]',
     schema: { type: 'object', properties: { json: { type: 'boolean', default: false } } },
   },
+  'bitbucket connect': {
+    usage: 'hyp bitbucket connect [--email <address>]',
+    schema: { type: 'object', properties: { email: { type: 'string' } } },
+  },
   'github connect': {
     usage: 'hyp github connect [--no-browser]',
     schema: { type: 'object', properties: { 'no-browser': { type: 'boolean' } } },
