@@ -308,7 +308,28 @@ status report the error. Repair the saved state and restart HypAware before
 relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
-exclusion, except on Grok Build, where a fork or subagent inherits its parent's.
+exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
+parent's. On Claude (`claude --fork-session`, `/branch`), `hyp session ignore`
+records the first lines the session wrote itself (their IDs, not their text).
+A later session that carries one of those lines is a copy of it: where the
+managed Claude hook runs, the copy is ignored before its first exchange, and
+the transcript backfill does not import it whether or not the hook ran (LLP
+0637). Without the hook, the live gateway still records such a copy. If the
+hook recognizes a copy but cannot save its ignore, the copy is recorded, and
+the hook's warning goes only to its error output, which Claude Code does not
+show: run `hyp session status` in a fork to check that it is ignored.
+Ignoring a fork normally leaves the session it was forked from, and that
+session's other forks, recorded. There are two rare exceptions: the fork was
+made within 2 seconds of the last line it copied (a script can do this), or the
+computer's clock was set ahead when those lines were written. Then ignoring the
+fork also stops recording the session it was forked from, and nothing in
+Claude Code says so. `hyp session status` in that session shows it as ignored,
+and `hyp session unignore` there names the fork it was matched to; recording it
+again means releasing that fork too. A fork made before the session was ignored
+is ignored at its next prompt if it carries lines the session wrote; what it
+recorded before that stays. To unignore a fork while the session it was copied
+from stays ignored, `hyp session unignore` refuses and names that session,
+because the fork would be ignored again at its next prompt.
 For attached Claude Desktop Code sessions, the managed SessionStart hook
 supplies the ID to later Bash commands. Hosts without hooks or `CLAUDE_ENV_FILE`
 require an explicitly verified ID; a matching directory or recent transcript is
