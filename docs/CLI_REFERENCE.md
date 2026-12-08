@@ -1009,7 +1009,9 @@ The default form also deletes the session's rows from configured remotes. With `
 
 A Claude fork (`claude --fork-session`, `/branch`) of an ignored session is
 ignored automatically before its first exchange where the managed Claude hook
-runs, and the transcript backfill does not import it. The session it was forked
+runs, and the transcript backfill does not import it. If the hook cannot save
+the ignore, the fork is recorded and its warning is not shown; `hyp session
+status` in the fork says whether it is ignored. The session it was forked
 from and that session's other forks are normally not affected; the rare
 exceptions (a fork made within 2 seconds of the lines it copied, or a clock set
 ahead when they were written) are in the privacy guide. The receipt says `fork: ... excluded automatically` when that

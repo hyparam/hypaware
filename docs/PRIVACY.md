@@ -314,7 +314,10 @@ records the first lines the session wrote itself (their IDs, not their text).
 A later session that carries one of those lines is a copy of it: where the
 managed Claude hook runs, the copy is ignored before its first exchange, and
 the transcript backfill does not import it whether or not the hook ran (LLP
-0637). Without the hook, the live gateway still records such a copy.
+0637). Without the hook, the live gateway still records such a copy. If the
+hook recognizes a copy but cannot save its ignore, the copy is recorded, and
+the hook's warning goes only to its error output, which Claude Code does not
+show: run `hyp session status` in a fork to check that it is ignored.
 Ignoring a fork normally leaves the session it was forked from, and that
 session's other forks, recorded. There are two rare exceptions: the fork was
 made within 2 seconds of the last line it copied (a script can do this), or the
