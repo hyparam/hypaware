@@ -86,10 +86,16 @@ HypAware 1.42.0. It includes setup, session startup, and upload after replies.
 
 | Integration | Status | Runs on | How HypAware records it | Backfill | Setup id |
 | --- | --- | --- | --- | --- | --- |
-| [GitHub](integrations/github.md) | Supported | GitHub's cloud | Issue, pull request, commit, file, review, and comment metadata, polled into the activity graph | Yes | `hyp github connect` |
+| [GitHub](integrations/github.md) | Supported | GitHub's cloud | Issue, pull request, commit, file, review, and comment metadata, polled into the activity graph from members' hosts, or by HypAware Cloud through the GitHub App | Yes | `hyp github connect`, or HypScope > Configuration > Integrations > Connect GitHub |
 | [Bitbucket](integrations/bitbucket.md) | Beta | Bitbucket Cloud | Pull request, commit, file, approval, and comment metadata, polled into the activity graph; no titles, descriptions, or comment text | Yes | `hyp bitbucket connect` |
 | [Linear](integrations/linear.md) | Supported | Linear's cloud | Issue structure (identifier, team, state, assignee and creator ids) and GitHub pull request links for configured teams, polled into the activity graph; no titles, descriptions, or comments | Yes | `hyp linear connect` |
 | [OpenTelemetry](integrations/opentelemetry.md) | Supported | Your machine | Logs, traces, and metrics from any OTLP/JSON exporter, stored as raw rows, not sessions | No | `otel` |
+
+## Notifications
+
+| Integration | Status | Runs on | What it does | Setup |
+| --- | --- | --- | --- | --- |
+| [Slack](integrations/slack.md) | Supported | HypAware Cloud | Posts new reports, new recommendations, and recommendations marked applied to one channel through an incoming webhook | HypScope > Configuration > Integrations > Connect Slack |
 
 ## Query and export
 

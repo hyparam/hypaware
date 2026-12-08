@@ -1,9 +1,11 @@
 # Notifications
 
 HypAware Cloud emails your organization when something happens: a report is
-published, a host connects or goes quiet, someone joins. This page covers what
-gets sent, who gets it, and how to turn it off. It's all set on the
-**Notifications** page of the [HypAware Cloud dashboard](https://app.hypaware.ai/).
+published, a host connects or goes quiet, someone joins. It can also post
+reports and recommendations to a [Slack channel](integrations/slack.md). This
+page covers what gets sent, who gets it, and how to turn it off. It's all set
+on the **Notifications** page of the
+[HypAware Cloud dashboard](https://app.hypaware.ai/).
 
 A host is any machine the collector runs on.
 
@@ -66,15 +68,29 @@ in the organization.
 - **Admin alerts:** turn **New host**, **Host stopped reporting** and **Usage
   spike** on or off for every admin. They're on by default.
 
+### With Slack connected
+
+Once an admin [connects Slack](integrations/slack.md), **Reports** gets an
+**Email** and a **Slack** column.
+
+- **New reports** and **New recommendations** post to Slack instead of
+  emailing members, unless an admin turns email back on. The first report
+  goes to both.
+- **Recommendation applied** posts to Slack when someone marks a
+  recommendation applied. It has no email.
+- If Slack stops working, posts go by email until it's fixed. See
+  [When Slack stops working](integrations/slack.md#when-slack-stops-working).
+
 ## Questions
 
 **I published a report and nobody got an email.** Check that it's public: a
 private report is never announced. Then check **Org notifications**: an admin
-may have turned report email off.
+may have turned report email off, or Slack may be connected and getting the
+report instead.
 
 **I never get report emails.** Check **Your email** on the Notifications page.
 If it says the organization doesn't email reports, ask an admin, or turn report
 email on for yourself.
 
-See also: [Reports](REPORTS.md), [Privacy controls](PRIVACY.md), and the
+See also: [Slack](integrations/slack.md), [Reports](REPORTS.md), [Privacy controls](PRIVACY.md), and the
 [privacy policy](https://hypaware.ai/privacy).
