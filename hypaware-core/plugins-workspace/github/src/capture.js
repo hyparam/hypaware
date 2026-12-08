@@ -716,7 +716,10 @@ function commitFileRow(repo, c, path) {
 function commentRow(repo, c, prNumbers) {
   const number = numberFromIssueUrl(c.issue_url)
   if (number == null) return null
-  const onPr = prNumbers.has(number)
+  // The set holds the pulls this capture has sighted, which is not every pull:
+  // a comment can land after the passes that would have sighted its pull, and
+  // its type is never revisited. The comment's own web link says which it is on.
+  const onPr = prNumbers.has(number) || (typeof c.html_url === 'string' && /\/pull\/\d+(?:$|[?#])/.test(c.html_url))
   return base(onPr ? 'pull_request_comment' : 'issue_comment', commentEventId(c), repo, {
     actor_login: loginOf(c.user),
     actor_type: typeOf(c.user),

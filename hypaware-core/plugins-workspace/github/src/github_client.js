@@ -539,11 +539,13 @@ function commentOf(row) {
   const createdAt = text(row.created_at)
   const updatedAt = text(row.updated_at)
   const issueUrl = text(row.issue_url)
+  const htmlUrl = text(row.html_url)
   return {
     id,
     ...(createdAt ? { created_at: createdAt } : {}),
     ...(updatedAt ? { updated_at: updatedAt } : {}),
     ...(issueUrl ? { issue_url: issueUrl } : {}),
+    ...(htmlUrl ? { html_url: htmlUrl } : {}),
     user: actorOf(row.user),
   }
 }
