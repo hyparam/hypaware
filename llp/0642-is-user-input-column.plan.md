@@ -175,9 +175,10 @@ submitted. Everything else under the user role (`agents_md.instructions`,
 `environments.environment_context`, `plugins.recommendations`,
 `shell.user_command`, and so on) is injected by the harness.
 
-- the part's kind starts with `user.`: `true`.
-- the part's kind is `unknown`: NULL.
-- the part's kind is anything else: `false`.
+- any kind in the message's list starts with `user.`: `true`, for every part
+  of the message.
+- no kind does, and none is `unknown`: `false`.
+- no `user.` kind, and one is `unknown`: NULL.
 - no usable list (older rollouts, a provider that strips it): NULL.
 
 One thread is settled before its kinds are read. Codex's approval reviewer
@@ -187,9 +188,18 @@ in that thread is the driver's input, so every row of it is `false`. On one
 machine this was 84,134 rows, against 783 real prompts, found by
 running the backfill on a copy of the real cache.
 
-A part reads the kind at its own index. Every list in one machine's rows
-since 2026-11-15 was as long as its message's parts. A list that does not
-reach the part answers only when all its kinds agree, and is NULL otherwise.
+The list is read for the whole message, not by the part's index. Both
+Codex projectors drop image and empty blocks when they build parts but store
+the whole list, so a part's index does not name its kind: with
+`[user.image, environments.environment_context, user.text]` and the image
+dropped, the context would read as the prompt and the prompt as context.
+Rows already stored carry such lists, so the rule cannot depend on them
+being in step. Read whole, a message that holds the driver's input is the
+driver's input: context that rides in the same message as a prompt is marked
+`true` with it, since it arrived on that side of the conversation. Codex
+sends its context and the prompt as separate messages, and no list in one
+machine's rows mixed `user.` kinds with others, so this marked no context
+there.
 
 ### Every other adapter {#others}
 

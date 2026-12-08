@@ -45,7 +45,7 @@ export function deriveIsUserInput(row) {
   const marked = claude ? claudeMarker(claude) : undefined
   if (marked !== undefined) return marked
   const codex = isPlainObject(attrs) && isPlainObject(attrs.codex) ? attrs.codex : undefined
-  if (codex && Array.isArray(codex.content_item_kinds)) return codexKind(codex.content_item_kinds, row.part_index)
+  if (codex && Array.isArray(codex.content_item_kinds)) return codexKinds(codex.content_item_kinds)
   if (claudeLineWithoutMarker(row, attrs)) return false
   return null
 }
@@ -102,33 +102,27 @@ function claudeLineWithoutMarker(row, attrs) {
 }
 
 /**
- * Codex labels each content block of a message; a part reads its own label.
- * `user.*` is what the driver submitted, `unknown` says nothing, anything
- * else is harness context. A list that does not reach the part answers only
- * when every label agrees.
+ * Codex labels each content block of a message: `user.*` is what the driver
+ * submitted, `unknown` says nothing, anything else is harness context. A
+ * message holding any `user.*` block is the driver's input, every part of it.
+ *
+ * A part cannot read the label at its own index. The projectors drop image
+ * and empty blocks when they build parts but store the whole list, so the
+ * two can be out of step, and an index would hand one block's label to
+ * another. Read whole, the list cannot be misread: context that rides in the
+ * same message as a prompt is marked with it, which is the side it arrived on.
  *
  * @ref LLP 0642#codex [implements]
  * @param {unknown[]} kinds
- * @param {unknown} partIndex
  * @returns {boolean | null}
  */
-function codexKind(kinds, partIndex) {
-  const index = typeof partIndex === 'bigint' ? Number(partIndex) : partIndex
-  if (typeof index === 'number' && index >= 0 && index < kinds.length) return kindIsUserInput(kinds[index])
-  /** @type {boolean | null} */
-  let answer = null
-  for (let i = 0; i < kinds.length; i++) {
-    const next = kindIsUserInput(kinds[i])
-    if (next === null || (i > 0 && next !== answer)) return null
-    answer = next
+function codexKinds(kinds) {
+  let known = kinds.length > 0
+  for (const kind of kinds) {
+    if (typeof kind !== 'string' || kind === 'unknown') known = false
+    else if (kind.startsWith('user.')) return true
   }
-  return answer
-}
-
-/** @param {unknown} kind @returns {boolean | null} */
-function kindIsUserInput(kind) {
-  if (typeof kind !== 'string' || kind === 'unknown') return null
-  return kind.startsWith('user.')
+  return known ? false : null
 }
 
 /**

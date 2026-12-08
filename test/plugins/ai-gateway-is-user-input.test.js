@@ -80,19 +80,25 @@ test('Claude: an unmarked transcript line from a marking client is false, any ot
   assert.equal(deriveIsUserInput({ ...claudeLine(), attributes: { gateway: { identity_source: 'gateway_fallback' } } }), null, 'still waiting on its line')
 })
 
-test('Codex: a part reads its own content kind', () => {
-  const codex = (/** @type {string[]} */ kinds, partIndex = 0) => userText({ client_name: 'codex', part_index: partIndex, attributes: { codex: { content_item_kinds: kinds } } })
+test('Codex: a message holding any user content kind is user input, every part of it', () => {
+  const codex = (/** @type {unknown[]} */ kinds, partIndex = 0) => userText({ client_name: 'codex', part_index: partIndex, attributes: { codex: { content_item_kinds: kinds } } })
   assert.equal(deriveIsUserInput(codex(['user.text'])), true)
   assert.equal(deriveIsUserInput(codex(['user.image', 'user.text'], 1)), true)
-  assert.equal(deriveIsUserInput(codex(['agents_md.instructions', 'environments.environment_context'], 1)), false)
-  assert.equal(deriveIsUserInput(codex(['environments.environment_context', 'user.text'], 0)), false)
-  assert.equal(deriveIsUserInput(codex(['environments.environment_context', 'user.text'], 1)), true)
-  assert.equal(deriveIsUserInput(codex(['unknown'])), null)
-  // A list shorter than the parts answers only when it agrees with itself.
   assert.equal(deriveIsUserInput(codex(['user.text', 'user.text'], 5)), true)
-  assert.equal(deriveIsUserInput(codex(['shell.user_command'], 5)), false)
-  assert.equal(deriveIsUserInput(codex(['user.text', 'shell.user_command'], 5)), null)
+  assert.equal(deriveIsUserInput(codex(['agents_md.instructions', 'environments.environment_context'], 1)), false)
+  assert.equal(deriveIsUserInput(codex(['shell.user_command'])), false)
+  assert.equal(deriveIsUserInput(codex(['unknown'])), null)
+  assert.equal(deriveIsUserInput(codex(['unknown', 'environments.environment_context'])), null, 'the unknown block may be the prompt')
+  assert.equal(deriveIsUserInput(codex(['unknown', 'user.text'])), true)
   assert.equal(deriveIsUserInput(codex([], 0)), null)
+  assert.equal(deriveIsUserInput(codex([42])), null)
+  // The projectors drop image and empty blocks but store the whole list, so
+  // a part's index does not name its label. With the image dropped, the
+  // context is part 0 and the prompt part 1: both read true, neither swaps.
+  const shifted = ['user.image', 'environments.environment_context', 'user.text']
+  assert.equal(deriveIsUserInput(codex(shifted, 0)), true)
+  assert.equal(deriveIsUserInput(codex(shifted, 1)), true)
+  assert.equal(deriveIsUserInput(codex(['environments.environment_context', 'user.text'], 0)), true)
   // The approval reviewer's thread is fed agent history under the same label.
   assert.equal(deriveIsUserInput({ ...codex(['user.text', 'user.text'], 1), user_type: 'guardian_review' }), false)
   assert.equal(deriveIsUserInput(userText({ client_name: 'codex', user_type: 'guardian_review' })), false, 'with no kinds list either')
