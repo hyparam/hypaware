@@ -8,6 +8,7 @@ import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { alignRows, canPushWhere, emptySource, scanColumnOrNulls, unionSources, whereColumns } from 'hypaware/core/query'
 import { AI_GATEWAY_MESSAGE_COLUMNS, aiGatewayRowsFromProjectedExchange, createAiGatewayConversationState } from './message_projector.js'
 import { isPlainObject, stringValue } from 'hypaware/core/util'
+import { deriveIsUserInput, withIsUserInput } from './is_user_input.js'
 import { Attr, getLogger } from '../../../../src/core/observability/index.js'
 
 /**
@@ -307,7 +308,7 @@ export function aiGatewayDatasetRegistration(state) {
     // @ref LLP 0620#local [implements]: the re-settle rewrite merges a Claude
     // tool call both lanes stored, by its key, without the transcript
     resettlePairs: CLAUDE_TOOL_PAIRS,
-    columnBackfill: USAGE_COLUMN_BACKFILL,
+    columnBackfill: MESSAGE_COLUMN_BACKFILL,
   }
 }
 
@@ -337,6 +338,8 @@ export function aiGatewayDatasetRegistration(state) {
  *  4. Keep one usage carrier per Claude response across partial transcript
  *     reads, even when no identity upgrade was needed.
  *  5. Copy each surviving carrier's `attributes.usage` into the token columns.
+ *  6. Decide `is_user_input` for every row, after the enricher's transcript stamps
+ *     (LLP 0642#derivation).
  *
  * @param {GatewayState | undefined} state
  * @returns {(rows: Record<string, unknown>[], ctx: DatasetSettleContext) => Promise<Record<string, unknown>[]>}
@@ -345,7 +348,7 @@ function createSettleBatch(state) {
   return async function settleBatch(rows, ctx) {
     if (!Array.isArray(rows) || rows.length === 0) return rows
     const plan = planSettleSelection(rows, state?.enrichers)
-    if (!plan) return withUsageColumns(await retainClaudeUsageCarriers(await dedupeSweepRows(rows, ctx), ctx.storage))
+    if (!plan) return withIsUserInput(withUsageColumns(await retainClaudeUsageCarriers(await dedupeSweepRows(rows, ctx), ctx.storage)))
     // @ref LLP 0085 [implements]: the settle pass may now REMOVE a row (a
     // late-resolved `.hypignore` ignore), not only upgrade its identity - the
     // filtered batch is what gets committed, so the dropped row never reaches a
@@ -367,7 +370,7 @@ function createSettleBatch(state) {
     const fresh = plan.hasFallback
       ? await dedupeByPartId(settled, ctx)
       : await dedupeSweepRows(settled, ctx)
-    return withUsageColumns(await retainClaudeUsageCarriers(fresh, ctx.storage))
+    return withIsUserInput(withUsageColumns(await retainClaudeUsageCarriers(fresh, ctx.storage)))
   }
 }
 
@@ -680,6 +683,34 @@ const USAGE_COLUMN_BACKFILL = Object.freeze({
   columns: AI_GATEWAY_MESSAGE_COLUMNS.filter((column) => USAGE_COLUMN_NAMES.includes(column.name)),
   observeColumns: ['session_id', 'message_id', 'part_id', 'request_id', 'provider', 'role', 'client_name', 'raw_frame', 'attributes'],
   createPass: createUsageBackfillPass,
+})
+
+/**
+ * Everything maintenance fills into a partition written before it: the token
+ * columns above and `is_user_input`. A partition whose first schema lacks any of
+ * them owes one rewrite, so one created after the token columns and before
+ * `is_user_input` is rewritten once more. `is_user_input` needs no first scan: it is
+ * decided from the row being written.
+ *
+ * @ref LLP 0642#old-rows [implements]: old partitions get `is_user_input` from the markers they already store
+ * @type {DatasetColumnBackfill}
+ */
+const MESSAGE_COLUMN_BACKFILL = Object.freeze({
+  columns: [...USAGE_COLUMN_BACKFILL.columns, ...AI_GATEWAY_MESSAGE_COLUMNS.filter((column) => column.name === 'is_user_input')],
+  observeColumns: USAGE_COLUMN_BACKFILL.observeColumns,
+  createPass() {
+    const usage = createUsageBackfillPass()
+    return {
+      observe: usage.observe,
+      apply(row) {
+        const filled = usage.apply(row)
+        // The usage pass copies only a row it changed; never write to the scan's own row.
+        const next = filled === row ? { ...row } : filled
+        next.is_user_input = deriveIsUserInput(next)
+        return next
+      },
+    }
+  },
 })
 
 /** @returns {DatasetColumnBackfillPass} */
@@ -999,7 +1030,9 @@ function createResettleBatch(state) {
   return async function resettleBatch(rows, ctx) {
     if (!Array.isArray(rows) || rows.length === 0) return rows
     if (!rows.some(isFallbackRow)) return rows
-    return upgradeFallbackRows(rows, state, ctx)
+    // An upgraded row has just taken its transcript line's turn provenance,
+    // which is what decides `is_user_input` (LLP 0642#claude).
+    return withIsUserInput(await upgradeFallbackRows(rows, state, ctx))
   }
 }
 
@@ -1283,7 +1316,7 @@ export function aiGatewayBackfillMaterializer() {
       })
       // @ref LLP 0449#reconciliation [implements]: a mutable snapshot must reach
       // storage whole, including old identities whose payload or position changed.
-      return item.reconcile ? withUsageColumns(rows) : dedupe.skipExisting(rows, ctx)
+      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : dedupe.skipExisting(rows, ctx)
     },
   }
 }

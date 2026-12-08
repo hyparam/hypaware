@@ -238,7 +238,7 @@ test('the backfill leaves session_usage running totals out of the token columns'
     const rows = await readRowsFromTable(liveTableDir(partitionDir(cacheRoot)))
     assert.equal(rows.length, 3)
     for (const r of rows.filter((r) => r.provider_subtype === 'session_usage')) {
-      for (const name of backfill.columns.map((c) => c.name)) assert.equal(r[name] ?? null, null, `${r.client_name} ${name}`)
+      for (const name of backfill.columns.map((c) => c.name).filter((n) => n.endsWith('_tokens'))) assert.equal(r[name] ?? null, null, `${r.client_name} ${name}`)
       const attrs = typeof r.attributes === 'string' ? JSON.parse(r.attributes) : r.attributes
       assert.equal(attrs.usage.output_tokens, r.client_name === 'droid' ? 10 : 20, 'the totals stay in the JSON')
     }
