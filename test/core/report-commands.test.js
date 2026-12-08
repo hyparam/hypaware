@@ -2205,6 +2205,40 @@ test('a reason with line breaks stays on its one Status line', async (t) => {
   assert.match(out.join(''), /\nReason: two lines - 2026 forged event\n/)
 })
 
+// Task C1 of hypaware-server LLP 0747 (cross-repo, prose only): a report-set
+// event names the report, a recurrence reads "a report (recurrence)", and the
+// publisher never prints, whatever the server's age.
+test('a status a report set names the report, never the publisher', async (t) => {
+  const REPORT_SET = { state: 'applied', reason: 'skill added on 28 Nov', links: [], by: 'report:rpt-c', at: '2026-12-08T09:00:00.000Z', via: 'report', report: { id: 'rpt-c', kind: 'usage-review', period: '2026-W49' } }
+  // A server older than the actor mask sends the promoter's subject in `by`.
+  const REOPEN_OLD = { state: 'open', reason: 'Recurred in hyprec-0123456789', links: [], by: 'email:promoter@b.c', at: '2026-10-02T09:00:00.000Z', via: 'report' }
+  stubServer(t, (method, url) => {
+    if (url.pathname === `/v1/reports/_recommendations/${REC}`) {
+      return { status: 200, json: { recommendation: { id: REC, page: 'recommendation-batch-the-retries', status: REPORT_SET, history: [STARTED, REOPEN_OLD, REPORT_SET], standalone: false }, report: REPORT } }
+    }
+    return { status: 200, body: new TextEncoder().encode(PAGE) }
+  })
+  const { ctx, out } = ctxWith()
+  assert.equal(await runReportGet([REC], ctx), 0)
+  const printed = out.join('')
+  assert.equal(printed.slice(printed.indexOf('## Status')), [
+    '## Status',
+    '',
+    'State: applied',
+    'Reason: skill added on 28 Nov',
+    'By: report usage-review 2026-W49 (rpt-c)',
+    'At: 2026-12-08T09:00:00.000Z',
+    '',
+    'History, oldest first:',
+    '',
+    '- 2026-10-01T09:00:00.000Z  in_progress  by email:a@b.c  via dashboard',
+    '- 2026-10-02T09:00:00.000Z  open  by a report (recurrence): Recurred in hyprec-0123456789',
+    '- 2026-12-08T09:00:00.000Z  applied  by report usage-review 2026-W49 (rpt-c): skill added on 28 Nov',
+    '',
+  ].join('\n'))
+  assert.doesNotMatch(printed, /promoter|report:rpt-c/, 'neither the publisher nor the raw masked subject prints')
+})
+
 // @ref LLP 0461#fix-asks-for-the-mark [tests]: the launched client is told how to record the outcome, against the same target
 test('fix ends its prompt with the mark instruction, carrying the run\'s target flags', async (t) => {
   stubFixServer(t)

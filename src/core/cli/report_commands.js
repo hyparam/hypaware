@@ -1569,7 +1569,27 @@ function recommendationStatus(s) {
     ...(typeof s.by === 'string' ? { by: s.by } : {}),
     ...(typeof s.at === 'string' ? { at: s.at } : {}),
     ...(typeof s.via === 'string' ? { via: s.via } : {}),
+    ...(typeof s.report?.id === 'string' && typeof s.report.kind === 'string' && typeof s.report.period === 'string'
+      ? { report: { id: s.report.id, kind: s.report.kind, period: s.report.period } }
+      : {}),
   }
+}
+
+/**
+ * Who a status event names as its actor. A change a report made names that
+ * report, or `a report (recurrence)` when the event carries none (the
+ * recurrence reopen), and never the server's `by`: a server older than the
+ * actor mask sends the publisher or promoter there, which would show a
+ * person as having made a change they did not make. Server-authored, so
+ * held to one line. Task C1 of hypaware-server LLP 0747 (cross-repo, prose
+ * only).
+ *
+ * @param {RecommendationStatus} e
+ * @returns {string | undefined}
+ */
+function statusActor(e) {
+  if (e.via !== 'report') return e.by
+  return e.report ? oneLine(`report ${e.report.kind} ${e.report.period} (${e.report.id})`) : 'a report (recurrence)'
 }
 
 /**
@@ -1630,13 +1650,17 @@ function statusLines({ status, history }) {
   const lines = [`State: ${status.state}`]
   if (status.reason) lines.push(`Reason: ${oneLine(status.reason)}`)
   for (const link of status.links) lines.push(`Link: ${link}`)
-  if (status.by) lines.push(`By: ${status.by}${status.via ? ` (via ${status.via})` : ''}`)
+  // A report's change names the report in place of the actor, which already
+  // says how it was made, so it carries no `via` beside it.
+  const actor = statusActor(status)
+  if (actor) lines.push(`By: ${actor}${status.via && status.via !== 'report' ? ` (via ${status.via})` : ''}`)
   if (status.at) lines.push(`At: ${status.at}`)
   lines.push('')
   if (history.length > 0) {
     lines.push('History, oldest first:', '')
     for (const e of history) {
-      const head = [e.at ?? '', e.state, e.by ? `by ${e.by}` : '', e.via ? `via ${e.via}` : ''].filter(Boolean).join('  ')
+      const by = statusActor(e)
+      const head = [e.at ?? '', e.state, by ? `by ${by}` : '', e.via && e.via !== 'report' ? `via ${e.via}` : ''].filter(Boolean).join('  ')
       const tail = [e.reason ? `: ${oneLine(e.reason)}` : '', ...e.links.map((l) => ` ${l}`)].join('')
       lines.push(`- ${head}${tail}`)
     }

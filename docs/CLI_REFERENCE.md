@@ -706,8 +706,10 @@ the id to its page, in its report or on its own, and prints that page
 cites as `evidence:N`, numbered to match, and the queries the report ran to
 reach the recommendation, verbatim in `sql` blocks, and then a `Status`
 section: the current state with its reason, links, who recorded it and when,
-followed by the history one line per event, oldest first. A recommendation
-nobody has marked reads `State: open (never marked)`. This is the read to make
+followed by the history one line per event, oldest first. A change a report
+made names that report (`by report <kind> <period> (<id>)`, or
+`by a report (recurrence)` for a reopen), never the person who published it. A
+recommendation nobody has marked reads `State: open (never marked)`. This is the read to make
 from inside an AI client session when asked to fix a recommendation by id.
 
 Ten-character ids like `hyprec-qcyx22sjav` need HypAware 1.51.0 or newer. An
@@ -731,7 +733,7 @@ At: 2026-10-03T18:21:07.000Z
 
 History, oldest first:
 
-- 2026-10-01T09:00:00.000Z  in_progress  by email:dev@example.com  via dashboard
+- 2026-10-01T09:00:00.000Z  in_progress  by report usage-review 2026-W40 (rpt-0123abcd): Started on two hosts
 - 2026-10-03T18:21:07.000Z  applied  by email:dev@example.com  via cli: Landed in hyparam/hypaware#912 https://github.com/hyparam/hypaware/pull/912
 ```
 
