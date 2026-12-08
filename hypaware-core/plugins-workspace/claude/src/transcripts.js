@@ -600,6 +600,42 @@ export async function loadTranscriptFile(filePath, onRow) {
   const entries = []
   await readTranscriptFile(filePath, entries, onRow)
   entries.sort(byTimestampAsc)
+  return linkCompactionSummaries(entries)
+}
+
+/**
+ * Give each compaction summary the metadata Claude Code wrote on the line
+ * before it.
+ *
+ * A compaction is two transcript lines. A `system` / `compact_boundary` line
+ * holds `compactMetadata` (the trigger and the token counts before and
+ * after). The `user` line after it holds the summary, and its `parentUuid`
+ * names the boundary. Only the summary becomes a row, so without this its
+ * `compact_metadata` is always empty.
+ *
+ * `parent_uuid` is left as Claude Code wrote it. The boundary's
+ * `logicalParentUuid` usually names a `turn_duration` or `away_summary`
+ * line, which is no more a row than the boundary is.
+ *
+ * In place, and a second call changes nothing.
+ *
+ * @param {TranscriptEntry[]} entries
+ * @returns {TranscriptEntry[]} the same array
+ */
+export function linkCompactionSummaries(entries) {
+  /** @type {Map<string, TranscriptEntry> | undefined} */
+  let boundaries
+  for (const entry of entries) {
+    if (entry.provider_subtype === 'compact_boundary' && entry.provider_uuid && entry.compact_metadata !== undefined) {
+      (boundaries ??= new Map()).set(entry.provider_uuid, entry)
+    }
+  }
+  if (!boundaries) return entries
+  for (const entry of entries) {
+    if (!entry.is_compact_summary || !entry.parent_uuid || entry.compact_metadata !== undefined) continue
+    const boundary = boundaries.get(entry.parent_uuid)
+    if (boundary) entry.compact_metadata = boundary.compact_metadata
+  }
   return entries
 }
 
@@ -649,6 +685,7 @@ export function indexTranscriptEntries(entries) {
   const byToolCallId = new Map()
   /** @type {Map<string, TranscriptEntry | null>} null marks a signature two lines share */
   const byThinkingSignature = new Map()
+  linkCompactionSummaries(entries)
   for (const entry of entries) {
     if (entry.provider_uuid) byUuid.set(entry.provider_uuid, entry)
     if (entry.request_id) {
