@@ -418,38 +418,3 @@ test('ai-gateway scanColumn pushes a convertible WHERE down to the parquet read 
     await fs.rm(cacheRoot, { recursive: true, force: true })
   }
 })
-
-test('ai-gateway createDataSource leaves retired columns off a table that still holds them', async () => {
-  const cacheRoot = await makeTmpDir('retired')
-  try {
-    // A table created while the two columns were still declared.
-    /** @type {ColumnSpec[]} */
-    const columns = [
-      ...TEST_COLUMNS,
-      { name: 'logical_parent_uuid', type: 'STRING', nullable: true },
-      { name: 'attachment_type', type: 'STRING', nullable: true },
-    ]
-    await appendRowsToPartition(cacheRoot, DATASET_NAME, ['client=claude', 'date=2026-05-25'], columns,
-      [{ id: 1, date: '2026-05-25', logical_parent_uuid: null, attachment_type: null }])
-
-    const storage = createQueryStorageService({ cacheRoot })
-    /** @type {QueryScope} */
-    const scope = { limit: 1000 }
-    const partitions = await discoverParts({ cacheDir: cacheRoot, scope, config: { version: 2 } })
-    const source = await createDataSource(partitions, { scope, storage })
-
-    assert.equal(source.columns.includes('logical_parent_uuid'), false)
-    assert.equal(source.columns.includes('attachment_type'), false)
-    assert.equal(source.columns.includes('is_user_input'), true, 'declared columns are still advertised')
-    let rows = 0
-    for await (const row of source.scan({}).rows()) {
-      rows++
-      assert.equal(row.columns.includes('logical_parent_uuid'), false, 'a star does not return them')
-      assert.equal(row.columns.includes('attachment_type'), false)
-      assert.equal(await row.cells.id(), 1)
-    }
-    assert.equal(rows, 1)
-  } finally {
-    await fs.rm(cacheRoot, { recursive: true, force: true })
-  }
-})

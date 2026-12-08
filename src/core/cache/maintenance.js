@@ -25,7 +25,7 @@ import { reportPlantedSweepPath } from './sweep_guard.js'
 import { fsyncDirectory } from '../util/fs_atomic.js'
 import { createLocalIcebergIO, isStagedWriteName, tableUrlForDir } from './iceberg/resolver.js'
 import { columnsFromIcebergSchema } from './iceberg/schema.js'
-import { appendRowsToTable, currentPartitionSpec, currentSchema, listLiveDataFiles, scanRowsFromTable, sortColumnsFromMetadata, tableExists } from './iceberg/store.js'
+import { appendRowsToTable, currentPartitionSpec, currentSchema, dropRetiredColumns, listLiveDataFiles, scanRowsFromTable, sortColumnsFromMetadata, tableExists } from './iceberg/store.js'
 import { partitionSpecForDeclaration, partitionSpecMigrationDue, sortColumnsForDeclaration } from '../iceberg/partition-spec.js'
 import { openStreamingAppend } from './iceberg/stream_append.js'
 import { sidecarPathFor } from '../search/searchable_columns.js'
@@ -529,6 +529,21 @@ async function maintainGeneration(r, cursor, cfg, opts, settle, snapshotsExpired
   // for the live counts, so a migrated (or never-mismatched) partition pays
   // nothing for it.
   const declaration = opts.getDeclaration?.(r.dataset)
+  // A table nothing appends to any more would keep a retired column for
+  // ever, so the tick drops it: one metadata commit, no rewrite. Before the
+  // dueness checks, so a rewrite this tick copies a schema without it. Costs
+  // a metadata read per partition, paid only by a dataset that retires one.
+  if (declaration?.retiredColumns?.length && !opts.dryRun) {
+    try {
+      const dropped = await dropRetiredColumns(liveDir, declaration)
+      if (dropped.length > 0) r.droppedColumns = dropped
+    } catch (err) {
+      getLogger('cache').warn('cache.retired_columns_failed', {
+        [Attr.COMPONENT]: 'cache', [Attr.OPERATION]: 'cache.drop_retired_columns', status: 'failed',
+        dataset: r.dataset, error_kind: errCode(err) ?? 'unknown',
+      })
+    }
+  }
   const repartitionDue = Boolean(
     declaration && liveStats?.partitionSpec &&
     partitionSpecMigrationDue(declaration, liveStats.partitionSpec)

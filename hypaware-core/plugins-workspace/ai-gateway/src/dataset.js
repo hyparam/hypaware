@@ -160,16 +160,6 @@ export async function createDataSource(partitions, ctx) {
 const SCHEMA_COLUMN_NAMES = AI_GATEWAY_SCHEMA_COLUMNS.map((c) => c.name)
 
 /**
- * Columns the dataset once declared and no row ever filled: both are read
- * from Claude transcript line types (`compact_boundary`, `attachment`) that
- * never become message rows. A table created while they were declared still
- * holds them, all null, because the cache does not remove a column
- * (LLP 0631). They are left off the advertised list so a star does not
- * return them and a query cannot name them.
- */
-const RETIRED_COLUMNS = new Set(['logical_parent_uuid', 'attachment_type'])
-
-/**
  * Expose the dataset's DECLARED schema columns on a data source even when the
  * underlying parquet partitions physically lack some of them (the normal state
  * after an additive schema bump), when older partitions predate a new column
@@ -186,7 +176,7 @@ const RETIRED_COLUMNS = new Set(['logical_parent_uuid', 'attachment_type'])
  * @returns {ScannableDataSource}
  */
 function withSchemaColumns(source) {
-  const columns = Array.from(new Set([...source.columns, ...SCHEMA_COLUMN_NAMES])).filter((name) => !RETIRED_COLUMNS.has(name))
+  const columns = Array.from(new Set([...source.columns, ...SCHEMA_COLUMN_NAMES]))
   /** @type {ScannableDataSource} */
   const wrapped = {
     columns,
@@ -294,6 +284,11 @@ export function aiGatewayDatasetRegistration(state) {
         columns: ['client_name', 'conversation_source', 'provider'],
         fallback: 'unknown',
       },
+      // Declared once and never filled: both are read from Claude transcript
+      // line types (`compact_boundary`, `attachment`) that never become
+      // message rows. Dropped from every table that still holds them.
+      // @ref LLP 0631#retired [implements]
+      retiredColumns: ['logical_parent_uuid', 'attachment_type'],
       iceberg: {
         // @ref LLP 0311#date-partition [implements]: the cache partitions on
         // date alone; the identity columns are sortOnly lookup columns, so
