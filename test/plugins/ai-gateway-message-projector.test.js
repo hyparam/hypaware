@@ -46,6 +46,7 @@ const EXPECTED_COLUMNS = [
   ['user_type', 'STRING', true],
   ['permission_mode', 'STRING', true],
   ['is_sidechain', 'BOOLEAN', true],
+  ['is_user_input', 'BOOLEAN', true],
   ['agent_id', 'STRING', true],
   ['parent_thread_id', 'STRING', true],
   ['message_id', 'STRING', false],

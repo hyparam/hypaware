@@ -149,7 +149,10 @@ export async function run({ harness, expect }) {
         content: [{ type: 'input_text', text: codexBaseInstructions }],
         internal_chat_message_metadata_passthrough: { content_item_kinds: ['model.base_instructions'] },
       },
-      { role: 'user', content: [{ type: 'input_text', text: 'help refactor' }] },
+      {
+        role: 'user', content: [{ type: 'input_text', text: 'help refactor' }],
+        internal_chat_message_metadata_passthrough: { content_item_kinds: ['user.text'] },
+      },
     ],
     stream: true,
     client_metadata: {
@@ -239,6 +242,7 @@ export async function run({ harness, expect }) {
       user_type,
       permission_mode,
       is_sidechain,
+      is_user_input,
       request_id,
       prompt_id,
       JSON_VALUE(attributes, '$.gateway.path') as path,
@@ -328,6 +332,14 @@ export async function run({ harness, expect }) {
       r.codex_workspace === codexWorkspace &&
       r.codex_git_origin_url === 'https://github.com/hyparam/hypaware.git'
     ),
+  )
+
+  // @ref LLP 0642#codex [tests]: the prompt Codex labels `user.text` is the
+  // driver's input, and the model's answer is known not to be.
+  expect.that(
+    'query: the typed prompt is is_user_input, the answer is not',
+    responseRows.map((r) => `${r.role}:${r.is_user_input}`).sort(),
+    (v) => Array.isArray(v) && v.join(',') === 'assistant:false,user:true',
   )
 
   // ----- Partition layout assertions -----
