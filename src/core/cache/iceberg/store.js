@@ -920,34 +920,51 @@ export async function* scanResolvedRows(source, columns, where, variants = []) {
     })
     if (result.batches) {
       const indices = physical.map((name) => result.columns.indexOf(name))
-      const sliced = physical.map((name) => variants.includes(name))
+      const slicedAt = physical.flatMap((name, j) => variants.includes(name) ? [j] : [])
       for await (const batch of result.batches()) {
         const count = selectedRowCount(batch.selection)
+        if (slicedAt.length === 0 || count <= SCAN_PROBE_ROWS) {
+          const vectors = await Promise.all(indices.map((columnIndex) => readBatchColumn({ batch, columnIndex })))
+          for (let i = 0; i < count; i++) {
+            /** @type {Record<string, unknown>} */
+            const row = {}
+            for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i)
+            for (const name of missing) row[name] = undefined
+            yield row
+          }
+          continue
+        }
         // A slice reads on its own sub-batch, because the engine caches a
         // column read per batch object for the batch's lifetime.
         /** @param {number} start @param {number} end */
-        const sub = (start, end) => end - start === count ? batch : selectBatch(batch, { type: 'range', start, end, length: count })
-        /** @type {Array<{ start: number, end: number, next: number, vector: ColumnVector }>} */
-        const windows = await Promise.all(indices.map(async (columnIndex, j) => {
-          if (!sliced[j] || count <= SCAN_PROBE_ROWS) return { start: 0, end: count, next: count, vector: await readBatchColumn({ batch, columnIndex }) }
-          const vector = await readBatchColumn({ batch: sub(0, SCAN_PROBE_ROWS), columnIndex })
-          return { start: 0, end: SCAN_PROBE_ROWS, next: sliceRows(averageJsonBytes(vector, SCAN_PROBE_ROWS)), vector }
-        }))
-        for (let i = 0; i < count; i++) {
-          /** @type {Record<string, unknown>} */
-          const row = {}
-          for (let j = 0; j < physical.length; j++) {
-            const window = windows[j]
-            if (i >= window.end) {
-              window.start = i
-              window.end = Math.min(count, i + window.next)
-              window.vector = await readBatchColumn({ batch: sub(window.start, window.end), columnIndex: indices[j] })
-              window.next = sliceRows(averageJsonBytes(window.vector, SCAN_SAMPLE_ROWS))
-            }
-            row[physical[j]] = valueAt(window.vector, i - window.start)
+        const sub = (start, end) => selectBatch(batch, { type: 'range', start, end, length: count })
+        // Per column: the decoded vector, the batch row it starts at, the row
+        // its read ends at, and the rows the next read of it covers.
+        const vectors = await Promise.all(indices.map((columnIndex, j) => slicedAt.includes(j)
+          ? readBatchColumn({ batch: sub(0, SCAN_PROBE_ROWS), columnIndex })
+          : readBatchColumn({ batch, columnIndex })))
+        const starts = physical.map(() => 0)
+        const ends = physical.map((_, j) => slicedAt.includes(j) ? SCAN_PROBE_ROWS : count)
+        const next = physical.map((_, j) => slicedAt.includes(j) ? sliceRows(averageJsonBytes(vectors[j], SCAN_PROBE_ROWS)) : count)
+        let i = 0
+        while (i < count) {
+          // Rows up to the first read that ends need no new read.
+          let until = count
+          for (const j of slicedAt) if (ends[j] < until) until = ends[j]
+          for (; i < until; i++) {
+            /** @type {Record<string, unknown>} */
+            const row = {}
+            for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i - starts[j])
+            for (const name of missing) row[name] = undefined
+            yield row
           }
-          for (const name of missing) row[name] = undefined
-          yield row
+          for (const j of slicedAt) {
+            if (ends[j] !== i || i >= count) continue
+            starts[j] = i
+            ends[j] = Math.min(count, i + next[j])
+            vectors[j] = await readBatchColumn({ batch: sub(starts[j], ends[j]), columnIndex: indices[j] })
+            next[j] = sliceRows(averageJsonBytes(vectors[j], SCAN_SAMPLE_ROWS))
+          }
         }
       }
     } else {
