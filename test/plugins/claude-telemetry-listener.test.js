@@ -337,7 +337,6 @@ test('the expanded rows keep prompt identity and mark unverified assistant ident
   for (const row of rows) {
     // @ref LLP 0252#consequences: these read null on the OTEL path by design.
     assert.equal(row.parent_uuid, undefined)
-    assert.equal(row.logical_parent_uuid, undefined)
     assert.equal(row.user_type, undefined)
     assert.equal(row.permission_mode, undefined)
     assert.equal(row.session_id, SESSION)

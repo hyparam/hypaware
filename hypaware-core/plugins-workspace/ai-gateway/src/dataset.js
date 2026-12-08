@@ -160,6 +160,16 @@ export async function createDataSource(partitions, ctx) {
 const SCHEMA_COLUMN_NAMES = AI_GATEWAY_SCHEMA_COLUMNS.map((c) => c.name)
 
 /**
+ * Columns the dataset once declared and no row ever filled: both are read
+ * from Claude transcript line types (`compact_boundary`, `attachment`) that
+ * never become message rows. A table created while they were declared still
+ * holds them, all null, because the cache does not remove a column
+ * (LLP 0631). They are left off the advertised list so a star does not
+ * return them and a query cannot name them.
+ */
+const RETIRED_COLUMNS = new Set(['logical_parent_uuid', 'attachment_type'])
+
+/**
  * Expose the dataset's DECLARED schema columns on a data source even when the
  * underlying parquet partitions physically lack some of them (the normal state
  * after an additive schema bump), when older partitions predate a new column
@@ -176,7 +186,7 @@ const SCHEMA_COLUMN_NAMES = AI_GATEWAY_SCHEMA_COLUMNS.map((c) => c.name)
  * @returns {ScannableDataSource}
  */
 function withSchemaColumns(source) {
-  const columns = Array.from(new Set([...source.columns, ...SCHEMA_COLUMN_NAMES]))
+  const columns = Array.from(new Set([...source.columns, ...SCHEMA_COLUMN_NAMES])).filter((name) => !RETIRED_COLUMNS.has(name))
   /** @type {ScannableDataSource} */
   const wrapped = {
     columns,
@@ -487,7 +497,7 @@ const CLAUDE_TOOL_PAIRS = Object.freeze({
 /** Identity columns the survivor always takes from the native row. */
 const NATIVE_IDENTITY_COLUMNS = Object.freeze([
   'message_id', 'provider_uuid', 'part_id', 'part_index', 'message_index', 'previous_message_id',
-  'parent_uuid', 'logical_parent_uuid', 'source_tool_assistant_uuid', 'agent_id', 'is_sidechain', 'raw_frame',
+  'parent_uuid', 'source_tool_assistant_uuid', 'agent_id', 'is_sidechain', 'raw_frame',
 ])
 
 /**
@@ -496,7 +506,7 @@ const NATIVE_IDENTITY_COLUMNS = Object.freeze([
  */
 const NATIVE_WHEN_SET_COLUMNS = Object.freeze([
   'request_id', 'prompt_id', 'provider_type', 'provider_subtype', 'entrypoint', 'user_type', 'permission_mode',
-  'parent_thread_id', 'attachment_type', 'hook_event', 'is_compact_summary', 'compact_metadata',
+  'parent_thread_id', 'hook_event', 'is_compact_summary', 'compact_metadata',
 ])
 
 /** The call's content and time, which come from its earliest copy. */

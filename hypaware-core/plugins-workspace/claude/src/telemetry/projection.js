@@ -194,7 +194,7 @@ export function projectClaudeTelemetryEvents(events, opts) {
  * Build the exchange the session's messages hang off, from the facts that are
  * genuinely session-wide.
  *
- * @ref LLP 0252#consequences [implements]: parent_uuid, logical_parent_uuid,
+ * @ref LLP 0252#consequences [implements]: parent_uuid,
  *   user_type and permission_mode are left unset and read null on this path;
  *   `query_source` and `agent.name` are the attribution source, and both are
  *   per request, so they are stamped per message (`attributeMessageToEvent`)
