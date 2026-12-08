@@ -180,6 +180,13 @@ submitted. Everything else under the user role (`agents_md.instructions`,
 - the part's kind is anything else: `false`.
 - no usable list (older rollouts, a provider that strips it): NULL.
 
+One thread is settled before its kinds are read. Codex's approval reviewer
+runs as its own thread (`thread_source = 'guardian_review'`, stored in
+`user_type`) and is handed the agent's history labeled `user.text`. Nothing
+in that thread is the driver's input, so every row of it is `false`. On one
+machine this was 84,134 rows, against 783 real prompts, found by
+running the backfill on a copy of the real cache.
+
 A part reads the kind at its own index. Every list in one machine's rows
 since 2026-11-15 was as long as its message's parts. A list that does not
 reach the part answers only when all its kinds agree, and is NULL otherwise.

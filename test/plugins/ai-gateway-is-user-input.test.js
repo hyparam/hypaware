@@ -93,6 +93,10 @@ test('Codex: a part reads its own content kind', () => {
   assert.equal(deriveIsUserInput(codex(['shell.user_command'], 5)), false)
   assert.equal(deriveIsUserInput(codex(['user.text', 'shell.user_command'], 5)), null)
   assert.equal(deriveIsUserInput(codex([], 0)), null)
+  // The approval reviewer's thread is fed agent history under the same label.
+  assert.equal(deriveIsUserInput({ ...codex(['user.text', 'user.text'], 1), user_type: 'guardian_review' }), false)
+  assert.equal(deriveIsUserInput(userText({ client_name: 'codex', user_type: 'guardian_review' })), false, 'with no kinds list either')
+  assert.equal(deriveIsUserInput({ ...codex(['user.text']), user_type: 'user' }), true)
 })
 
 test('settlement decides is_user_input for every row', async () => {

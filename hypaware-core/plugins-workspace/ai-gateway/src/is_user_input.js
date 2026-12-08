@@ -34,6 +34,11 @@ export function deriveIsUserInput(row) {
   if (row.is_sidechain === true || row.is_compact_summary === true) return false
   // An adapter that knows said so in its projector (LLP 0642#others).
   if (typeof row.is_user_input === 'boolean') return row.is_user_input
+  // Codex's approval reviewer runs as its own thread, and Codex labels the
+  // agent history it is handed `user.text` like any prompt. The thread's
+  // source says who wrote it: the harness.
+  // @ref LLP 0642#codex [implements]: a guardian review thread has no driver input
+  if (row.user_type === 'guardian_review') return false
 
   const attrs = typeof row.attributes === 'string' ? safeParseJson(row.attributes) : row.attributes
   const claude = isPlainObject(attrs) && isPlainObject(attrs.claude) ? attrs.claude : undefined
