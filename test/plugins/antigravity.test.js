@@ -9,6 +9,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { registerCoreCommands } from '../../src/core/cli/core_commands.js'
+import { deriveIsUserInput } from '../../hypaware-core/plugins-workspace/ai-gateway/src/is_user_input.js'
+import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
 import { dispatch } from '../../src/core/cli/dispatch.js'
 import { composePickerConfig } from '../../src/core/cli/walkthrough.js'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
@@ -414,6 +416,12 @@ test('projectAntigravityConversation projects user requests, thinking, tool call
   assert.equal(item.messages.length, 3)
   assert.equal(item.messages[0].role, 'user')
   assert.equal(msg0Content[0].text, 'Run the tests')
+  // A USER_INPUT step is a submitted request, and one in a subagent
+  // conversation was submitted by the parent agent.
+  assert.deepEqual(item.messages.map((m) => m.is_user_input), [true, undefined, undefined])
+  const prompt = (/** @type {any} */ exchange) => deriveIsUserInput(aiGatewayRowsFromProjectedExchange(exchange)[0])
+  assert.equal(prompt({ ...item, is_sidechain: false }), true)
+  assert.equal(prompt(item), false)
 
   assert.equal(item.messages[1].role, 'assistant')
   assert.equal(msg1Content.length, 3)

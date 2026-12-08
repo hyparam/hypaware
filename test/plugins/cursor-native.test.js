@@ -203,6 +203,8 @@ test('only the exact suppression value drops a typed prompt, and it drops nothin
       const messages = readCursorSession(f.session).exchanges[0].messages
       assert.equal(messages.length, 13)
       assert.equal(messages[0].content, 'Read and search notes.txt')
+      assert.equal(messages[0].is_user_input, true)
+      assert.ok(messages.slice(1).every((m) => m.is_user_input === undefined))
     }
   } finally { await f.cleanup() }
 })

@@ -48,6 +48,7 @@ test('API text has native identities, no reasoning, and no inferred original tim
   assert.deepEqual(calls, ['', '/conversation', ''].map(suffix => 'https://api.cursor.com/v0/agents/' + agentId + suffix))
   const projected = projectCursorCloudConversation(result, connection)
   assert.equal(projected.length, 4)
+  assert.deepEqual(projected.map(p => p.messages[0].is_user_input), [true, undefined, true, undefined])
   assert.notEqual(projected[0].messages[0].message_id, projected[2].messages[0].message_id)
   assert.deepEqual(projected, projectCursorCloudConversation(result, connection))
   assert.doesNotMatch(JSON.stringify(projected), /HIDDEN|thinking/)
