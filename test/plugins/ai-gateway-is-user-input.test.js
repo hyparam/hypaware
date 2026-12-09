@@ -81,7 +81,8 @@ test('Claude: an unmarked transcript line from a marking client is false, any ot
 })
 
 test('Codex: a message holding any user content kind is user input, every part of it', () => {
-  const codex = (/** @type {unknown[]} */ kinds, partIndex = 0) => userText({ client_name: 'codex', part_index: partIndex, attributes: { codex: { content_item_kinds: kinds } } })
+  // A thread a person drives; the thread type rule is the next test.
+  const codex = (/** @type {unknown[]} */ kinds, partIndex = 0) => userText({ client_name: 'codex', user_type: 'user', part_index: partIndex, attributes: { codex: { content_item_kinds: kinds } } })
   assert.equal(deriveIsUserInput(codex(['user.text'])), true)
   assert.equal(deriveIsUserInput(codex(['user.image', 'user.text'], 1)), true)
   assert.equal(deriveIsUserInput(codex(['user.text', 'user.text'], 5)), true)
@@ -105,9 +106,24 @@ test('Codex: a message holding any user content kind is user input, every part o
   assert.equal(deriveIsUserInput({ ...codex(['user.text']), user_type: 'user' }), true)
 })
 
+test('Codex: only a thread a person drives can hold their input (issue #3172)', () => {
+  const thread = (/** @type {string | undefined} */ userType, kinds = ['user.text']) => userText({
+    client_name: 'codex', ...userType === undefined ? {} : { user_type: userType }, attributes: { codex: { content_item_kinds: kinds } },
+  })
+  assert.equal(deriveIsUserInput(thread('user')), true, 'user keeps the content kinds result')
+  assert.equal(deriveIsUserInput(thread('user', ['agents_md.instructions'])), false, 'user keeps the content kinds result')
+  assert.equal(deriveIsUserInput(thread('agent_created_thread')), false, 'an agent wrote it')
+  assert.equal(deriveIsUserInput(thread('thread_title')), false)
+  assert.equal(deriveIsUserInput(thread('some_type_codex_adds_later')), false)
+  assert.equal(deriveIsUserInput(thread('chatgpt_handoff')), null, 'not known who wrote it')
+  assert.equal(deriveIsUserInput(thread(undefined)), null, 'no thread type: no guess')
+  assert.equal(deriveIsUserInput(thread('guardian_review')), false)
+  assert.equal(deriveIsUserInput({ ...thread('user'), is_sidechain: true }), false)
+})
+
 test('settlement decides is_user_input for every row', async () => {
   const settle = /** @type {NonNullable<typeof registration.settleBatch>} */ (registration.settleBatch)
-  const base = { session_id: 's', client_name: 'codex', conversation_source: 'codex', provider: 'openai', part_type: 'text', part_index: 0 }
+  const base = { session_id: 's', client_name: 'codex', conversation_source: 'codex', provider: 'openai', user_type: 'user', part_type: 'text', part_index: 0 }
   const out = await settle([
     { ...base, role: 'assistant', attributes: { other: 1 } },
     { ...base, role: 'user', attributes: { codex: { content_item_kinds: ['user.text'] } } },
