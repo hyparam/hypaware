@@ -32,6 +32,7 @@ import { readObservabilityEnv } from '../observability/env.js'
 import { registerCoreCommands } from './core_commands.js'
 import { isHelpFlag, listGroupChildren, renderCommandHelp, renderGroupHelp, synthesizeGroupSummary } from './group_help.js'
 import { colorizeStderr } from './style.js'
+import { createCommandLog, isClientHookCommand } from './command_log.js'
 import { compareStrings } from '../util/compare_strings.js'
 import { setupUnsupportedNote } from '../daemon/platform.js'
 import { booleanFlagValue } from './verb_codec.js'
@@ -217,11 +218,38 @@ function refuseUnsupportedSetupPlatform(stderr, platform = process.platform) {
  * @returns {Promise<number>}
  */
 export async function dispatch(argv, opts = {}) {
-  return withProductInvocation(argv, opts.env ?? process.env, () => dispatchInternal(argv, opts))
+  return withProductInvocation(argv, opts.env ?? process.env, async () => {
+    // Only the outermost dispatch of a non-hook command gets lifecycle lines:
+    // the hooks run on every tool call and must stay fast.
+    if (activeCommandLog || isClientHookCommand(argv)) return dispatchInternal(argv, opts)
+    const commandLog = createCommandLog(argv)
+    activeCommandLog = commandLog
+    try {
+      const exitCode = await dispatchInternal(argv, opts, commandLog)
+      commandLog.finish(exitCode)
+      return exitCode
+    } catch (error) {
+      commandLog.failed(error)
+      throw error
+    } finally {
+      activeCommandLog = undefined
+    }
+  })
 }
 
-/** @param {string[]} argv @param {DispatchOptions} opts */
-async function dispatchInternal(argv, opts) {
+/**
+ * The outermost dispatch's lifecycle log, read by the signal teardown so an
+ * interrupted command still leaves a closing line.
+ * @type {ReturnType<typeof createCommandLog> | undefined}
+ */
+let activeCommandLog
+
+/**
+ * @param {string[]} argv
+ * @param {DispatchOptions} opts
+ * @param {ReturnType<typeof createCommandLog>} [commandLog]
+ */
+async function dispatchInternal(argv, opts, commandLog) {
   const stdout = opts.stdout ?? process.stdout
   // Every diagnostic in the CLI - this function's own, and every core or
   // plugin command's, since they all receive this binding as `ctx.stderr` -
@@ -245,6 +273,7 @@ async function dispatchInternal(argv, opts) {
   if (!opts.registry) registerCoreCommands(registry)
   const earlyMatch = registry.match(argv)
   if (earlyMatch) noteInvocation({ command: earlyMatch.command.name, kind: 'execution' })
+  commandLog?.start((name) => registry.has(name), stdout, env)
 
   const obsEnv = readObservabilityEnv(env)
   const cacheRoot = cacheRootOf(obsEnv.stateDir)
@@ -942,6 +971,7 @@ function installSignalTeardown(release) {
       const handler = () => {
         if (process.listenerCount(signal) > 1) return
         removeInstalledSignalHandlers?.()
+        activeCommandLog?.interrupted(signal)
         // Both arms: the releases swallow their own failures today, and a
         // process stranded mid-signal is not the way to find out that changed.
         const reraise = () => { process.kill(process.pid, signal) }
@@ -1691,6 +1721,8 @@ function renderInactivePluginError({ stderr, inactive, discovery, env }) {
     stderr.write('  repair: run `hyp linear connect` to sign in and choose teams to collect\n')
   } else if (inactive.plugin === '@hypaware/github') {
     stderr.write('  repair: run `hyp github connect` to enable collection and sign in\n')
+  } else if (inactive.plugin === '@hypaware/bitbucket') {
+    stderr.write('  repair: run `hyp bitbucket connect` to enable collection and sign in\n')
   } else if (inactive.state === 'disabled-local') {
     stderr.write(
       `  repair: set "enabled": true on the {"name": "${inactive.plugin}"} entry in plugins[] in ${displayConfigPath(discovery.configPath, env)}\n`

@@ -478,7 +478,7 @@ test('a failing closing cursor write is reported without discarding the counts t
   assert.match(stderr, /\(cursors\): .*ENOTDIR/)
 })
 
-test('a capture that throws keeps its own error, not the closing write failure', async (t) => {
+test('a failed inventory keeps its own error ahead of the closing write failure', async (t) => {
   const stateDir = unwritableStateDir(t)
   const runtime = /** @type {any} */ ({
     stateDir,
@@ -496,7 +496,12 @@ test('a capture that throws keeps its own error, not the closing write failure',
     log: silentLog,
   })
 
-  await assert.rejects(runCaptureTick(runtime, { mode: 'poll' }), /inventory refused/)
+  // An `all_visible` enumeration that fails is one recorded failure, not a
+  // throw (hyparam/hypaware#1298), and the closing write's own failure joins
+  // the list after it, so the cause a reader sees first is still the tick's.
+  const result = await runCaptureTick(runtime, { mode: 'poll' })
+  assert.match(result.errors[0].error, /inventory refused/)
+  assert.deepEqual(result.errors.map((e) => e.repo), ['(inventory)', '(cursors)'])
 })
 
 // @ref LLP 0360#cadence [tests]: a source whose ticks keep throwing retries on the ordinary cadence, not the backlog one
@@ -865,7 +870,7 @@ test('a throwing tick closing write does not re-assert a verdict retired by a ne
 })
 
 // @ref LLP 0438#writers [tests]: pinned through the real throw path, not just the cursors.js/tick.js seam above
-test('a runCaptureTick whose repository capture throws leaves the on-disk verdict as it is at write time', async (t) => {
+test('a runCaptureTick whose inventory fails leaves the on-disk verdict as it is at write time', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hypaware-github-stale-write-'))
   t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }))
   await writeCursors(stateDir, { schema_version: 1, pending: true, repos: {} })
@@ -890,11 +895,14 @@ test('a runCaptureTick whose repository capture throws leaves the on-disk verdic
     log: silentLog,
   })
 
-  await assert.rejects(() => runCaptureTick(runtime, { mode: 'poll' }), /ENETDOWN/)
+  // The failed enumeration is recorded, not thrown (hyparam/hypaware#1298), and
+  // like a thrown tick it sized nothing, so it records no verdict.
+  const result = await runCaptureTick(runtime, { mode: 'poll' })
+  assert.match(result.errors[0].error, /ENETDOWN/)
   assert.equal(
     readCursors(stateDir).pending,
     false,
-    'the throwing tick closing write does not re-assert the stale pending its snapshot read at tick start',
+    'the closing write of a tick that sized nothing does not re-assert the stale pending its snapshot read at tick start',
   )
 })
 

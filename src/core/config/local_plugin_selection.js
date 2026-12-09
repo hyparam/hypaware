@@ -20,6 +20,23 @@ export async function readLocalPluginLayers(stateRoot, configPath) {
 }
 
 /**
+ * Add or re-enable the named plugins in a local config, leaving entries the
+ * organization owns (`locked`) alone.
+ * @param {HypAwareV2Config} config
+ * @param {readonly string[]} names
+ * @param {ReadonlySet<string>} [locked]
+ */
+export function enablePlugins(config, names, locked) {
+  const plugins = config.plugins ??= []
+  for (const name of names) {
+    if (locked?.has(name)) continue
+    const existing = plugins.find((plugin) => plugin.name === name)
+    if (!existing) plugins.push({ name })
+    else if (existing.enabled === false) existing.enabled = true
+  }
+}
+
+/**
  * @param {{
  *   stateRoot: string,
  *   configPath: string,

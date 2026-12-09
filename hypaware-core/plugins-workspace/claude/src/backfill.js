@@ -4,7 +4,8 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { isPlainObject } from 'hypaware/core/util'
 import { captureSessionTitle } from '../../../../src/core/backfill/session_title.js'
-import { refreshSessionIgnores } from '../../../../src/core/control/session_ignore_store.js'
+import { forkAncestorIdsOfUuids } from '../../../../src/core/claude/transcript_fingerprint.js'
+import { SessionIgnoreSet, loadSessionForkFingerprints, refreshSessionIgnores } from '../../../../src/core/control/session_ignore_store.js'
 
 import {
   assignTranscriptIdentity,
@@ -37,7 +38,7 @@ import { readBackfillPolicy } from '../../../../src/core/config/backfill_policy.
 import { openCodeToolEvidenceApplies, openCodeTranscriptSession, readOpenCodeClaudeSessions } from './opencode_ownership.js'
 
 /**
- * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { SessionContextRecord, TranscriptEntry } from './types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  */
@@ -197,12 +198,17 @@ function resolveSweepCron(config) {
  *   sweepFingerprints: Map<string, { ino: number, size: number, mtimeMs: number }>,
  *   ignoredSessions?: Set<string>,
  * }} args
- * @returns {AsyncGenerator<BackfillItem>}
+ * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runClaudeBackfill(args) {
   const { ctx, projectsDir, extraProjectsDirs, stateFile, clientName, pluginName, deriveRepo, resolver, sweepFingerprints } = args
   const { ignoredSessions } = args
   refreshSessionIgnores(ignoredSessions)
+  // The fork fingerprints of the ignored sessions, read once per run: a fork
+  // the managed hook never saw (hooks off, a fork made before this release)
+  // carries an ignored conversation under an id the drop set does not hold.
+  // @ref LLP 0637#backfill [implements]: the import applies the hook's match
+  const forkFingerprints = ignoredSessions instanceof SessionIgnoreSet ? loadSessionForkFingerprints(ignoredSessions.stateDir) : []
   const log = ctx.log
   const window = resolveWindow(ctx)
   // Many sessions share a cwd (the same repo, often the same checkout), and
@@ -210,12 +216,19 @@ async function* runClaudeBackfill(args) {
   // sessions runs one git probe per distinct directory, not per session.
   /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
   const repoByCwd = new Map()
+  // How many folders were asked about and how long that took in all. Each
+  // lookup runs git, so a history spread over many folders (one worktree per
+  // session, say) spends its time here, and the log should say so.
+  let repoProbes = 0
+  let repoProbeMs = 0
   /** @param {string | undefined} cwd */
   const deriveRepoCached = (cwd) => {
     if (!cwd) return Promise.resolve({})
     let pending = repoByCwd.get(cwd)
     if (!pending) {
-      pending = deriveRepo(cwd)
+      repoProbes += 1
+      const started = Date.now()
+      pending = Promise.resolve(deriveRepo(cwd)).finally(() => { repoProbeMs += Date.now() - started })
       repoByCwd.set(cwd, pending)
     }
     return pending
@@ -371,6 +384,8 @@ async function* runClaudeBackfill(args) {
 
   for (const { filePath, inContainer, fingerprint } of orderedCandidates()) {
     if (ctx.signal?.aborted) break
+    // Lets an interactive caller show how far a large import has got.
+    yield { type: 'event', event: 'progress', attributes: { files_done: filesRead, files_total: candidates.length, source_path: filePath, repo_probes: repoProbes, repo_probe_ms: repoProbeMs } }
     filesRead += 1
     // Read before this file yields anything, so the stamp below can tell a
     // written session from a consumed and dropped one.
@@ -455,6 +470,18 @@ async function* runClaudeBackfill(args) {
           component: 'plugin.claude.backfill',
           operation: 'usage_policy_drop',
           policy_source: 'session_opt_out',
+          session_id: sessionId,
+          sweep: ctx.sweep === true,
+          status: 'ok',
+        })
+        continue
+      }
+      if (forkFingerprints.length > 0 && isForkOfIgnoredSession(forkFingerprints, sessionEntries, sessionId)) {
+        sessionsIgnored += 1
+        log.info('claude.backfill.session_ignore_drop', {
+          component: 'plugin.claude.backfill',
+          operation: 'usage_policy_drop',
+          policy_source: 'fork_of_ignored_session',
           session_id: sessionId,
           sweep: ctx.sweep === true,
           status: 'ok',
@@ -558,7 +585,7 @@ async function* runClaudeBackfill(args) {
 
       sessionsProjected += 1
       messagesProjected += exchange.messages.length
-      log.info('claude.backfill.session_projected', {
+      log.debug('claude.backfill.session_projected', {
         component: 'plugin.claude.backfill',
         operation: 'backfill.project',
         session_id: sessionId,
@@ -603,6 +630,8 @@ async function* runClaudeBackfill(args) {
     sessions_gated: sessionsGated,
     // Beside it, and for the same reason: what the live opt-out held back.
     sessions_ignored: sessionsIgnored,
+    repo_probes: repoProbes,
+    repo_probe_ms: repoProbeMs,
     ...(unclaimedEntrypoints.size > 0
       ? {
         unclaimed_entrypoints: [...unclaimedEntrypoints]
@@ -642,6 +671,23 @@ function sameFingerprint(a, b) {
 function* walkRootsWithOrigin(projectsDir, extraProjectsDirs) {
   for (const filePath of walkTranscriptRoots([projectsDir])) yield { filePath, inContainer: false }
   for (const filePath of walkTranscriptRoots(extraProjectsDirs ?? [])) yield { filePath, inContainer: true }
+}
+
+/**
+ * Is this session a copy of an ignored one: does it carry a line an ignored
+ * session wrote itself? The hook's test, on lines already parsed, so a fork
+ * the hook never saw is not imported with the conversation it copied.
+ *
+ * @param {Array<{ id: string, head: string[], own: string[] }>} fingerprints
+ * @param {TranscriptEntry[]} entries
+ * @param {string} sessionId
+ * @returns {boolean}
+ */
+function isForkOfIgnoredSession(fingerprints, entries, sessionId) {
+  /** @type {Set<string>} */
+  const uuids = new Set()
+  for (const entry of entries) if (entry.provider_uuid) uuids.add(entry.provider_uuid)
+  return forkAncestorIdsOfUuids(fingerprints, uuids, sessionId).length > 0
 }
 
 /**

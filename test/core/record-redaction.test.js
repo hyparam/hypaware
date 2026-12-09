@@ -8,7 +8,7 @@ import path from 'node:path'
 
 import { createQueryStorageService, repairMaskedTypedValues } from '../../src/core/cache/storage.js'
 import { SECRET_MASK as MASK } from '../../src/core/secret_rules.js'
-import { createRecordRedactor } from '../../src/core/sinks/redaction.js'
+import { createExportRedactor, createRecordRedactor } from '../../src/core/sinks/redaction.js'
 import { withLogRecords } from '../helpers/log_records.js'
 
 /** @import { ColumnSpec } from '../../hypaware-plugin-kernel-types.js' */
@@ -353,4 +353,57 @@ test('export reads an over-budget row instead of failing, and logs it', async t 
   assert.equal(exported.length, 1)
   assert.ok(String(exported[0].row?.content_text).startsWith(`${MASK} xxx`))
   assert.ok(records.some(record => record.body === 'cache.export_redaction_over_budget'))
+})
+
+// A command that prints the AWS CLI's cached role credentials leaves them in a
+// tool result as JSON, which the walk parses and masks by key; a Read of the
+// cache file is masked whole as a sensitive file. Both seams, the same rules.
+test('AWS credentials in a tool result, and a read of the AWS CLI cache, are masked when recorded and when exported', async () => {
+  const b64 = (/** @type {number} */ n) => Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + 11) % 256)).toString('base64').slice(0, n)
+  const secret = b64(40)
+  const token = 'IQoJb3JpZ2lu' + b64(600)
+  const cache = JSON.stringify({ Credentials: { AccessKeyId: 'AS' + 'IA' + 'Q'.repeat(16), SecretAccessKey: secret, SessionToken: token, Expiration: '2026-12-04T14:00:00Z' } })
+  const base = { session_id: 'aws-session', part_type: 'tool_result', role: 'tool' }
+  /** @type {Record<string, unknown>[]} */
+  const rows = [
+    { ...base, part_id: 'cat', tool_call_id: 'c1', tool_name: 'Bash', content_text: cache },
+    { ...base, part_id: 'env', tool_call_id: 'c2', tool_name: 'Bash', content_text: `AWS_SECRET_ACCESS_KEY=${secret}\nAWS_SESSION_TOKEN=${token}` },
+    { ...base, part_id: 'read-call', part_type: 'tool_call', tool_call_id: 'c3', tool_name: 'Read', tool_args: JSON.stringify({ file_path: '/home/u/.aws/cli/cache/1f2e3d.json' }) },
+    { ...base, part_id: 'read', tool_call_id: 'c3', tool_name: 'Read', content_text: `1\t${cache}` },
+  ]
+  const recorded = createRecordRedactor()(rows).rows
+  const exporter = createExportRedactor()
+  const exported = await Promise.all(rows.map(row => exporter.redact(row)))
+  await exporter.close()
+  for (const [seam, out] of /** @type {const} */ ([['recorded', recorded], ['exported', exported]])) {
+    const text = JSON.stringify(out)
+    assert.equal(text.includes(secret), false, `${seam}: the secret access key`)
+    assert.equal(text.includes(token.slice(12, 60)), false, `${seam}: the session token`)
+    assert.equal(JSON.parse(String(out[0].content_text)).Credentials.Expiration, '2026-12-04T14:00:00Z', `${seam}: the rest of the JSON is kept`)
+    assert.equal(out[3].content_text, MASK, `${seam}: a read of the CLI cache is masked whole`)
+  }
+})
+
+// Issue #3115 (LLP 0640): a session token with no field name, and a secret
+// behind a commit SHA on a key id's line, are masked at both seams alike.
+test('an STS session token with no field name and a secret behind a SHA on a key id line are masked when recorded and when exported', async () => {
+  const b64 = (/** @type {number} */ n, /** @type {number} */ seed) => Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + seed) % 256)).toString('base64').slice(0, n)
+  const token = 'IQoJb3JpZ2lu' + b64(600, 13)
+  const secret = b64(40, 17)
+  const sha = 'a'.repeat(8) + '0123456789abcdef'.repeat(2).slice(0, 32)
+  const keyId = 'AK' + 'IA' + 'Q'.repeat(16)
+  const base = { session_id: 'aws-session-3115', part_type: 'tool_result', role: 'tool' }
+  /** @type {Record<string, unknown>[]} */
+  const rows = [
+    { ...base, part_id: 'err', tool_call_id: 'c1', tool_name: 'Bash', content_text: `An error occurred (ExpiredToken): the security token '${token}' is invalid` },
+    { ...base, part_id: 'line', tool_call_id: 'c2', tool_name: 'Bash', content_text: `${keyId} ${sha} ${secret} Active` },
+  ]
+  const recorded = createRecordRedactor()(rows).rows
+  const exporter = createExportRedactor()
+  const exported = await Promise.all(rows.map(row => exporter.redact(row)))
+  await exporter.close()
+  for (const [seam, out] of /** @type {const} */ ([['recorded', recorded], ['exported', exported]])) {
+    assert.equal(out[0].content_text, `An error occurred (ExpiredToken): the security token '${MASK}' is invalid`, `${seam}: the token`)
+    assert.equal(out[1].content_text, `${MASK} ${MASK} ${MASK} Active`, `${seam}: the id, the SHA and the secret`)
+  }
 })

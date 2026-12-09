@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseCoreCommandArgv } from '../cli/command_args.js'
+import { importProgressStatus, withSpinner } from '../cli/spinner.js'
 import { parseCommandArgv, STRICT_SHORT_FLAGS } from '../cli/verb_codec.js'
 
 import { Attr, getLogger, withSpan } from '../observability/index.js'
@@ -122,7 +123,8 @@ export async function runBackfill(argv, ctx) {
       })
       const runProviders = async () => {
         for (const provider of selected.providers) {
-          const result = await runProvider({
+          const { status, onProgress } = importProgressStatus()
+          const run = () => runProvider({
             provider,
             ctx,
             devRunId,
@@ -132,7 +134,12 @@ export async function runBackfill(argv, ctx) {
             // Resolved against the command's cwd, like every other path argument.
             ...(parsed.folder !== undefined ? { folder: path.resolve(ctx.cwd ?? process.cwd(), parsed.folder) } : {}),
             dryRun: parsed.dryRun,
+            onProgress,
           })
+          // Animates on a TTY only; scripted and --json output stay unchanged.
+          const result = parsed.json
+            ? await run()
+            : await withSpinner({ stdout: ctx.stdout, env: ctx.env, label: `Importing ${provider.name} history…`, status, quietWhenPlain: true }, run)
           results.push(result)
         }
       }
@@ -230,6 +237,7 @@ export async function runBackfillList(argv, ctx) {
  *   until?: string,
  *   devRunId?: string,
  *   sweep?: boolean,
+ *   onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void,
  * }} args
  * @returns {Promise<{ ok: boolean, scanned: number, rowsWritten: number, skipped: number, errorKind?: string, note?: string }>}
  */
@@ -249,6 +257,7 @@ export async function runBackfillProvider(args) {
     until: args.until,
     dryRun,
     sweep: args.sweep,
+    onProgress: args.onProgress,
   })
   return {
     ok: result.status === 'ok',
@@ -322,11 +331,12 @@ function markItemFailed(runCtx, result, error, errorKind) {
  *   folder?: string,
  *   dryRun: boolean,
  *   sweep?: boolean,
+ *   onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void,
  * }} args
  * @returns {Promise<BackfillProviderResult>}
  */
 async function runProvider(args) {
-  const { provider, ctx, devRunId, retentionDays, since, until, dryRun, sweep, folder } = args
+  const { provider, ctx, devRunId, retentionDays, since, until, dryRun, sweep, folder, onProgress } = args
   /** @type {BackfillProviderResult} */
   const result = {
     provider: provider.name,
@@ -409,9 +419,19 @@ async function runProvider(args) {
       // thrown value, which may be a primitive or frozen. The run still aborts.
       /** @type {'provider_run_failed' | 'materialize_failed' | 'write_failed'} */
       let failingStep = 'provider_run_failed'
+      /** @type {ReturnType<typeof createImportProgress> | undefined} */
+      let progress
+      // Time spent outside the provider's own scan, so a slow import's log
+      // says which step the time went to. Two clock reads per item.
+      const stepMs = { materialize: 0, write: 0 }
       try {
         for await (const yielded of provider.run(runCtx)) {
           if (isEvent(yielded)) {
+            if (yielded.event === 'progress') {
+              progress ??= createImportProgress({ provider: provider.name, log, result, onProgress, stepMs })
+              await progress.file(yielded.attributes)
+              continue
+            }
             handleEvent({ provider: provider.name, devRunId, event: yielded, log, result })
             continue
           }
@@ -464,6 +484,7 @@ async function runProvider(args) {
           }
 
           failingStep = 'materialize_failed'
+          const materializeStarted = Date.now()
           const rows = await materializeItem({
             materializer,
             item: yielded,
@@ -474,6 +495,7 @@ async function runProvider(args) {
             runToken,
             sweep,
           })
+          stepMs.materialize += Date.now() - materializeStarted
           failingStep = 'provider_run_failed'
           if (!Array.isArray(rows) || (rows.length === 0 && !yielded.reconcile)) {
             result.rows_skipped += 1
@@ -486,6 +508,7 @@ async function runProvider(args) {
           }
           result.sessions_seen += 1
           failingStep = 'write_failed'
+          const writeStarted = Date.now()
           const written = await writeRows({
             rows,
             dataset: yielded.dataset,
@@ -495,6 +518,7 @@ async function runProvider(args) {
             ctx,
             log,
           })
+          stepMs.write += Date.now() - writeStarted
           failingStep = 'provider_run_failed'
           result.rows_written += written.rowsWritten
           if (written.status === 'failed') {
@@ -510,6 +534,8 @@ async function runProvider(args) {
           error_kind: failingStep,
           error: message,
         })
+      } finally {
+        await progress?.stop()
       }
 
       // Outside the scan's try, so a provider that throws mid-stream still
@@ -526,6 +552,12 @@ async function runProvider(args) {
       //   touched table gets its forced-flush attempt before the failure is
       //   declared; strictness constrains the outcome, not the abort order
       if (!dryRun) {
+        // The write to disk can take a while on a big import, and the count
+        // would otherwise sit at its last value as if stuck.
+        if (datasetsTouched.size > 0) {
+          if (progress) progress.saving()
+          else onProgress?.({ done: 0, total: 0, saving: true })
+        }
         for (const dataset of datasetsTouched) {
           try {
             await flushDataset({
@@ -714,6 +746,14 @@ async function flushDataset(args) {
       /** @type {any} */
       const storage = ctx.storage
       if (registered && typeof storage?.flushTable === 'function') {
+        // The flush is the one step with no progress of its own, and its span
+        // is written only when it ends. This line is what a stalled or
+        // interrupted flush leaves behind.
+        log.info('backfill.flush_started', {
+          [Attr.COMPONENT]: 'backfill',
+          provider,
+          [Attr.DATASET]: dataset,
+        })
         const tablePath = storage.cacheTablePath(dataset, [BACKFILL_PARTITION_SEGMENT])
         await storage.flushTable(tablePath, { force: true, reason: `backfill:${provider}` })
       } else {
@@ -726,6 +766,148 @@ async function flushDataset(args) {
     },
     { component: 'backfill' }
   )
+}
+
+/** How often a running import logs where it is. */
+const PROGRESS_LOG_MS = 5_000
+
+/** A file that takes longer than this, read through written, is logged by name. */
+const SLOW_FILE_MS = 1_000
+
+/** A provider counter name the progress line accepts, and how many it takes. */
+const PROGRESS_COUNTER_NAME = /^[a-z][a-z0-9_]{0,63}$/
+const PROGRESS_COUNTER_MAX = 16
+
+/**
+ * Track a provider's per-file progress events: hand them to the caller's
+ * display, log where the import is every few seconds (a stall then names the
+ * file it is stuck in), and warn on a slow file with its size. Lines name
+ * the file, never its folder: a transcript's folder encodes the project path,
+ * and the folder may be one the person marked ignored or local-only. One line per
+ * interval and per slow file, so the log stays small however large the
+ * history.
+ *
+ * Each progress line also says where the time went: the runner's materialize
+ * and write totals, the process's memory, and any numeric counter the
+ * provider put on its progress event (the Claude importer's git lookups, for
+ * one). Numbers only, under at most 16 short lowercase names, so a provider
+ * cannot put a path or text in the line, and its counters never replace the
+ * runner's own fields. A last line is logged when the scan ends, so a short
+ * run has its totals too. A progress line is diagnostics: nothing in it may
+ * end the import or the process, so a failure to read memory or to log is
+ * swallowed.
+ *
+ * @ref LLP 0638#import-progress [implements]: periodic progress and slow-file lines instead of one per session
+ * @param {{
+ *   provider: string,
+ *   log: PluginLogger,
+ *   result: BackfillProviderResult,
+ *   onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void,
+ *   stepMs?: { materialize: number, write: number },
+ *   intervalMs?: number,
+ *   slowFileMs?: number,
+ *   now?: () => number,
+ * }} args
+ */
+export function createImportProgress({ provider, log, result, onProgress, stepMs, intervalMs = PROGRESS_LOG_MS, slowFileMs = SLOW_FILE_MS, now = Date.now }) {
+  const started = now()
+  let done = 0
+  let total = 0
+  /** @type {string | undefined} */
+  let file
+  let fileStarted = started
+  /** @type {Record<string, unknown> | undefined} */
+  let latest
+  function logProgress() {
+    try {
+      /** @type {Record<string, number>} */
+      const counters = {}
+      let kept = 0
+      for (const key in latest) {
+        if (kept >= PROGRESS_COUNTER_MAX) break
+        const value = latest[key]
+        if (key === 'files_done' || key === 'files_total' || !PROGRESS_COUNTER_NAME.test(key)) continue
+        if (typeof value !== 'number' || !Number.isFinite(value)) continue
+        counters[key] = value
+        kept += 1
+      }
+      // Reading memory opens a file under /proc, so it throws EMFILE when the
+      // process is out of descriptors; the line then goes without it.
+      /** @type {NodeJS.MemoryUsage | undefined} */
+      let memory
+      try {
+        memory = process.memoryUsage()
+      } catch {}
+      log.info('backfill.progress', {
+        // First, so no provider counter can stand in for a runner field.
+        ...counters,
+        [Attr.COMPONENT]: 'backfill',
+        provider,
+        files_done: done,
+        files_total: total,
+        items_seen: result.items_seen,
+        rows_written: result.rows_written,
+        elapsed_ms: now() - started,
+        ...(stepMs ? { materialize_ms: stepMs.materialize, write_ms: stepMs.write } : {}),
+        ...(memory ? { rss_bytes: memory.rss, heap_used_bytes: memory.heapUsed } : {}),
+        ...(file !== undefined ? { file_name: path.basename(file), file_elapsed_ms: now() - fileStarted } : {}),
+      })
+    } catch {
+      // A progress line never ends the import (stop() runs in its finally) or
+      // the process (it also runs from a timer).
+    }
+  }
+  const timer = setInterval(logProgress, intervalMs)
+  timer.unref?.()
+
+  async function finishFile() {
+    if (file === undefined) return
+    const durationMs = now() - fileStarted
+    if (durationMs < slowFileMs) return
+    /** @type {number | undefined} */
+    let bytes
+    try {
+      bytes = (await fsp.stat(file)).size
+    } catch {}
+    log.warn('backfill.slow_file', {
+      [Attr.COMPONENT]: 'backfill',
+      provider,
+      file_name: path.basename(file),
+      duration_ms: durationMs,
+      ...(bytes !== undefined ? { bytes } : {}),
+    })
+  }
+
+  return {
+    /** @param {Record<string, unknown> | undefined} attributes */
+    async file(attributes) {
+      await finishFile()
+      latest = attributes
+      const nextDone = Number(attributes?.files_done)
+      const nextTotal = Number(attributes?.files_total)
+      if (Number.isFinite(nextDone) && Number.isFinite(nextTotal)) {
+        done = nextDone
+        total = nextTotal
+        onProgress?.({ done, total })
+      }
+      file = typeof attributes?.source_path === 'string' ? attributes.source_path : undefined
+      fileStarted = now()
+    },
+    /** Tell the caller the rows are being written, after the last file. */
+    saving() {
+      onProgress?.({ done: total, total, saving: true })
+    },
+    async stop() {
+      clearInterval(timer)
+      // In runProvider's finally: a slow-file line that fails to log must not
+      // fail an import that finished, or skip its flush.
+      try {
+        await finishFile()
+      } catch {}
+      file = undefined
+      logProgress()
+    },
+  }
 }
 
 /**

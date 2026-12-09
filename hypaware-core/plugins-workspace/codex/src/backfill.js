@@ -374,6 +374,8 @@ async function* runCodexBackfill(args) {
 
   for (const filePath of files) {
     if (ctx.signal?.aborted) break
+    // Lets an interactive caller show how far a large import has got.
+    yield { type: 'event', event: 'progress', attributes: { files_done: filesSeen, files_total: files.length, source_path: filePath } }
     filesSeen += 1
     let fileDeferred = 0
     const projectedThreads = new Set()
@@ -458,7 +460,7 @@ async function* runCodexBackfill(args) {
         if (!projectedThreads.has(session.threadId)) sessionsProjected += 1
         projectedThreads.add(session.threadId)
         messagesProjected += exchange.messages.length
-        log.info('codex.backfill.session_projected', {
+        log.debug('codex.backfill.session_projected', {
           component: COMPONENT,
           operation: 'backfill.project',
           conversation_id: session.threadId,

@@ -53,10 +53,15 @@ export async function runWizardJoin(opts) {
     async (span) => {
       const result = await runJoinFlow(opts, span)
       setSpanAttr(span, 'join_status', result.status)
-      log.info('wizard.join', {
+      const failed = result.status === 'failed' || result.status === 'abandoned'
+      log[failed ? 'warn' : 'info']('wizard.join', {
         [Attr.COMPONENT]: 'wizard',
+        [Attr.OPERATION]: 'wizard.join',
+        [Attr.STATUS]: failed ? 'failed' : 'ok',
         join_status: result.status,
+        ...(result.reason ? { login_reason: result.reason } : {}),
         locked_count: result.lockedSources?.length ?? 0,
+        locked_resolved: result.lockedResolved ?? false,
       })
       return result
     },

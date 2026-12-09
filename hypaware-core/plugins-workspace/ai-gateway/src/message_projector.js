@@ -3,7 +3,7 @@
 import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { canonicalJson, isPlainObject, parseMaybeJson, sha256Hex, stringValue, stripVolatileBlockFields } from 'hypaware/core/util'
 
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 10
 
 /**
  * @import { AiGatewayCaptureReason, AiGatewayExchangeInput, AiGatewayProjectedExchange, AiGatewayProjectedMessage, CachePartitionMeta, ColumnSpec, PluginLogger, QueryStorageService } from '../../../../hypaware-plugin-kernel-types.js'
@@ -63,13 +63,15 @@ export const AI_GATEWAY_MESSAGE_COLUMNS = Object.freeze([
   { name: 'user_type', type: 'STRING', nullable: true },
   { name: 'permission_mode', type: 'STRING', nullable: true },
   { name: 'is_sidechain', type: 'BOOLEAN', nullable: true },
+  // @ref LLP 0642#column: input from whoever drives the harness. Null is
+  // unknown, not false; the value is derived at settlement, never here.
+  { name: 'is_user_input', type: 'BOOLEAN', nullable: true },
   { name: 'agent_id', type: 'STRING', nullable: true },
   { name: 'parent_thread_id', type: 'STRING', nullable: true },
   { name: 'message_id', type: 'STRING', nullable: false },
   { name: 'previous_message_id', type: 'JSON', nullable: true },
   { name: 'provider_uuid', type: 'STRING', nullable: true },
   { name: 'parent_uuid', type: 'STRING', nullable: true },
-  { name: 'logical_parent_uuid', type: 'STRING', nullable: true },
   { name: 'source_tool_assistant_uuid', type: 'STRING', nullable: true },
   { name: 'request_id', type: 'STRING', nullable: true },
   { name: 'prompt_id', type: 'STRING', nullable: true },
@@ -88,7 +90,6 @@ export const AI_GATEWAY_MESSAGE_COLUMNS = Object.freeze([
   { name: 'caller_type', type: 'STRING', nullable: true },
   { name: 'tool_result_for', type: 'STRING', nullable: true },
   { name: 'thinking_signature', type: 'STRING', nullable: true },
-  { name: 'attachment_type', type: 'STRING', nullable: true },
   { name: 'hook_event', type: 'STRING', nullable: true },
   { name: 'is_error', type: 'BOOLEAN', nullable: true },
   { name: 'is_compact_summary', type: 'BOOLEAN', nullable: true },
@@ -1165,20 +1166,19 @@ function expandMessageParts(ctx) {
     is_sidechain: typeof ctx.message.is_sidechain === 'boolean'
       ? ctx.message.is_sidechain
       : ctx.projection.is_sidechain,
+    is_user_input: typeof ctx.message.is_user_input === 'boolean' ? ctx.message.is_user_input : undefined,
     agent_id: stringValue(ctx.message.agent_id) ?? stringValue(ctx.projection.agent_id),
     parent_thread_id: stringValue(ctx.message.parent_thread_id) ?? stringValue(ctx.projection.parent_thread_id),
     message_id: ctx.identity.messageId,
     previous_message_id: ctx.identity.previousMessageId,
     provider_uuid: stringValue(ctx.message.provider_uuid),
     parent_uuid: stringValue(ctx.message.parent_uuid),
-    logical_parent_uuid: stringValue(ctx.message.logical_parent_uuid),
     source_tool_assistant_uuid: stringValue(ctx.message.source_tool_assistant_uuid),
     request_id: stringValue(ctx.message.request_id) ?? ctx.projection.request_id,
     prompt_id: stringValue(ctx.message.prompt_id) ?? ctx.projection.prompt_id,
     message_index: ctx.messageIndex,
     message_created_at: messageCreatedAt,
     role: ctx.role,
-    attachment_type: stringValue(ctx.message.attachment_type),
     hook_event: stringValue(ctx.message.hook_event),
     is_compact_summary: typeof ctx.message.is_compact_summary === 'boolean'
       ? ctx.message.is_compact_summary
@@ -1198,6 +1198,8 @@ function expandMessageParts(ctx) {
       //   part id is the canonical dedupe identity across live and replay
       part_id: stringValue(block.part_id) ?? `${ctx.identity.messageId}#${partIndex}`,
       part_index: partIndex,
+      // @ref LLP 0642#others [implements]: a part the adapter marks itself overrides its message, for a client that flags harness text part by part
+      ...(typeof block.is_user_input === 'boolean' ? { is_user_input: block.is_user_input } : {}),
       part_type: partType,
       provider_type: stringValue(ctx.message.provider_type),
       provider_subtype: stringValue(ctx.message.provider_subtype) ?? blockType,

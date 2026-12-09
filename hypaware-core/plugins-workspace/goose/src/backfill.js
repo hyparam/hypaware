@@ -13,7 +13,7 @@
  * @ref LLP 0570#backfill [implements]: scope is the non-hidden sessions whose
  *   `updated_at` falls in the window, or every non-hidden session when unset.
  *
- * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  * @import { GooseRunnerHolder, GooseSessionRow, GooseWatermarkState } from './types.js'
  */
@@ -91,7 +91,7 @@ export function createGooseBackfillProvider(opts) {
  * @param {BackfillRunContext} ctx
  * @param {Parameters<typeof createGooseBackfillProvider>[0]} opts
  * @param {UsagePolicyResolver} resolver
- * @returns {AsyncGenerator<BackfillItem>}
+ * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runGooseBackfill(ctx, opts, resolver) {
   const log = ctx.log
@@ -177,8 +177,10 @@ async function* runGooseBackfill(ctx, opts, resolver) {
     const windowed = filterByWindow(keyed, window)
     sessionsSkippedWindow = sessions.length - windowed.length
 
+    let listedDone = 0
     for (const { session: listed } of windowed) {
       if (ctx.signal?.aborted) break
+      yield { type: 'event', event: 'progress', attributes: { files_done: listedDone++, files_total: windowed.length } }
       if (isExcluded(opts.ignoredSessions, listed.id)) {
         // Not projected, and its watermark entry does not advance, so the
         // next sweep after `session unignore` recovers a change made meanwhile.
@@ -225,7 +227,7 @@ async function* runGooseBackfill(ctx, opts, resolver) {
         })
         if (item) {
           sessionsProjected += 1
-          log.info('goose.backfill.session_projected', {
+          log.debug('goose.backfill.session_projected', {
             component: COMPONENT,
             operation: 'backfill.project',
             session_id: listed.id,

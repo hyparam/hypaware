@@ -51,6 +51,7 @@ export function createNanoclawBackfillProvider(opts, health) {
           if (ctx.signal?.aborted) return
           const source = files[(start + i) % files.length]
           nextFile = source.file
+          yield { type: 'event', event: 'progress', attributes: { files_done: i, files_total: files.length, source_path: source.file } }
           try {
             await containedPath(root, source.group.cwd)
             await containedPath(root, source.file)

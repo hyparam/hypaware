@@ -6,6 +6,7 @@ import path from 'node:path'
 import { Attr, getLogger, withSpan } from '../../observability/index.js'
 import { readObservabilityEnv } from '../../observability/env.js'
 import { configRecordsPickAnswer, defaultConfigPath, prepareLocalConfigWrite } from '../../config/schema.js'
+import { enablePlugins } from '../../config/local_plugin_selection.js'
 import { isPromptBackError, isPromptCancelledError } from '../tui/runtime.js'
 import { joinNames } from './express.js'
 import { seedHostedCodexPicks, HOSTED_CODEX_PICKS } from './codex_cloud.js'
@@ -51,13 +52,7 @@ export const GITHUB_COLLECTION_PLUGINS = ['@hypaware/context-graph', '@hypaware/
  * @ref LLP 0462#parity [implements]: flags and the attended offer share GitHub activation
  */
 export function enableGithubCollection(config, locked) {
-  const plugins = config.plugins ??= []
-  for (const name of GITHUB_COLLECTION_PLUGINS) {
-    if (locked?.has(name)) continue
-    const existing = plugins.find((plugin) => plugin.name === name)
-    if (!existing) plugins.push({ name })
-    else if (existing.enabled === false) existing.enabled = true
-  }
+  enablePlugins(config, GITHUB_COLLECTION_PLUGINS, locked)
 }
 
 /**

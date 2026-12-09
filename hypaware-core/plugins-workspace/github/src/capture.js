@@ -82,7 +82,8 @@ export async function resolveRepos(config, client, log, observedRepos) {
  *   - `poll` starts from the persisted cursor (incremental).
  *
  * Per-repo errors are caught and recorded, not thrown, so one bad repo never
- * kills a whole tick. The caller persists `cursors` after this resolves.
+ * kills a whole tick; neither does an inventory that fails to resolve, which
+ * returns `unresolvedInventory` with one `(inventory)` error. The caller persists `cursors` after this resolves.
  *
  * @param {object} args
  * @param {GithubClient} args.client
@@ -98,7 +99,7 @@ export async function resolveRepos(config, client, log, observedRepos) {
  *   not one repository: the result comes back `cancelled`, with the cursors
  *   holding only progress whose rows landed and `next_repo` still naming the
  *   repository it stopped in
- * @returns {Promise<{ repos: number, visited: number, events: number, requests: number, pending: boolean, cancelled?: boolean, errors: Array<{ repo: string, error: string }> }>} `repos` is the inventory this tick selected (after
+ * @returns {Promise<{ repos: number, visited: number, events: number, requests: number, pending: boolean, cancelled?: boolean, unresolvedInventory?: boolean, errors: Array<{ repo: string, error: string }> }>} `repos` is the inventory this tick selected (after
  *   `ignore[]` and any `only` narrowing); `visited` is how many of them the request
  *   budget let it reach. It is fewer only when the budget ran out before a repository
  *   the tick had not started: a budget spent inside the last one still reaches them
@@ -121,8 +122,23 @@ export async function captureRepos({ client, config, cursors, append, log, mode,
   try {
     inventory = mode === 'backfill' && only?.length ? [] : await resolveRepos(config, client, log, observedRepos)
   } catch (err) {
-    if (!cancellation(err)) throw err
-    return { repos: 0, visited: 0, events: 0, requests: 0, pending: false, cancelled: true, errors: [] }
+    if (cancellation(err)) return { repos: 0, visited: 0, events: 0, requests: 0, pending: false, cancelled: true, errors: [] }
+    // An `all_visible` enumeration that failed (a refused foreign Link, a 401,
+    // a 5xx) leaves no repository set, and escaping here would abort the tick
+    // the per-repo isolation below exists to keep alive. Report it the way the
+    // tick reports an unresolved `session_repos` inventory: one captured
+    // failure, nothing captured, and the recorded backlog verdict as `pending`,
+    // because a tick that sized nothing cannot retire saved work. The next tick
+    // enumerates again.
+    // @ref LLP 0438#readers [implements]: an inventory that never resolved reports the recorded verdict, not a fresh false
+    const message = errMessage(err)
+    const kind = /** @type {{ hypErrorKind?: string }} */ (err)?.hypErrorKind
+    log.error('github.inventory_resolve_failed', {
+      mode: config.inventory ?? 'session_repos',
+      error: message,
+      ...(kind ? { error_kind: kind } : {}),
+    })
+    return { repos: 0, visited: 0, events: 0, requests: 0, pending: cursors.pending === true, unresolvedInventory: true, errors: [{ repo: '(inventory)', error: message }] }
   }
   let repos = [...new Set([...inventory, ...imports])].sort()
   // A positional `hyp github backfill owner/repo` narrows this one invocation.
@@ -700,7 +716,10 @@ function commitFileRow(repo, c, path) {
 function commentRow(repo, c, prNumbers) {
   const number = numberFromIssueUrl(c.issue_url)
   if (number == null) return null
-  const onPr = prNumbers.has(number)
+  // The set holds the pulls this capture has sighted, which is not every pull:
+  // a comment can land after the passes that would have sighted its pull, and
+  // its type is never revisited. The comment's own web link says which it is on.
+  const onPr = prNumbers.has(number) || (typeof c.html_url === 'string' && /\/pull\/\d+(?:$|[?#])/.test(c.html_url))
   return base(onPr ? 'pull_request_comment' : 'issue_comment', commentEventId(c), repo, {
     actor_login: loginOf(c.user),
     actor_type: typeOf(c.user),

@@ -672,6 +672,18 @@ export async function run({ harness, expect }) {
         return byClient.has('claude') && byClient.has('codex')
       }
     )
+    // The claude attach records the environment it ran in, so a capture that
+    // later records nothing can be traced to a managed-settings file or a
+    // shell override without asking the user.
+    const envLogs = logs.filter(
+      (/** @type {any} */ l) => l?.body === 'client.attach.environment' && l.attributes?.hyp_client === 'claude'
+    )
+    expect.that(
+      'logs: client.attach.environment recorded for claude with its routing flags',
+      envLogs,
+      (rows) => rows.length >= 1 && typeof rows[0].attributes?.anthropic_base_url_set === 'boolean' &&
+        typeof rows[0].attributes?.managed_settings_present === 'boolean'
+    )
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome

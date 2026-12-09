@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
+import { deriveIsUserInput } from '../../hypaware-core/plugins-workspace/ai-gateway/src/is_user_input.js'
 import { createNanoclawBackfillProvider, writeGuards } from '../../hypaware-core/plugins-workspace/nanoclaw/src/backfill.js'
 import { readGroups, discoverFiles, discoverNanoclawRoots, readTranscript, projectTranscript, MAX_FILE_BYTES } from '../../hypaware-core/plugins-workspace/nanoclaw/src/transcripts.js'
 import { validateNanoclawConfig } from '../../hypaware-core/plugins-workspace/nanoclaw/src/config.js'
@@ -39,7 +40,7 @@ async function setup(t) {
 /** @param {any} provider @param {any} [extra] */
 async function collect(provider, extra = {}) {
   const items = []
-  for await (const item of provider.run({ log: silent, env: {}, itemsFailed: 0, ...extra })) items.push(item)
+  for await (const item of provider.run({ log: silent, env: {}, itemsFailed: 0, ...extra })) { if (item.type === 'event' && item.event === 'progress') continue; items.push(item) }
   return items
 }
 /** @param {any[]} items */
@@ -55,6 +56,15 @@ test('NanoClaw uses native Claude tools, IDs and one usage carrier per API respo
   assert.ok(result.some(r => r.part_type === 'tool_result' && r.tool_call_id === 'nc-tool'))
   assert.equal(result.reduce((sum, r) => sum + Number(/** @type {any} */ (r.attributes)?.usage?.input_tokens ?? 0), 0), 6)
   assert.ok(result.every(r => /** @type {any} */ (r.attributes)?.nanoclaw?.agent_group_id === 'group-1'))
+})
+
+test('NanoClaw prompts are decided by the Claude Code markers on their transcript lines', async t => {
+  const { provider, file } = await setup(t)
+  const line = (/** @type {string} */ uuid, /** @type {Record<string, unknown>} */ marker) => JSON.stringify({ type: 'user', uuid, sessionId: 'nc-marked',
+    timestamp: '2026-10-21T10:00:00Z', message: { role: 'user', content: uuid }, ...marker }) + '\n'
+  await fs.writeFile(file, line('sent', { origin: { kind: 'human' }, promptSource: 'sdk' }) + line('notified', { origin: { kind: 'task-notification' } }) + line('unmarked', {}))
+  const result = rows(await collect(provider))
+  assert.deepEqual(result.map(r => [r.message_id, deriveIsUserInput(r)]), [['sent', true], ['notified', false], ['unmarked', null]])
 })
 
 test('NanoClaw windows keep native positions; rotation preserves identity and subagent files are found', async t => {

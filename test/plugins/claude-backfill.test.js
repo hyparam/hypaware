@@ -577,6 +577,27 @@ test('a scheduled pass the runner could not write re-reads the file next tick', 
   }
 })
 
+test('the runner hands per-file import progress to the caller', async () => {
+  const env = await stageEnv()
+  try {
+    await writeTranscript(env, 'repo-a', 'sess-1', conversationRows('sess-1'))
+    await writeTranscript(env, 'repo-b', 'sess-2', conversationRows('sess-2'))
+    const provider = createClaudeBackfillProvider({ homeDir: env.homeDir, stateFile: env.stateFile, deriveRepo: async () => ({}) })
+    const runner = stageRunner(env, provider)
+    runner.materializers.register(aiGatewayBackfillMaterializer())
+    /** @type {Array<{ done: number, total: number }>} */
+    const seen = []
+    const result = await runBackfillProvider({
+      ctx: runner.ctx, provider: 'claude', dryRun: true, onProgress: (p) => { seen.push(p) },
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.scanned, 2)
+    assert.deepEqual(seen, [{ done: 0, total: 2 }, { done: 1, total: 2 }])
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('fixture transcript projects into canonical ai_gateway_messages rows', async () => {
   const env = await stageEnv()
   try {
@@ -1305,10 +1326,16 @@ test('derivation is memoized per cwd across sessions', async () => {
         return { git_remote: `remote-for:${cwd}` }
       },
     })
-    const items = await collectItems(provider.run(runContext().ctx))
+    const { ctx, entries } = runContext()
+    const items = await collectItems(provider.run(ctx))
     assert.equal(items.length, 3)
     // Two distinct cwds → exactly two derivations despite three sessions.
     assert.deepEqual(derivedFor.sort(), ['/repo/one', '/repo/two'])
+    // The summary line counts them, so a history that is slow because it
+    // spans many folders says so in the log.
+    const done = entries.find((entry) => entry.message === 'claude.backfill.scan_complete')
+    assert.equal(done?.fields?.repo_probes, 2)
+    assert.equal(typeof done?.fields?.repo_probe_ms, 'number')
 
     const byCwd = new Map(items.map((i) => [value(i).cwd, value(i).git_remote]))
     assert.equal(byCwd.get('/repo/one'), 'remote-for:/repo/one')

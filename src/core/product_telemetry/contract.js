@@ -31,6 +31,7 @@ export const COMMANDS = Object.freeze([
   'backfill list',
   'bitbucket',
   'bitbucket backfill',
+  'bitbucket connect',
   'bitbucket login',
   'bitbucket logout',
   'bitbucket status',

@@ -280,6 +280,10 @@ export async function projectCrushSession(args) {
       }
       if (model && part.role === 'assistant') projected.model = model
       if (provider) projected.provider = provider
+      // Sub-agent reports left the user role above, so what a user row still holds
+      // is the prompt, written by the parent agent in a task session, or a `!` run.
+      // @ref LLP 0642#others [implements]: the part type and `parent_session_id` decide, never the text
+      if (part.role === 'user') projected.is_user_input = !part.shell && !session.parent_session_id
       /** @type {JsonObject} */
       const crush = part.crush ?? {}
       if (part.shell) crush.user_shell = true

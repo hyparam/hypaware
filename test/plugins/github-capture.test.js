@@ -107,6 +107,8 @@ test('captures the full taxonomy with correct discrimination + linkage', async (
         comments: [
           { id: 10, created_at: TS, user: { login: 'Dave' }, issue_url: 'https://api.github.com/repos/o/r/issues/1' },
           { id: 11, created_at: TS, user: { login: 'Eve' }, issue_url: 'https://api.github.com/repos/o/r/issues/2' },
+          // On a pull no pass sighted: typed by its own web link.
+          { id: 12, created_at: TS, user: { login: 'Eve' }, issue_url: 'https://api.github.com/repos/o/r/issues/7', html_url: 'https://github.com/o/r/pull/7#issuecomment-12' },
         ],
       },
     },
@@ -145,8 +147,7 @@ test('captures the full taxonomy with correct discrimination + linkage', async (
   // Comment discrimination: #1 is an issue, #2 is a PR.
   assert.equal(byType.issue_comment?.length, 1)
   assert.equal(byType.issue_comment[0].number, 1)
-  assert.equal(byType.pull_request_comment?.length, 1)
-  assert.equal(byType.pull_request_comment[0].number, 2)
+  assert.deepEqual(byType.pull_request_comment?.map((/** @type {any} */ r) => r.number), [2, 7])
 })
 
 test('every captured row carries the full column shape and an event_id', async () => {
@@ -1471,4 +1472,49 @@ test('an item re-listed at the phase watermark second still claims its place in 
     [3],
     'one issue, one row, across both ticks',
   )
+})
+
+// hyparam/hypaware#1298: a tick whose `all_visible` enumeration failed sized
+// nothing, so it neither records a fresh verdict nor reads one as cleared, and
+// the commands still fail loudly on it.
+// @ref LLP 0438#readers [tests]: an unresolved inventory reports the recorded verdict
+test('a failed all_visible enumeration keeps the recorded backlog verdict and hyp github sync still fails', async (t) => {
+  for (const saved of [true, undefined]) {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hypaware-github-enum-failed-'))
+    t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }))
+    await writeCursors(stateDir, { schema_version: 1, repos: { 'acme/one': { work: { mode: 'poll', phase: 'issues' } } }, ...(saved ? { pending: true } : {}) })
+    /** @type {string[]} */
+    const errors = []
+    setGithubRuntime(/** @type {any} */ ({
+      stateDir,
+      graph: emptyGraph,
+      config: cfg({ inventory: 'all_visible' }),
+      observedRepos: { async list() { throw new Error('all_visible never reads session evidence') } },
+      clientFactory: () => ({
+        async listViewerRepos() { throw Object.assign(new Error('GitHub API returned HTTP 401'), { hypErrorKind: 'github_api_error', status: 401 }) },
+      }),
+      storage: {
+        cacheTablePath() { return '/cache/github_events' },
+        async appendRows() { throw new Error('an unresolved inventory must not append') },
+      },
+      log: { info() {}, error(/** @type {string} */ name) { errors.push(name) } },
+    }))
+    let out = ''
+    let err = ''
+    const ctx = /** @type {any} */ ({
+      stdout: { write(/** @type {string} */ chunk) { out += chunk } },
+      stderr: { write(/** @type {string} */ chunk) { err += chunk } },
+    })
+
+    const code = await runGithubSync([], ctx)
+
+    assert.equal(code, 1, 'an auth failure still fails the command')
+    assert.match(err, /\(inventory\).*HTTP 401/)
+    assert.match(out, /github sync: 0 event\(s\) across 0 repo\(s\)/)
+    assert.equal(saved ? /bounded work remains/.test(out) : /bounded work remains/.test(out), Boolean(saved), 'pending is the recorded verdict')
+    assert.deepEqual(errors, ['github.inventory_resolve_failed'])
+    const after = await readCursors(stateDir)
+    assert.equal(after.pending, saved, 'the tick sized nothing, so the verdict on disk is left as it was')
+    assert.deepEqual(after.repos['acme/one'].work, { mode: 'poll', phase: 'issues' }, 'saved work is kept for the next tick')
+  }
 })

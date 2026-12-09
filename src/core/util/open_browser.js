@@ -3,6 +3,8 @@
 import { spawn } from 'node:child_process'
 import process from 'node:process'
 
+import { Attr, getLogger } from '../observability/index.js'
+
 /**
  * Spawn the platform browser opener for `url`, detached, so the login flow
  * does not hold the opener process. Returns whether an opener was found; the
@@ -19,6 +21,10 @@ export function openBrowser(url, opts = {}) {
   const spawnImpl = opts.spawnImpl ?? spawn
   const opener = openerFor(platform)
   if (!opener) return false
+  const log = getLogger('browser')
+  // The opener's name and its outcome only: never the URL, whose query can
+  // carry login state.
+  const base = { [Attr.COMPONENT]: 'browser', [Attr.OPERATION]: 'browser.open', opener: opener.command }
   try {
     const child = spawnImpl(opener.command, [...opener.args, url], {
       detached: true,
@@ -29,10 +35,33 @@ export function openBrowser(url, opts = {}) {
     // an uncaught exception that crashes the process. Swallow it: the printed
     // URL and the poll timeout are the real backstops (LLP 0058 D8). The
     // boolean return is therefore best-effort, not a guarantee it opened.
-    if (child && typeof child.on === 'function') child.on('error', () => {})
+    // Logged, though, along with an opener that ran and failed (`xdg-open`
+    // with no display exits non-zero), so a "the browser never opened" report
+    // can be told apart from one that did.
+    if (child && typeof child.on === 'function') {
+      child.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
+        log.warn('browser.open_failed', { ...base, [Attr.STATUS]: 'failed', [Attr.ERROR_KIND]: err?.code ?? 'spawn_error' })
+      })
+      child.on('exit', (/** @type {number | null} */ code, /** @type {string | null} */ signal) => {
+        if (code === 0) return
+        log.warn('browser.open_failed', {
+          ...base,
+          [Attr.STATUS]: 'failed',
+          [Attr.ERROR_KIND]: signal ? 'opener_signaled' : 'opener_exit_nonzero',
+          ...(code !== null ? { exit_code: code } : {}),
+          ...(signal ? { signal } : {}),
+        })
+      })
+    }
     if (child && typeof child.unref === 'function') child.unref()
+    log.info('browser.open_spawned', { ...base, [Attr.STATUS]: 'ok' })
     return true
-  } catch {
+  } catch (err) {
+    log.warn('browser.open_failed', {
+      ...base,
+      [Attr.STATUS]: 'failed',
+      [Attr.ERROR_KIND]: /** @type {NodeJS.ErrnoException} */ (err)?.code ?? 'spawn_threw',
+    })
     return false
   }
 }

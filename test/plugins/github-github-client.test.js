@@ -20,6 +20,16 @@ test('API redirects are refused and malformed response bodies never appear in er
   await assert.rejects(client.listViewerRepos(), /response was unreadable or timed out/)
 })
 
+test('an empty repository (409 on commits) lists as no commits, and any other 409 still fails', async () => {
+  const client = createGithubClient({ tokenEnv: 'GITHUB_TOKEN', env: { GITHUB_TOKEN: 'secret' }, log: silentLog,
+    async fetchImpl() {
+      return new Response('{"message":"Git Repository is empty."}', { status: 409 })
+    },
+  })
+  assert.deepEqual(await client.listCommitsPage('o', 'empty', undefined, undefined), { items: [], next: null })
+  await assert.rejects(client.listIssuesPage('o', 'empty', undefined, undefined), /GitHub API 409 for GET/)
+})
+
 test('a refused redirect reports its status and hint without the Location target', async () => {
   /** @type {string[]} */
   const urls = []
@@ -431,7 +441,12 @@ test('a Link header whose url carries a comma still yields the next page', async
   assert.match(urls[1], /page=2$/)
 })
 
-test('a commit whose file list hits the API cap is reported as truncated', async () => {
+/**
+ * A client whose single-commit resource answers like GitHub's: 300 files a
+ * page, with a `rel="next"` link while `lastPage` is not reached.
+ * @param {number} lastPage
+ */
+function commitFilesClient(lastPage) {
   /** @type {Array<{ name: string, attrs: any }>} */
   const warns = []
   /** @type {string[]} */
@@ -443,19 +458,47 @@ test('a commit whose file list hits the API cap is reported as truncated', async
     log: /** @type {any} */ ({ info() {}, warn(name, attrs) { warns.push({ name, attrs }) }, error() {} }),
     async fetchImpl(input) {
       urls.push(String(input))
-      const files = Array.from({ length: 300 }, (_, i) => ({ filename: `src/f${i}.js` }))
-      return new Response(JSON.stringify({ files }), { status: 200, headers: { 'content-type': 'application/json' } })
+      const n = Number(new URL(String(input)).searchParams.get('page') ?? '1')
+      const files = Array.from({ length: 300 }, (_, i) => ({ filename: `src/p${n}/f${i}.js` }))
+      /** @type {Record<string, string>} */
+      const headers = { 'content-type': 'application/json' }
+      if (n < lastPage) headers.link = `<https://api.github.test/repositories/1/commits/${'a'.repeat(40)}?page=${n + 1}>; rel="next"`
+      return new Response(JSON.stringify({ files }), { status: 200, headers })
     },
   })
+  return { client, warns, urls }
+}
 
+test('a full page of commit files with a next link is not reported as truncated, and the next page is followed', async () => {
+  const { client, warns, urls } = commitFilesClient(2)
+  const first = await client.listCommitFilesPage('o', 'r', 'a'.repeat(40))
+  assert.equal(first.items.length, 300)
+  assert.match(String(first.next), /page=2$/)
+  const second = await client.listCommitFilesPage('o', 'r', 'a'.repeat(40), first.next ?? undefined)
+  assert.equal(second.items.length, 300)
+  assert.equal(second.next, null)
+  // 600 files, all captured: a full last page below GitHub's 3,000 cap is complete.
+  assert.deepEqual(warns, [])
+  // `per_page` is not sent: GitHub pages this resource 300 files at a time.
+  assert.doesNotMatch(urls[0], /per_page/)
+})
+
+test('a commit with exactly 300 files is not reported as truncated', async () => {
+  const { client, warns } = commitFilesClient(1)
   const page = await client.listCommitFilesPage('o', 'r', 'a'.repeat(40))
   assert.equal(page.items.length, 300)
   assert.equal(page.next, null)
+  assert.deepEqual(warns, [])
+})
+
+test('a commit whose files reach GitHub\'s 3,000 cap is reported as truncated', async () => {
+  const { client, warns } = commitFilesClient(10)
+  const last = await client.listCommitFilesPage('o', 'r', 'a'.repeat(40), `https://api.github.test/repositories/1/commits/${'a'.repeat(40)}?page=10`)
+  assert.equal(last.items.length, 300)
+  assert.equal(last.next, null)
   assert.equal(warns.length, 1)
   assert.equal(warns[0].name, 'github.listing_truncated')
-  assert.equal(warns[0].attrs.label, 'commits/files')
-  // `per_page` is not a parameter of the single-commit resource, so it is not sent.
-  assert.doesNotMatch(urls[0], /per_page/)
+  assert.deepEqual(warns[0].attrs, { label: 'commits/files', max_files: 3000 })
 })
 
 test('a cross-origin Link header next page is refused, not fetched with the token', async () => {
@@ -680,4 +723,59 @@ test('a foreign Link header is refused on the response that carried it, so it ne
     return true
   })
   assert.equal(fetches, 1, 'only the page that carried the header is requested')
+})
+
+// hyparam/hypaware#1298: an `all_visible` enumeration that fails, for any
+// reason, no longer escapes `captureRepos` and aborts the tick. It is one
+// recorded `(inventory)` failure, nothing is captured, and a foreign origin is
+// still refused before any request reaches it.
+test('a failed all_visible enumeration is recorded, not thrown, and a foreign Link is still never followed', async (t) => {
+  /** @type {string[]} */
+  const foreignRequests = []
+  const foreign = http.createServer((req, res) => {
+    foreignRequests.push(`${req.url} auth=${req.headers.authorization ? 'sent' : 'none'}`)
+    res.end('[]')
+  })
+  await new Promise((resolve) => foreign.listen(0, '127.0.0.1', () => resolve(undefined)))
+  t.after(() => new Promise((resolve) => { foreign.closeAllConnections(); foreign.close(() => resolve(undefined)) }))
+  const foreignPort = /** @type {import('node:net').AddressInfo} */ (foreign.address()).port
+
+  /** @type {Array<[string, (res: http.ServerResponse) => void, string]>} */
+  const cases = [
+    ['a foreign Link', (res) => sendJson(res, [{ full_name: 'acme/one' }], { link: `<http://127.0.0.1:${foreignPort}/user/repos?page=2>; rel="next"` }), 'github_foreign_origin'],
+    ['a 401', (res) => { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"message":"Bad credentials"}') }, 'github_api_error'],
+    ['a 500', (res) => { res.writeHead(500); res.end('oops') }, 'github_api_error'],
+  ]
+  for (const [label, answer, expectedKind] of cases) {
+    const api = await loopbackApi((req, res) => {
+      if (String(req.url).startsWith('/user/repos')) answer(res)
+      else { res.writeHead(404); res.end() }
+    })
+    try {
+      /** @type {Array<{ name: string, attrs: any }>} */
+      const logged = []
+      /** @type {Record<string, unknown>[]} */
+      const rows = []
+      const result = await captureRepos({
+        client: api.client,
+        config: { ignore: [], token_env: 'GITHUB_TOKEN', poll_interval: '24h', inventory: 'all_visible' },
+        cursors: { schema_version: 1, repos: {} },
+        append: async (batch) => { rows.push(...batch) },
+        log: { ...silentLog, error: (name, attrs) => logged.push({ name, attrs }) },
+        mode: 'poll',
+      })
+      assert.equal(result.repos, 0, label)
+      assert.equal(result.events, 0, label)
+      assert.equal(result.unresolvedInventory, true, label)
+      assert.deepEqual(result.errors.map((e) => e.repo), ['(inventory)'], label)
+      assert.equal(rows.length, 0, `${label}: nothing captured`)
+      assert.equal(logged[0]?.name, 'github.inventory_resolve_failed', label)
+      assert.equal(logged[0]?.attrs.mode, 'all_visible', label)
+      assert.equal(logged[0]?.attrs.error_kind, expectedKind, label)
+      assert.doesNotMatch(JSON.stringify(logged), /secret/, `${label}: the token is never logged`)
+    } finally {
+      await api.close()
+    }
+  }
+  assert.deepEqual(foreignRequests, [], 'the foreign origin receives no request, so never the token')
 })

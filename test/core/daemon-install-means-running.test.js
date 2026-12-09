@@ -15,6 +15,7 @@ import { DAEMON_STOP_TIMEOUT_MS } from '../../src/core/daemon/service_ops.js'
 import { runDaemonStop, runDaemonUninstall } from '../../src/core/commands/daemon.js'
 import { clearStalePidFile, processIsAlive, writePidFile } from '../../src/core/daemon/pid.js'
 import { pidFilePath, processingStateRoot } from '../../src/core/runtime/paths.js'
+import { unissuedPid } from '../helpers/unissued_pid.js'
 
 /** @import { CommandRunContext } from '../../hypaware-plugin-kernel-types.js' */
 
@@ -679,7 +680,7 @@ test('a service stop clears the pid file a hard-killed daemon left behind', asyn
   try {
     const staged = await stageServiceDaemon(home)
     hardKilled(staged.systemctl)
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     stageAbandonedPidFile(staged.stateRoot, deadPid)
 
@@ -749,7 +750,7 @@ test('a service stop clears the processing pid file a hard-killed daemon left be
   try {
     const staged = await stageServiceDaemon(home)
     hardKilled(staged.systemctl)
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     const processingRoot = processingStateRoot(staged.stateRoot)
     stageAbandonedPidFile(processingRoot, deadPid)
@@ -915,7 +916,7 @@ test('an uninstall clears both stale pid files the torn-down daemon left behind'
   const home = tmpHome('uninstall-stale-pid')
   try {
     const staged = await stageServiceDaemon(home)
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     const processingRoot = processingStateRoot(staged.stateRoot)
     stageAbandonedPidFile(staged.stateRoot, deadPid)
@@ -1007,7 +1008,7 @@ test('a gateway pid file that cannot be removed fails neither the uninstall nor 
   if (process.getuid?.() === 0) {
     return t.skip('root ignores the directory mode, so the unlink cannot be made to fail')
   }
-  const deadPid = 999999
+  const deadPid = unissuedPid()
   const processingRoot = processingStateRoot(staged.stateRoot)
   stageAbandonedPidFile(staged.stateRoot, deadPid)
   stageAbandonedPidFile(processingRoot, deadPid)
@@ -1035,7 +1036,7 @@ test('the stale clear runs after the service teardown, never before it', async (
   try {
     const staged = await stageServiceDaemon(home)
     const processingRoot = processingStateRoot(staged.stateRoot)
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     stageAbandonedPidFile(staged.stateRoot, deadPid)
     stageAbandonedPidFile(processingRoot, deadPid)
@@ -1080,7 +1081,7 @@ test('a teardown that failed clears nothing, because the respawn policy is still
   const home = tmpHome('uninstall-failed-teardown')
   try {
     const staged = await stageServiceDaemon(home)
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     stageAbandonedPidFile(staged.stateRoot, deadPid)
     stageAbandonedPidFile(processingStateRoot(staged.stateRoot), deadPid)
@@ -1470,7 +1471,7 @@ test('an uninstall that waited out a late unload clears the pid files launchd st
   const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' })
   t.after(() => live.kill('SIGKILL'))
   assert.ok(live.pid, 'the fixture needs a spawned pid, never the runner\'s own')
-  const deadPid = 999999
+  const deadPid = unissuedPid()
   assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
   stageAbandonedPidFile(staged.stateRoot, live.pid)
   stageAbandonedPidFile(processingRoot, live.pid)

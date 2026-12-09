@@ -1,68 +1,103 @@
 // @ts-check
 
-import { runBackfill, runBackfillList } from '../commands/backfill.js'
-import { runRemoteAdd, runRemoteList, runRemoteLogin, runRemoteMint, runRemoteRemove, runRemoteTokens, runRemoteTokensRevoke } from './remote_commands.js'
-import { runRecommendationDelete, runRecommendationGet, runRecommendationList, runRecommendationMark, runRecommendationPublish, runReportDelete, runReportFix, runReportGet, runReportGenerate, runReportList, runReportPublish, runReportSave } from './report_commands.js'
 import { coreUsage } from './command_args.js'
 import { CORE_VERBS } from './core_verbs.js'
 import { verbToCommand } from './verb_command.js'
 import { makeGroupCommand } from './group_help.js'
-import { runClientStatus, runStatus } from '../commands/status.js'
-import {
-  runQueryMaintain,
-  runQueryOverview,
-  runQueryRefresh,
-  runQuerySchema,
-  runQueryStatus,
-} from '../commands/query.js'
-import {
-  runPluginDoctor,
-  runPluginInfo,
-  runPluginInstall,
-  runPluginList,
-  runPluginNew,
-  runPluginOutdated,
-  runPluginRemove,
-  runPluginUpdate,
-} from '../commands/plugin.js'
-import { runConfigValidate } from '../commands/config.js'
-import {
-  runDaemonInstall,
-  runDaemonRestart,
-  runDaemonRun,
-  runDaemonStart,
-  runDaemonStatus,
-  runDaemonStop,
-  runDaemonUninstall,
-} from '../commands/daemon.js'
-import { runAsk } from '../commands/ask.js'
-import { runUsage } from '../commands/usage.js'
-import { runUpdate } from '../commands/update.js'
-import { runEntrypoint } from '../commands/entrypoint.js'
-import { runMcp } from '../commands/mcp.js'
-import { runSmoke, runVersion } from '../commands/misc.js'
-import { runSinkMaintain } from '../commands/sink.js'
-import { runSync } from '../commands/sync.js'
-import { runInit } from '../commands/init.js'
-import { runJoin, runLeave } from '../commands/central.js'
-import { runGithubConnect } from '../commands/github.js'
-import { runLinearConnect } from '../commands/linear.js'
-import { runPurge } from '../commands/purge.js'
-import {
-  runAttach,
-  runNanoclawDiscover,
-  runDetach,
-  runIgnore,
-  runSkillsInstall,
-  runUnignore,
-} from '../commands/clients.js'
-import { runPolicyClient, runPolicyFolders, runPolicyList, runPolicySet, runPolicyShow, runPolicyUnset } from '../commands/policy.js'
-import { runTelemetry } from '../product_telemetry/commands.js'
 
 /**
  * @import { CommandGroupRegistration, CommandRegistration } from '../../../hypaware-plugin-kernel-types.js'
  * @import { CommandRegistryExtended } from '../../../src/core/cli/types.js'
  */
+
+/**
+ * A command body that imports its module on first run. Registering every core
+ * command must not load every command: one invocation runs one of them, and
+ * the rest (daemon installers, the walkthrough, plugin install) are most of
+ * the CLI's startup cost.
+ *
+ * @template {string} K
+ * @param {() => Promise<Record<K, CommandRegistration['run']>>} load
+ * @param {K} name
+ * @returns {CommandRegistration['run']}
+ */
+function lazy(load, name) {
+  return async (argv, ctx) => (await load())[name](argv, ctx)
+}
+
+const runBackfill = lazy(() => import('../commands/backfill.js'), 'runBackfill')
+const runBackfillList = lazy(() => import('../commands/backfill.js'), 'runBackfillList')
+const runRemoteAdd = lazy(() => import('./remote_commands.js'), 'runRemoteAdd')
+const runRemoteList = lazy(() => import('./remote_commands.js'), 'runRemoteList')
+const runRemoteLogin = lazy(() => import('./remote_commands.js'), 'runRemoteLogin')
+const runRemoteMint = lazy(() => import('./remote_commands.js'), 'runRemoteMint')
+const runRemoteRemove = lazy(() => import('./remote_commands.js'), 'runRemoteRemove')
+const runRemoteTokens = lazy(() => import('./remote_commands.js'), 'runRemoteTokens')
+const runRemoteTokensRevoke = lazy(() => import('./remote_commands.js'), 'runRemoteTokensRevoke')
+const runRecommendationDelete = lazy(() => import('./report_commands.js'), 'runRecommendationDelete')
+const runRecommendationGet = lazy(() => import('./report_commands.js'), 'runRecommendationGet')
+const runRecommendationList = lazy(() => import('./report_commands.js'), 'runRecommendationList')
+const runRecommendationMark = lazy(() => import('./report_commands.js'), 'runRecommendationMark')
+const runRecommendationPublish = lazy(() => import('./report_commands.js'), 'runRecommendationPublish')
+const runReportDelete = lazy(() => import('./report_commands.js'), 'runReportDelete')
+const runReportFix = lazy(() => import('./report_commands.js'), 'runReportFix')
+const runReportGet = lazy(() => import('./report_commands.js'), 'runReportGet')
+const runReportGenerate = lazy(() => import('./report_commands.js'), 'runReportGenerate')
+const runReportList = lazy(() => import('./report_commands.js'), 'runReportList')
+const runReportPublish = lazy(() => import('./report_commands.js'), 'runReportPublish')
+const runReportSave = lazy(() => import('./report_commands.js'), 'runReportSave')
+const runClientStatus = lazy(() => import('../commands/status.js'), 'runClientStatus')
+const runStatus = lazy(() => import('../commands/status.js'), 'runStatus')
+const runQueryMaintain = lazy(() => import('../commands/query.js'), 'runQueryMaintain')
+const runQueryOverview = lazy(() => import('../commands/query.js'), 'runQueryOverview')
+const runQueryRefresh = lazy(() => import('../commands/query.js'), 'runQueryRefresh')
+const runQuerySchema = lazy(() => import('../commands/query.js'), 'runQuerySchema')
+const runQueryStatus = lazy(() => import('../commands/query.js'), 'runQueryStatus')
+const runPluginDoctor = lazy(() => import('../commands/plugin.js'), 'runPluginDoctor')
+const runPluginInfo = lazy(() => import('../commands/plugin.js'), 'runPluginInfo')
+const runPluginInstall = lazy(() => import('../commands/plugin.js'), 'runPluginInstall')
+const runPluginList = lazy(() => import('../commands/plugin.js'), 'runPluginList')
+const runPluginNew = lazy(() => import('../commands/plugin.js'), 'runPluginNew')
+const runPluginOutdated = lazy(() => import('../commands/plugin.js'), 'runPluginOutdated')
+const runPluginRemove = lazy(() => import('../commands/plugin.js'), 'runPluginRemove')
+const runPluginUpdate = lazy(() => import('../commands/plugin.js'), 'runPluginUpdate')
+const runConfigValidate = lazy(() => import('../commands/config.js'), 'runConfigValidate')
+const runDaemonInstall = lazy(() => import('../commands/daemon.js'), 'runDaemonInstall')
+const runDaemonRestart = lazy(() => import('../commands/daemon.js'), 'runDaemonRestart')
+const runDaemonRun = lazy(() => import('../commands/daemon.js'), 'runDaemonRun')
+const runDaemonStart = lazy(() => import('../commands/daemon.js'), 'runDaemonStart')
+const runDaemonStatus = lazy(() => import('../commands/daemon.js'), 'runDaemonStatus')
+const runDaemonStop = lazy(() => import('../commands/daemon.js'), 'runDaemonStop')
+const runDaemonUninstall = lazy(() => import('../commands/daemon.js'), 'runDaemonUninstall')
+const runAsk = lazy(() => import('../commands/ask.js'), 'runAsk')
+const runUsage = lazy(() => import('../commands/usage.js'), 'runUsage')
+const runUpdate = lazy(() => import('../commands/update.js'), 'runUpdate')
+const runEntrypoint = lazy(() => import('../commands/entrypoint.js'), 'runEntrypoint')
+const runMcp = lazy(() => import('../commands/mcp.js'), 'runMcp')
+const runSmoke = lazy(() => import('../commands/misc.js'), 'runSmoke')
+const runVersion = lazy(() => import('../commands/misc.js'), 'runVersion')
+const runSinkMaintain = lazy(() => import('../commands/sink.js'), 'runSinkMaintain')
+const runSync = lazy(() => import('../commands/sync.js'), 'runSync')
+const runInit = lazy(() => import('../commands/init.js'), 'runInit')
+const runJoin = lazy(() => import('../commands/central.js'), 'runJoin')
+const runLeave = lazy(() => import('../commands/central.js'), 'runLeave')
+const runBitbucketConnect = lazy(() => import('../commands/bitbucket.js'), 'runBitbucketConnect')
+const runGithubConnect = lazy(() => import('../commands/github.js'), 'runGithubConnect')
+const runLinearConnect = lazy(() => import('../commands/linear.js'), 'runLinearConnect')
+const runPurge = lazy(() => import('../commands/purge.js'), 'runPurge')
+const runAttach = lazy(() => import('../commands/clients.js'), 'runAttach')
+const runNanoclawDiscover = lazy(() => import('../commands/clients.js'), 'runNanoclawDiscover')
+const runDetach = lazy(() => import('../commands/clients.js'), 'runDetach')
+const runIgnore = lazy(() => import('../commands/clients.js'), 'runIgnore')
+const runSkillsInstall = lazy(() => import('../commands/clients.js'), 'runSkillsInstall')
+const runUnignore = lazy(() => import('../commands/clients.js'), 'runUnignore')
+const runPolicyClient = lazy(() => import('../commands/policy.js'), 'runPolicyClient')
+const runPolicyFolders = lazy(() => import('../commands/policy.js'), 'runPolicyFolders')
+const runPolicyList = lazy(() => import('../commands/policy.js'), 'runPolicyList')
+const runPolicySet = lazy(() => import('../commands/policy.js'), 'runPolicySet')
+const runPolicyShow = lazy(() => import('../commands/policy.js'), 'runPolicyShow')
+const runPolicyUnset = lazy(() => import('../commands/policy.js'), 'runPolicyUnset')
+const runTelemetry = lazy(() => import('../product_telemetry/commands.js'), 'runTelemetry')
 
 /**
  * Register the V1 core command set onto the supplied registry. These
@@ -120,6 +155,10 @@ const CORE_COMMAND_GROUPS = [
   {
     name: 'github',
     summary: 'Connect GitHub and collect repository activity',
+  },
+  {
+    name: 'bitbucket',
+    summary: 'Connect Bitbucket and collect repository activity',
   },
   {
     name: 'linear',
@@ -342,6 +381,15 @@ function buildCoreCommands(registry) {
       help: 'Enables GitHub collection and opens device-code sign-in. --no-browser prints the URL and code.',
       bootProfile: 'none',
       run: runGithubConnect,
+    },
+    {
+      name: 'bitbucket connect',
+      category: 'capture-movement',
+      summary: 'Enable Bitbucket collection and sign in',
+      usage: coreUsage('bitbucket connect'),
+      help: 'Enables Bitbucket collection and asks for an API token or access token at a masked prompt. --email names the Atlassian account an API token belongs to.',
+      bootProfile: 'none',
+      run: runBitbucketConnect,
     },
     {
       name: 'linear connect',

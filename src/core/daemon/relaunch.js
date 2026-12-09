@@ -5,6 +5,7 @@ import os from 'node:os'
 import process from 'node:process'
 import { setTimeout as delayFor } from 'node:timers/promises'
 
+import { getLogger } from '../observability/index.js'
 import { SELF_UPDATE_RESTART_EXIT_CODE } from '../update/self_update.js'
 
 /**
@@ -108,6 +109,12 @@ export async function relaunchForeground(opts) {
         count = 0
       }
       if (count >= RELAUNCH_LIMIT) {
+        getLogger('daemon').error('daemon.relaunch_limit', {
+          relaunches: count,
+          window_ms: RELAUNCH_WINDOW_MS,
+          error_kind: 'relaunch_limit',
+          exit_status: 'failed',
+        })
         opts.stderr.write(
           `hyp daemon run: restarted ${RELAUNCH_LIMIT} times in ${RELAUNCH_WINDOW_MS / 60_000} minutes without staying up; ` +
           `exiting ${SELF_UPDATE_RESTART_EXIT_CODE}. Check the staged config: ${opts.stagedConfigPath()}\n`
@@ -119,6 +126,7 @@ export async function relaunchForeground(opts) {
       if (delay > 0) await sleep(delay, waits.signal).catch(() => {})
       if (stopping) return 0
       opts.stdout.write('daemon: relaunching to apply the staged config\n')
+      getLogger('daemon').info('daemon.relaunch', { relaunch: count, delay_ms: delay, exit_status: 'ok' })
       const running = spawnChild(command, args, { cwd, env: opts.env, stdio: ['inherit', 'inherit', 'inherit', 'ipc'] })
       child = running
       /** @type {{ code: number, failed?: boolean }} */
@@ -126,6 +134,12 @@ export async function relaunchForeground(opts) {
         // A relaunch that cannot start ends the run with the code it would
         // have exited with anyway, so an outer loop still sees the restart.
         running.once('error', error => {
+          getLogger('daemon').error('daemon.relaunch_failed', {
+            error_kind: typeof (/** @type {NodeJS.ErrnoException} */ (error).code) === 'string'
+              ? /** @type {NodeJS.ErrnoException} */ (error).code
+              : 'spawn_failed',
+            exit_status: 'failed',
+          })
           opts.stderr.write(`hyp daemon run: relaunch failed: ${error.message}\n`)
           resolve({ code: SELF_UPDATE_RESTART_EXIT_CODE, failed: true })
         })

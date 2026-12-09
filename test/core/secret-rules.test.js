@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SECRET_MASK as MASK, redactSecretText } from '../../src/core/secret_rules.js'
+import { SECRET_MASK as MASK, isSensitiveFile, redactSecretText } from '../../src/core/secret_rules.js'
 
 // Seeded so a failure names the same token on every run. Tokens are built at
 // runtime rather than written out, so no literal in this file looks like a
@@ -209,4 +209,203 @@ test('the heuristic false-positive bound: no realistic non-secret token in the c
     }
   }
   assert.deepEqual(masked, Object.fromEntries(Object.keys(corpus).map(name => [name, 0])))
+})
+
+// An AWS secret access key is 40 base64 characters and usually holds a `/` or
+// `+`, which the entropy heuristic reads as a path; a session token is
+// hundreds long. Neither is recognizable on its own, so both are masked by
+// the name AWS writes them under, in the credentials file, the CLI's cache
+// and STS JSON, and the environment (LLP 0503#export-seam, AWS credentials).
+test('an AWS secret access key and session token are masked in the credentials file, JSON and environment forms', () => {
+  const { string } = generator(23)
+  const B64 = ALNUM + '+/'
+  const keyId = 'AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+  const secret = string(18, B64) + '/' + string(21, B64)
+  const token = 'IQoJb3JpZ2lu' + string(600, B64) + '=='
+  const masked = [
+    [`[default]\naws_access_key_id = ${keyId}\naws_secret_access_key = ${secret}\naws_session_token = ${token}\n`,
+      `[default]\naws_access_key_id = ${MASK}\naws_secret_access_key = ${MASK}\naws_session_token = ${MASK}\n`],
+    [`{"Credentials": {"AccessKeyId": "${keyId}", "SecretAccessKey": "${secret}", "SessionToken": "${token}"}}`,
+      `{"Credentials": {"AccessKeyId": "${MASK}", "SecretAccessKey": "${MASK}", "SessionToken": "${MASK}"}}`],
+    [`{\\"SecretAccessKey\\":\\"${secret}\\",\\"SessionToken\\":\\"${token}\\"}`,
+      `{\\"SecretAccessKey\\":\\"${MASK}\\",\\"SessionToken\\":\\"${MASK}\\"}`],
+    [`AWS_SECRET_ACCESS_KEY=${secret}\nAWS_SESSION_TOKEN=${token}`, `AWS_SECRET_ACCESS_KEY=${MASK}\nAWS_SESSION_TOKEN=${MASK}`],
+    [`export AWS_SECRET_ACCESS_KEY="${secret}"`, `export AWS_SECRET_ACCESS_KEY="${MASK}"`],
+    [`credentials: { secretAccessKey: '${secret}' }`, `credentials: { secretAccessKey: '${MASK}' }`],
+  ]
+  for (const [text, expected] of masked) assert.equal(redactSecretText(text), expected)
+})
+
+test('a session token key counts only where AWS writes it: quoted, or with the aws prefix', () => {
+  const kept = [
+    'const sessionToken = createSessionToken(user)',
+    'session_token: request.cookies.sid',
+    'the aws_secret_access_key field is shown once',
+    'AWS_SECRET_ACCESS_KEY=',
+  ]
+  for (const text of kept) assert.equal(redactSecretText(text), text, text)
+})
+
+test('the AWS CLI cache is a sensitive file, like the credentials file', () => {
+  assert.equal(isSensitiveFile('/home/u/.aws/cli/cache/1f2e3d4c5b6a.json'), true)
+  assert.equal(isSensitiveFile('C:\\Users\\u\\.aws\\cli\\cache\\1f2e3d4c5b6a.json'), true)
+  assert.equal(isSensitiveFile('/home/u/.aws/credentials'), true)
+  assert.equal(isSensitiveFile('/home/u/project/cli/cache/data.json'), false)
+  assert.equal(isSensitiveFile('/home/u/.aws/cli/alias'), false)
+})
+
+test('AWS credentials under a prefixed name, an unquoted SDK key, X-Amz-Security-Token and a create-access-key text line are masked', () => {
+  const { string } = generator(29)
+  const B64 = ALNUM + '+/'
+  const keyId = 'AS' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+  const secret = string(18, B64) + '/' + string(21, B64)
+  const token = 'IQoJb3JpZ2lu' + string(300, B64) + '=='
+  const masked = [
+    // A name with a prefix: `\b` cannot start after an underscore.
+    [`TF_VAR_aws_secret_access_key=${secret}`, `TF_VAR_aws_secret_access_key=${MASK}`],
+    [`MY_AWS_SESSION_TOKEN=${token}`, `MY_AWS_SESSION_TOKEN=${MASK}`],
+    // An unquoted session token key with a quoted value: Node's own printout of SDK credentials, and YAML.
+    [`{ accessKeyId: '${keyId}', secretAccessKey: '${secret}', sessionToken: '${token}' }`,
+      `{ accessKeyId: '${MASK}', secretAccessKey: '${MASK}', sessionToken: '${MASK}' }`],
+    [`SessionToken: "${token}"`, `SessionToken: "${MASK}"`],
+    // A presigned URL keeps the rest of its query; a debug header may print bytes.
+    [`https://b.s3.amazonaws.com/k?X-Amz-Security-Token=${token.replace(/[+/=]/g, '')}&X-Amz-Signature=abc`,
+      `https://b.s3.amazonaws.com/k?X-Amz-Security-Token=${MASK}&X-Amz-Signature=abc`],
+    [`{'X-Amz-Security-Token': b'${token}'}`, `{'X-Amz-Security-Token': b'${MASK}'}`],
+    // create-access-key --output text, and a one-row table.
+    [`ACCESSKEY\t${'AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')}\t2026-12-04T00:00:00Z\t${secret}\tActive\tu`,
+      `ACCESSKEY\t${MASK}\t2026-12-04T00:00:00Z\t${MASK}\tActive\tu`],
+    [`|  ${keyId}  |  ${secret}  |`, `|  ${MASK}  |  ${MASK}  |`],
+  ]
+  for (const [text, expected] of masked) assert.equal(redactSecretText(text), expected)
+  // Kept: code that names the key without a quoted value, and a 40-character run on a line with no key id.
+  for (const text of ['sessionToken: string', 'const sessionToken = getToken()', `commit ${string(40, HEX)}`]) {
+    assert.equal(redactSecretText(text), text, text)
+  }
+})
+
+test('the key-id line rule stays bounded on a long line of ids', () => {
+  const ids = Array.from({ length: 50000 }, (_, i) => 'AK' + 'IA' + String(i).padStart(16, 'A').replace(/[0-9]/g, (d) => 'ABCDEFGHIJ'[Number(d)])).join(' ')
+  const started = performance.now()
+  redactSecretText(ids)
+  assert.ok(performance.now() - started < 2000, 'linear in the number of ids')
+})
+
+// Issue #3115 (LLP 0640): an STS session token is recognized by the prefix its
+// encoding starts with, whatever surrounds it, and every 40-character run near
+// a key id is masked, not only the first.
+const STS_PREFIXES = ['IQoJb3JpZ2lu', 'FwoGZXIvYXdz', 'FQoGZXIvYXdz', 'AQoDYXdz']
+
+test('an STS session token with no field name beside it is masked by its prefix', () => {
+  const { string } = generator(31)
+  const B64 = ALNUM + '+/'
+  for (const prefix of STS_PREFIXES) {
+    const token = prefix + string(600, B64) + '='
+    const masked = [
+      // Printed on a line of its own, quoted in an error, unquoted in YAML,
+      // and under a generic name in Terraform and CloudFormation output.
+      [`$ echo $TOKEN\n${token}\n$`, `$ echo $TOKEN\n${MASK}\n$`],
+      [`An error occurred: the security token '${token}' is invalid`, `An error occurred: the security token '${MASK}' is invalid`],
+      [`Credentials:\n  SessionToken: ${token}\n  Expiration: 2026-12-04T14:00:00Z`, `Credentials:\n  SessionToken: ${MASK}\n  Expiration: 2026-12-04T14:00:00Z`],
+      [`output "value" {\n  value = "${token}"\n}`, `output "value" {\n  value = "${MASK}"\n}`],
+      [`{"value": {"sensitive": false, "type": "string", "value": "${token}"}}`, `{"value": {"sensitive": false, "type": "string", "value": "${MASK}"}}`],
+      [`{"OutputKey": "Token", "OutputValue": "${token}"}`, `{"OutputKey": "Token", "OutputValue": "${MASK}"}`],
+    ]
+    for (const [text, expected] of masked) assert.equal(redactSecretText(text), expected, prefix)
+  }
+})
+
+test('an STS prefix inside a longer base64 run, or on a run under 300 characters, is kept', () => {
+  const { string } = generator(37)
+  const B64 = ALNUM + '+/'
+  const kept = [
+    // A blob that happens to hold the prefix after its start.
+    `data:application/octet-stream;base64,${string(64, B64)}IQoJb3JpZ2lu${string(600, B64)}`,
+    // Shorter than any session token.
+    `IQoJb3JpZ2lu${string(200, B64)}`,
+    `prefix IQoJb3JpZ2lu then words`,
+  ]
+  for (const text of kept) assert.equal(redactSecretText(text), text, text.slice(0, 60))
+})
+
+test('every 40-character run near a key id is masked, so a commit SHA between the id and the secret no longer hides it', () => {
+  const { string } = generator(41)
+  const B64 = ALNUM + '+/'
+  const keyId = 'AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+  const secret = string(18, B64) + '/' + string(21, B64)
+  const sha = string(40, HEX)
+  assert.equal(redactSecretText(`${keyId} ${sha} ${secret}`), `${MASK} ${MASK} ${MASK}`)
+  assert.equal(redactSecretText(`${keyId}\t${sha}\t${string(40, HEX)}\t${secret}\tActive`), `${MASK}\t${MASK}\t${MASK}\t${MASK}\tActive`)
+  // Still bounded: a run that starts more than 120 characters after the id,
+  // or on the next line, or one padded with `=`, is kept.
+  const far = `${keyId} ${'.'.repeat(121)}${secret}`
+  assert.equal(redactSecretText(far), `${MASK} ${'.'.repeat(121)}${secret}`)
+  assert.equal(redactSecretText(`${keyId}\n${sha}`), `${MASK}\n${sha}`)
+  const padded = string(40, HEX) + '='
+  assert.equal(redactSecretText(`${keyId} ${padded}`), `${MASK} ${padded}`)
+  // A run right after the id (no separator) is not one the rule starts on.
+  assert.equal(redactSecretText(`${keyId}/${string(39, ALNUM)}`).includes(MASK), true)
+})
+
+// Known misses (LLP 0640#misses). These pin what is NOT masked, so nobody
+// later believes it is: a bare 40-character secret access key holding `/` or
+// `+` with no key id or field name near it, a session token broken across
+// lines, and a session token under 300 characters or with a prefix the rule
+// does not know. If a rule ever covers one, change its test on purpose.
+test('KNOWN MISS: a secret access key with no field name and no key id near it is not masked', () => {
+  const { string } = generator(43)
+  const B64 = ALNUM + '+/'
+  const secret = string(18, B64) + '/' + string(21, B64)
+  for (const text of [
+    `$ echo $SECRET\n${secret}\n$`,
+    `{"OutputKey": "SecretKey", "OutputValue": "${secret}"}`,
+    `output "value" {\n  value = "${secret}"\n}`,
+  ]) assert.equal(redactSecretText(text), text, text.slice(0, 40))
+})
+
+test('KNOWN MISS: a session token or secret broken across lines keeps the pieces the rules cannot see', () => {
+  const { string } = generator(47)
+  const B64 = ALNUM + '+/'
+  const token = 'IQoJb3JpZ2lu' + string(600, B64)
+  // Wrapped at 76 characters, as base64 tools wrap: no line is 300 long.
+  const wrapped = token.match(/.{1,76}/g)?.join('\n') ?? ''
+  const out = redactSecretText(wrapped)
+  assert.equal(out.includes(token.slice(76, 152)), true, 'the second line of a wrapped token is kept')
+  // A secret split over two lines: neither half is 40 characters.
+  const secret = string(18, B64) + '/' + string(21, B64)
+  const key = 'AK' + 'IA' + string(16, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')
+  const split = `${key} ${secret.slice(0, 20)}\n${secret.slice(20)}`
+  assert.equal(redactSecretText(split), `${MASK} ${secret.slice(0, 20)}\n${secret.slice(20)}`)
+})
+
+test('the session-token and key-id rules stay linear on pathological input', () => {
+  const B64 = ALNUM + '+/'
+  const mb = 1 << 20
+  const run = B64.repeat(Math.ceil(mb / B64.length)).slice(0, mb)
+  const keyId = 'AK' + 'IA' + 'ABCDEFGHIJKLMNOP'
+  const cases = [
+    'IQoJb3JpZ2lu' + run,
+    '/'.repeat(mb),
+    'IQoJb3JpZ2lu '.repeat(mb / 13),
+    (keyId + ' ' + 'a'.repeat(40) + ' ').repeat(Math.floor(mb / 62)),
+    (keyId + ' ').repeat(Math.floor(mb / 21)) + run,
+  ]
+  for (const text of cases) {
+    const started = performance.now()
+    redactSecretText(text)
+    assert.ok(performance.now() - started < 2000, `took more than 2 s on 1 MB of ${text.slice(0, 16)}`)
+  }
+})
+
+test('KNOWN MISS: a session token under 300 characters, or with a prefix the rule does not know, is not masked', () => {
+  const { string } = generator(53)
+  const B64 = ALNUM + '+/'
+  // Shorter than the rule's 300, though it opens with a known prefix.
+  const short = 'IQoJb3JpZ2lu' + string(260, B64) + '='
+  // Long enough, but its opening is not one of the four prefixes (LLP 0640#sts-token).
+  const unknownPrefix = 'IgoJb3JpZ2lu' + string(600, B64) + '='
+  for (const token of [short, unknownPrefix]) {
+    const text = `An error occurred: the security token '${token}' is invalid`
+    assert.equal(redactSecretText(text), text, token.slice(0, 16))
+  }
 })

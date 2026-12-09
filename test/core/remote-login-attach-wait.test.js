@@ -1,5 +1,7 @@
 // @ts-check
 
+/** @import { TestContext } from 'node:test' */
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -33,39 +35,47 @@ async function makeInstall(plugins) {
 const codexTranscript = { name: '@hypaware/codex', config: { capture_mode: 'transcript' } }
 const claude = { name: '@hypaware/claude' }
 
-/** Counts sleeps so a test can tell a skipped wait from a polled one. */
-function countingSleep() {
+/**
+ * Counts sleeps so a test can tell a skipped wait from a polled one. The clock
+ * is mocked and only a sleep advances it, so the wait's budget is spent by
+ * polling alone: a slow first probe on a loaded runner cannot use it up before
+ * the loop ever sleeps.
+ *
+ * @param {TestContext} t
+ */
+function countingSleep(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const calls = { n: 0 }
-  return { calls, sleep: async () => { calls.n++ } }
+  return { calls, sleep: async (/** @type {number} */ ms) => { calls.n++; t.mock.timers.tick(ms) } }
 }
 
-test('a transcript-only codex install skips the attach wait', async () => {
+test('a transcript-only codex install skips the attach wait', async (t) => {
   const { env, homeDir } = await makeInstall([codexTranscript])
-  const { calls, sleep } = countingSleep()
+  const { calls, sleep } = countingSleep(t)
   const result = await waitForClientAttach({ env, homeDir, timeoutMs: 60_000, intervalMs: 1, sleep })
   assert.equal(result, null)
   assert.equal(calls.n, 0)
 })
 
-test('a mixed install still waits for the client that can attach', async () => {
+test('a mixed install still waits for the client that can attach', async (t) => {
   const { env, homeDir } = await makeInstall([codexTranscript, claude])
-  const { calls, sleep } = countingSleep()
+  const { calls, sleep } = countingSleep(t)
   const result = await waitForClientAttach({ env, homeDir, timeoutMs: 20, intervalMs: 1, sleep })
   assert.deepEqual(result, [])
   assert.ok(calls.n > 0, 'the bounded wait ran')
 })
 
-test('a gateway-mode codex install keeps the wait: its mode writes a marker', async () => {
+test('a gateway-mode codex install keeps the wait: its mode writes a marker', async (t) => {
   const { env, homeDir } = await makeInstall([{ name: '@hypaware/codex', config: { capture_mode: 'gateway' } }])
-  const { calls, sleep } = countingSleep()
+  const { calls, sleep } = countingSleep(t)
   const result = await waitForClientAttach({ env, homeDir, timeoutMs: 20, intervalMs: 1, sleep })
   assert.deepEqual(result, [])
   assert.ok(calls.n > 0, 'the bounded wait ran')
 })
 
-test('an install with no configured client keeps the wait for the first org-config pull', async () => {
+test('an install with no configured client keeps the wait for the first org-config pull', async (t) => {
   const { env, homeDir } = await makeInstall([])
-  const { calls, sleep } = countingSleep()
+  const { calls, sleep } = countingSleep(t)
   const result = await waitForClientAttach({ env, homeDir, timeoutMs: 20, intervalMs: 1, sleep })
   assert.deepEqual(result, [])
   assert.ok(calls.n > 0, 'the bounded wait ran')
@@ -139,20 +149,20 @@ async function writeCentral(hypHome, body) {
   await fs.writeFile(path.join(controlDir, 'seed.json'), body)
 }
 
-test('a bad local layer keeps the wait even when the central layer is transcript-only', async () => {
+test('a bad local layer keeps the wait even when the central layer is transcript-only', async (t) => {
   const { env, homeDir, hypHome, configPath } = await makeInstall([])
   await writeCentral(hypHome, JSON.stringify({ version: 2, plugins: [codexTranscript] }))
   await fs.writeFile(configPath, '{ not json')
-  const { calls, sleep } = countingSleep()
+  const { calls, sleep } = countingSleep(t)
   const result = await waitForClientAttach({ env, homeDir, timeoutMs: 20, intervalMs: 1, sleep })
   assert.deepEqual(result, [])
   assert.ok(calls.n > 0, 'the bounded wait ran')
 })
 
-test('a bad central layer keeps the wait even when the local layer is transcript-only', async () => {
+test('a bad central layer keeps the wait even when the local layer is transcript-only', async (t) => {
   const { env, homeDir, hypHome } = await makeInstall([codexTranscript])
   await writeCentral(hypHome, '{ not json')
-  const { calls, sleep } = countingSleep()
+  const { calls, sleep } = countingSleep(t)
   const result = await waitForClientAttach({ env, homeDir, timeoutMs: 20, intervalMs: 1, sleep })
   assert.deepEqual(result, [])
   assert.ok(calls.n > 0, 'the bounded wait ran')

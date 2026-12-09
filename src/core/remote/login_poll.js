@@ -2,6 +2,7 @@
 
 import { Attr, getLogger } from '../observability/index.js'
 import { NO_FETCH_MESSAGE, trimSlash } from './identity_client.js'
+import { clockSkewSeconds, hostOf, netErrorKind, safeErrorKind } from './net_diag.js'
 
 /**
  * Poll-based login completion (LLP 0342). The client prints/opens the
@@ -33,6 +34,9 @@ const POLL_REQUEST_TIMEOUT_MS = 10 * 1000
 // source into the escalating lockout (the server rate-limits this endpoint,
 // LLP 0342#d4), so an unreadable hint must not mean no backoff at all.
 const RATE_LIMITED_BACKOFF_MS = 10 * 1000
+// How many distinct failure classes one wait reports individually. Past this
+// the classes are still counted in the outcome line, just not logged one by one.
+const MAX_LOGGED_FAILURE_KINDS = 16
 const CLOSED_MESSAGE = 'login poller closed before a code arrived'
 // The CLI never received a code, so the guidance is conditional: it must not
 // claim the sign-in or setup worked, only say what to do in either case.
@@ -107,6 +111,60 @@ export function startLoginPoller({
 
   const pollUrl = new URL(`${trimSlash(identityBase)}/login/poll`)
   pollUrl.searchParams.set('state', state)
+  // Only the host is ever logged: the poll URL's query carries `state`.
+  const host = hostOf(pollUrl.toString())
+
+  // Per-wait diagnostics, all bounded: a counter or two and a set capped at
+  // MAX_LOGGED_FAILURE_KINDS, so a five-minute wait costs the same memory as
+  // a two-second one.
+  let startedAt = Date.now()
+  let pollCount = 0
+  let transientFailures = 0
+  // Whether the browser ever opened the start URL (the server answered
+  // `pending` instead of `unknown_state`): tells "never clicked" apart from
+  // "clicked but never finished" on a timeout.
+  let parked = false
+  /** @type {string | undefined} */
+  let lastFailureKind
+  /** @type {Set<string>} */
+  const loggedFailureKinds = new Set()
+
+  /** The outcome fields every terminal log line carries. */
+  function outcomeFields() {
+    return {
+      host,
+      poll_count: pollCount,
+      elapsed_ms: Date.now() - startedAt,
+      transient_failures: transientFailures,
+      browser_reached_server: parked,
+      ...(lastFailureKind ? { last_failure_kind: lastFailureKind } : {}),
+    }
+  }
+
+  /**
+   * Count a transient poll failure and log its class the first time it is
+   * seen in this wait, so a login that times out behind a refused connection
+   * or a TLS proxy says so, without one line per two-second poll.
+   *
+   * @param {string} kind
+   * @param {Record<string, string | number>} [extra]
+   */
+  function noteTransient(kind, extra = {}) {
+    transientFailures += 1
+    lastFailureKind = kind
+    if (loggedFailureKinds.has(kind) || loggedFailureKinds.size >= MAX_LOGGED_FAILURE_KINDS) return
+    loggedFailureKinds.add(kind)
+    log.warn('remote.login_poll_transient', {
+      [Attr.COMPONENT]: 'remote-oidc',
+      [Attr.OPERATION]: 'remote.login_poll',
+      [Attr.STATUS]: 'degraded',
+      [Attr.ERROR_KIND]: kind,
+      host,
+      poll_count: pollCount,
+      elapsed_ms: Date.now() - startedAt,
+      ...extra,
+    })
+  }
 
   /** @param {string} message @param {string} kind @param {string} [callbackError] */
   function fail(message, kind, callbackError) {
@@ -114,8 +172,9 @@ export function startLoginPoller({
       [Attr.COMPONENT]: 'remote-oidc',
       [Attr.OPERATION]: 'remote.login_poll',
       [Attr.STATUS]: 'failed',
-      [Attr.ERROR_KIND]: kind,
+      [Attr.ERROR_KIND]: safeErrorKind(kind, 'login_refused'),
       smoke_step: 'login_poll',
+      ...outcomeFields(),
     })
     const err = Object.assign(new Error(message), { kind })
     if (callbackError) Object.assign(err, { callbackError })
@@ -125,11 +184,14 @@ export function startLoginPoller({
   return {
     async waitForCode() {
       if (typeof doFetch !== 'function') throw new Error(NO_FETCH_MESSAGE)
+      startedAt = Date.now()
       log.info('remote.login_poll_start', {
         [Attr.COMPONENT]: 'remote-oidc',
         [Attr.OPERATION]: 'remote.login_poll',
         [Attr.STATUS]: 'ok',
         smoke_step: 'login_poll_start',
+        host,
+        timeout_ms: timeoutMs,
       })
       const deadline = Date.now() + timeoutMs
       for (;;) {
@@ -145,19 +207,23 @@ export function startLoginPoller({
         // deadline gets only what is left of it.
         const perPollMs = Math.max(1, Math.min(requestTimeoutMs, deadline - Date.now()))
         const timer = setTimeout(() => controller.abort(), perPollMs)
+        pollCount += 1
         try {
           response = await doFetch(pollUrl.toString(), {
             headers: { accept: 'application/json' },
             signal: controller.signal,
           })
           body = JSON.parse(await response.text())
-        } catch {
+        } catch (err) {
           // A network error, a hung request we aborted, or an unparseable body
           // is transient: keep polling to the deadline rather than failing a
           // login the human may be mid-completing in the browser. That holds
           // for a settled response lost mid-body too: the server serves it
           // again on the next poll.
           body = undefined
+          // A close cuts the poll on purpose; that is no failure to report.
+          // A response whose body did not read is classified by status below.
+          if (!closed && !response) noteTransient(netErrorKind(err))
         } finally {
           clearTimeout(timer)
           inFlight = undefined
@@ -169,11 +235,15 @@ export function startLoginPoller({
         let delayMs = intervalMs
         if (response) {
           if (response.status === 200 && body?.status === 'complete' && typeof body.code === 'string') {
+            parked = true
+            const skew = clockSkewSeconds(response)
             log.info('remote.login_poll_complete', {
               [Attr.COMPONENT]: 'remote-oidc',
               [Attr.OPERATION]: 'remote.login_poll',
               [Attr.STATUS]: 'ok',
               smoke_step: 'login_poll_complete',
+              ...outcomeFields(),
+              ...(skew !== undefined ? { clock_skew_s: skew } : {}),
             })
             return { code: body.code }
           }
@@ -182,6 +252,7 @@ export function startLoginPoller({
             // `error=` used to carry it. Bound it before it reaches the error
             // message, the log ERROR_KIND, and the terminal.
             const safeError = sanitizeErrorCode(typeof body.error === 'string' ? body.error : '')
+            parked = true
             throw fail(`login failed: ${safeError}`, safeError, safeError)
           }
           if (response.status === 404 && body?.error === 'unknown_path') {
@@ -206,6 +277,19 @@ export function startLoginPoller({
             const retryAfter = Number(response.headers?.get?.('retry-after'))
             const hinted = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : RATE_LIMITED_BACKOFF_MS
             delayMs = Math.max(delayMs, hinted)
+            noteTransient('http_429', { http_status: 429 })
+          } else if (response.status >= 500) {
+            noteTransient(`http_${response.status}`, { http_status: response.status })
+          } else if (response.status === 404 && body?.error !== 'unknown_state') {
+            // An ingress's own 404 during a deploy, not the expected
+            // pre-click `unknown_state`.
+            noteTransient('http_404_foreign', { http_status: 404 })
+          } else if (response.status !== 200 && response.status !== 404) {
+            noteTransient(`http_${response.status}`, { http_status: response.status })
+          } else if (response.status === 200 && body === undefined) {
+            noteTransient('body_unreadable', { http_status: 200 })
+          } else if (response.status === 200 && body?.status === 'pending') {
+            parked = true
           }
           // 200 pending, 404 unknown_state (the browser has not opened the
           // start URL yet), and transient 5xx all just keep polling.

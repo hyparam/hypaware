@@ -13,7 +13,8 @@ import { getBitbucketClient, requireBitbucketRuntime } from './runtime.js'
 
 /** @param {string[]} _argv @param {CommandRunContext} ctx */
 export async function runBitbucket(_argv, ctx) {
-  ctx.stdout.write('hyp bitbucket <login|logout|status|backfill|sync>\n' +
+  ctx.stdout.write('hyp bitbucket <connect|login|logout|status|backfill|sync>\n' +
+    '  connect [--email <address>]     enable Bitbucket collection and sign in\n' +
     '  login [--email <address>]       store an API token (with its account email) or an access token\n' +
     '  logout                          remove the stored credential\n' +
     '  status                          verify the credential and show where it comes from\n' +

@@ -65,7 +65,7 @@ export async function activate(ctx) {
 
   ctx.sources.register({ name: 'bitbucket', plugin: PLUGIN_NAME, configSection: 'bitbucket', summary: 'Poll session-observed Bitbucket Cloud repositories', start: startBitbucketSource })
   for (const command of [
-    { name: 'bitbucket', run: commands.runBitbucket, summary: 'Bitbucket capture and authentication', usage: 'hyp bitbucket <login|logout|status|backfill|sync>' },
+    { name: 'bitbucket', run: commands.runBitbucket, summary: 'Bitbucket capture and authentication', usage: 'hyp bitbucket <connect|login|logout|status|backfill|sync>' },
     { name: 'bitbucket login', run: commands.runBitbucketLogin, summary: 'Store a Bitbucket API token or access token', usage: 'hyp bitbucket login [--email <address>]' },
     { name: 'bitbucket logout', run: commands.runBitbucketLogout, summary: 'Remove the stored Bitbucket credential', usage: 'hyp bitbucket logout' },
     { name: 'bitbucket status', run: commands.runBitbucketStatus, summary: 'Verify Bitbucket authentication and show its source', usage: 'hyp bitbucket status' },

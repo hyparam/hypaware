@@ -50,6 +50,7 @@ export function createDroidBackfillProvider(opts = {}) {
         if (ctx.signal?.aborted) return
         const file = files[(start + i) % files.length]
         nextFile = file
+        yield { type: 'event', event: 'progress', attributes: { files_done: i, files_total: files.length, source_path: file } }
         try {
           const stat = await fs.lstat(file)
           // An unreadable sidecar must not cost the transcript; usage retries.

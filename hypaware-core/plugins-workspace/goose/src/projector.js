@@ -244,6 +244,10 @@ export async function projectGooseSession(args) {
         message_created_at: epochSecondsToIso(row.created_timestamp),
       }
       if (model && part.role === 'assistant') projected.model = model
+      // Text Goose hides from the user was skipped above, so what is left under
+      // the user role is the prompt, written by the parent agent in a `sub_agent` session.
+      // @ref LLP 0642#others [implements]: `userVisible` and `session_type` decide, never the text
+      if (part.role === 'user') projected.is_user_input = session.session_type !== 'sub_agent'
       if (usage && i === lastIndex) projected.attributes = { usage }
       projectedMessages.push(projected)
     })

@@ -16,6 +16,7 @@ import {
   parsePollIntervalMs,
   resolveAntigravityAppDataDir,
 } from './config.js'
+import { withIsUserInput } from '../../ai-gateway/src/is_user_input.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { projectAntigravityConversation } from './projector.js'
 import { listAntigravityConversations, statConversationTranscript } from './summaries_db.js'
@@ -229,11 +230,12 @@ export async function startAntigravitySource(ctx, opts = {}) {
       devRunId,
     })
     if (Array.isArray(rows) && rows.length > 0) {
+      // A direct append skips the flush settle step, so decide what it would.
       await ctx.storage.appendRowsToPartition(
         AI_GATEWAY_MESSAGES_DATASET,
         [variant.clientName],
         dataset.schema?.columns ?? [],
-        rows
+        withIsUserInput(rows)
       )
       rowsMaterialized += rows.length
     }

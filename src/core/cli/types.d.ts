@@ -240,6 +240,8 @@ export interface PickerBackfillRunner {
     dryRun: boolean
     retentionDays: number
     until: string
+    /** Called as the provider reports files read out of its total, for the spinner. */
+    onProgress?: (progress: { done: number, total: number, saving?: boolean }) => void
   }): Promise<BackfillFinaleResult>
 }
 
@@ -530,8 +532,17 @@ export interface RecommendationStatus {
   by?: string
   /** ISO-8601 timestamp of the event. */
   at?: string
-  /** `cli`, `dashboard`, or `api`. */
+  /** `cli`, `dashboard`, or `api` from a person; `mcp` or `report` written by the server. */
   via?: string
+  /** The publishing report, on an event a report run's change wrote (server LLP 0746#record). */
+  report?: RecommendationStatusReport
+}
+
+/** The report a report-set status change names. */
+export interface RecommendationStatusReport {
+  id: string
+  kind: string
+  period: string
 }
 
 /**

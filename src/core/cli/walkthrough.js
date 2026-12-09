@@ -24,7 +24,7 @@ import { clientAssetStateRoot } from '../runtime/client_asset_ledger.js'
 import { buildPluginCatalog } from '../plugin_catalog.js'
 import { detectPickerSources } from './detect.js'
 import { queuedLineAsker } from './line_asker.js'
-import { withSpinner } from './spinner.js'
+import { importProgressStatus, withSpinner } from './spinner.js'
 import { joinNames } from './wizard/express.js'
 import { groupThousands } from '../util/format_number.js'
 import { multiselect, select } from './tui/index.js'
@@ -1285,6 +1285,7 @@ export function resolveSingleSourceEnablement(descriptor) {
  *   config: HypAwareV2Config,
  *   env: NodeJS.ProcessEnv,
  *   stderr: { write(chunk: string): unknown },
+ *   stdout?: { write(chunk: string): unknown, columns?: number },
  *   waitForCaFn?: (args: {
  *     stateRoot: string,
  *     timeoutMs?: number,
@@ -1295,7 +1296,7 @@ export function resolveSingleSourceEnablement(descriptor) {
  * }} args
  * @returns {Promise<{ waited: boolean, ready: boolean }>}
  */
-export async function waitForProxyCaBeforeAttach({ config, env, stderr, waitForCaFn, timeoutMs }) {
+export async function waitForProxyCaBeforeAttach({ config, env, stderr, stdout, waitForCaFn, timeoutMs }) {
   const stateRoot = defaultStateRoot(env)
 
   /** @type {PluginConfigInstance | undefined} */
@@ -1316,14 +1317,42 @@ export async function waitForProxyCaBeforeAttach({ config, env, stderr, waitForC
 
   const governing = centralGateway
     ?? (config.plugins ?? []).find((p) => p.name === GATEWAY_PLUGIN)
-  if (governing?.config?.proxy_mode !== true) return { waited: false, ready: false }
+  if (governing?.config?.proxy_mode !== true) {
+    getLogger('walkthrough').info('walkthrough.proxy_ca_wait', {
+      [Attr.COMPONENT]: 'walkthrough',
+      [Attr.OPERATION]: 'walkthrough.proxy_ca_wait',
+      outcome: 'skipped',
+      reason: 'proxy_mode_off',
+      exit_status: 'skipped',
+    })
+    return { waited: false, ready: false }
+  }
 
   const waitFn = waitForCaFn ?? waitForLocalCa
-  const caWait = await waitFn({
+  const startedAt = Date.now()
+  const wait = () => waitFn({
     stateRoot,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   })
-  if (!caWait.ready) {
+  // Up to 15 seconds with nothing on screen otherwise.
+  const caWait = stdout
+    ? await withSpinner({ stdout, env, label: 'Waiting for the daemon to start…', quietWhenPlain: true }, wait)
+    : await wait()
+  const caFields = {
+    [Attr.COMPONENT]: 'walkthrough',
+    [Attr.OPERATION]: 'walkthrough.proxy_ca_wait',
+    waited_ms: Date.now() - startedAt,
+    governed_by: centralGateway ? 'central' : 'local',
+  }
+  if (caWait.ready) {
+    getLogger('walkthrough').info('walkthrough.proxy_ca_wait', { ...caFields, outcome: 'ready', exit_status: 'ok' })
+  } else {
+    getLogger('walkthrough').warn('walkthrough.proxy_ca_wait', {
+      ...caFields,
+      outcome: 'timeout',
+      error_kind: 'proxy_ca_not_minted',
+      exit_status: 'degraded',
+    })
     stderr.write(
       'warning: the daemon did not mint the proxy CA in time; clients may attach by ' +
       "base URL. Re-run 'hyp client attach <client>' once the daemon is up to switch them.\n"
@@ -1584,6 +1613,7 @@ export async function runPickerFinale(args) {
         config,
         env,
         stderr,
+        stdout,
         ...(args.waitForCaFn ? { waitForCaFn: args.waitForCaFn } : {}),
       })
     }
@@ -1595,10 +1625,12 @@ export async function runPickerFinale(args) {
     for (const client of clientsPicked) {
       if (notRecording.has(client)) {
         summary.attach.push({ client, dryRun, ok: true, skipped: true, notRecording: true })
+        logAttachOutcome(client, 'detached', dryRun)
         continue
       }
       if (args.skipAttachClients?.has(client)) {
         summary.attach.push({ client, dryRun, ok: true, skipped: true })
+        logAttachOutcome(client, 'already_attached', dryRun)
         continue
       }
       const failedOwner = failedOwners.get(client)
@@ -1607,6 +1639,7 @@ export async function runPickerFinale(args) {
       // @ref LLP 0522#decision [implements]: a client whose owner threw is a failed attach, not an adapterless skip
       if (failedOwner) {
         reportFailedOwnerAttach({ client, owner: failedOwner, dryRun, stderr, summary })
+        logAttachOutcome(client, 'owner_failed', dryRun)
         continue
       }
       // The preflight already said why and how to retry; attaching would
@@ -1614,6 +1647,7 @@ export async function runPickerFinale(args) {
       // @ref LLP 0532#refusal [implements]: a refused client is not attached, and the rest of the run goes on
       if (args.preflightRefused?.has(client)) {
         summary.attach.push({ client, dryRun, ok: false })
+        logAttachOutcome(client, 'preflight_refused', dryRun)
         continue
       }
       const adapter = resolveAdapter(client)
@@ -1626,6 +1660,7 @@ export async function runPickerFinale(args) {
         // was taken out above.
         // @ref LLP 0180#decision [implements]: an adapterless client contribution skips the attach lane as not applicable
         summary.attach.push({ client, dryRun, ok: true, noAdapter: true })
+        logAttachOutcome(client, 'no_adapter', dryRun)
         continue
       }
       // The walkthrough attaches before the finale restarts the daemon, so the
@@ -1656,16 +1691,19 @@ export async function runPickerFinale(args) {
         })
         if (dryRun) {
           summary.attach.push({ client, dryRun, ok: true })
+          logAttachOutcome(client, 'attached', dryRun)
         } else {
           // @ref LLP 0474#routes [implements]: a probe-less Ollama attach is a next-launch recipe, not a changed running client
           // @ref LLP 0548#onboarding: LangGraph setup must show the application callback recipe
           if (client === 'ollama' || client === 'langgraph') {
             stdout.write(report)
             summary.attach.push({ client, dryRun, ok: true })
+            logAttachOutcome(client, 'attached', dryRun)
             continue
           }
           const outcome = attachReportOutcome(report)
           summary.attach.push({ client, dryRun, ok: outcome.applied })
+          logAttachOutcome(client, outcome.applied ? 'attached' : 'not_applied', dryRun)
           const name = label(client)
           if (outcome.applied) {
             stdout.write(outcome.restart
@@ -1678,6 +1716,7 @@ export async function runPickerFinale(args) {
         const message = err instanceof Error ? err.message : String(err)
         stderr.write(`attach ${client} failed: ${message}\n`)
         summary.attach.push({ client, dryRun, ok: false })
+        logAttachOutcome(client, 'attach_failed', dryRun, err)
       }
     }
   }
@@ -1850,7 +1889,7 @@ export async function runPickerFinale(args) {
         }
       }
       if (restartable) {
-        await service.restartServiceDaemon(serviceOptions)
+        await withSpinner({ stdout, env, label: 'Restarting the daemon…', quietWhenPlain: true }, () => service.restartServiceDaemon(serviceOptions))
         summary.daemonRestart = { skipped: false, dryRun: false, ok: true }
       }
     } catch (err) {
@@ -2242,13 +2281,15 @@ async function runFinaleBackfill(args) {
           // the announce line animates with elapsed time and clears when
           // the result line below replaces it; elsewhere it prints once.
           const startTag = dryRun ? '(dry-run) ' : ''
+          const { status, onProgress } = importProgressStatus()
           const entry = await withSpinner(
             {
               stdout,
               env,
               label: `${startTag}Importing ${label(provider)} history…`,
+              status,
             },
-            () => backfill.run({ provider, dryRun, retentionDays, until })
+            () => backfill.run({ provider, dryRun, retentionDays, until, onProgress })
           )
           summary.backfill.push(entry)
           const tag = entry.dryRun ? '(dry-run) ' : ''
@@ -2520,6 +2561,37 @@ function failedClientOwners(clientsPicked, activations) {
     })
   }
   return failed
+}
+
+/**
+ * The setup finale's attach decision for one client, one line each, so a
+ * customer's onboarding can be read back from the log: which clients were
+ * attached, and for each one that was not, which existing path skipped or
+ * failed it. A failure logs the error's class and code, never its message,
+ * which can quote a settings file.
+ *
+ * @param {string} client
+ * @param {'detached' | 'already_attached' | 'owner_failed' | 'preflight_refused' | 'no_adapter' | 'attached' | 'not_applied' | 'attach_failed'} reason
+ * @param {boolean} dryRun
+ * @param {unknown} [err]
+ */
+function logAttachOutcome(client, reason, dryRun, err) {
+  const failed = reason === 'owner_failed' || reason === 'preflight_refused' || reason === 'not_applied' || reason === 'attach_failed'
+  const code = /** @type {{ code?: unknown }} */ (err ?? {}).code
+  const attrs = {
+    [Attr.COMPONENT]: 'walkthrough',
+    [Attr.OPERATION]: 'client.attach',
+    [Attr.STATUS]: failed ? 'failed' : 'ok',
+    hyp_client: client,
+    reason,
+    dry_run: dryRun,
+    ...(err !== undefined
+      ? { [Attr.ERROR_KIND]: typeof code === 'string' ? code : err instanceof Error ? err.name : 'unknown' }
+      : {}),
+  }
+  const log = getLogger('walkthrough')
+  if (failed) log.warn('walkthrough.attach_outcome', attrs)
+  else log.info('walkthrough.attach_outcome', attrs)
 }
 
 /**

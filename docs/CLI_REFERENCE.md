@@ -706,8 +706,10 @@ the id to its page, in its report or on its own, and prints that page
 cites as `evidence:N`, numbered to match, and the queries the report ran to
 reach the recommendation, verbatim in `sql` blocks, and then a `Status`
 section: the current state with its reason, links, who recorded it and when,
-followed by the history one line per event, oldest first. A recommendation
-nobody has marked reads `State: open (never marked)`. This is the read to make
+followed by the history one line per event, oldest first. A change a report
+made names that report (`by report <kind> <period> (<id>)`, or
+`by a report (recurrence)` for a reopen), never the person who published it. A
+recommendation nobody has marked reads `State: open (never marked)`. This is the read to make
 from inside an AI client session when asked to fix a recommendation by id.
 
 Ten-character ids like `hyprec-qcyx22sjav` need HypAware 1.51.0 or newer. An
@@ -731,7 +733,7 @@ At: 2026-10-03T18:21:07.000Z
 
 History, oldest first:
 
-- 2026-10-01T09:00:00.000Z  in_progress  by email:dev@example.com  via dashboard
+- 2026-10-01T09:00:00.000Z  in_progress  by report usage-review 2026-W40 (rpt-0123abcd): Started on two hosts
 - 2026-10-03T18:21:07.000Z  applied  by email:dev@example.com  via cli: Landed in hyparam/hypaware#912 https://github.com/hyparam/hypaware/pull/912
 ```
 
@@ -954,8 +956,9 @@ Codex context. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
 and daemon restarts until you unignore it. The Cursor recorder is the
 exception: it advertises the control route but still holds its set in memory,
-so a restart clears Cursor's exclusions. A fork has a new session ID and needs
-its own ignore. Supported routes include the gateway, Claude telemetry,
+so a restart clears Cursor's exclusions. A fork has a new session ID. A Claude
+fork of an ignored session is ignored automatically (see below); a Codex fork
+needs its own ignore. Supported routes include the gateway, Claude telemetry,
 OpenCode, Pi, Droid, and Cursor. Droid requires an explicitly verified native
 session ID. Goose has no live route: pass its session ID, such as
 `20261103_4` from `goose session list`, and Goose reads the saved ignore on its
@@ -1006,6 +1009,19 @@ The default form also deletes the session's rows from configured remotes. With `
 `earlier_rows` (`retained`), `command`, `command_deletes_remote` (`true`), and
 `local_only_command`.
 
+A Claude fork (`claude --fork-session`, `/branch`) of an ignored session is
+ignored automatically before its first exchange where the managed Claude hook
+runs, and the transcript backfill does not import it. If the hook cannot save
+the ignore, the fork is recorded and its warning is not shown; `hyp session
+status` in the fork says whether it is ignored. The session it was forked
+from and that session's other forks are normally not affected; the rare
+exceptions (a fork made within 2 seconds of the lines it copied, or a clock set
+ahead when they were written) are in the privacy guide. The receipt says `fork: ... excluded automatically` when that
+protection is armed, and `fork protection is UNCONFIRMED` when no Claude
+transcript with lines of its own is on record for the id. With `--json` this is
+`fork_protection` (`armed` or `unconfirmed`). A Codex fork still needs its own
+exclusion.
+
 ```sh
 hyp session ignore
 ```
@@ -1013,11 +1029,24 @@ hyp session ignore
 ### `hyp session unignore`
 
 ```text
-hyp session unignore [session-id] [--json]
+hyp session unignore [session-id...] [--json]
 ```
 
 Removes the saved ignore and the exact session ID from the live recorder sets.
 Folder policy can still prevent recording.
+
+A Claude fork of an ignored session is ignored too, because it carries that
+conversation. Releasing the fork while the session it was copied from stays
+ignored would not last: it is ignored again at its next prompt. So `unignore`
+refuses, removes nothing, exits `4`, and names the ignored session with the one
+command that releases both: `hyp session unignore -- <id> <id>...`. With
+`--json` the refusal is `status: "refused"`, `reason: "fork_of_ignored_session"`,
+`ignored_ancestors` and `command`. Releasing the session a fork was copied from
+is never refused; its forks stay ignored. A release of several ids prints one
+receipt per id (one JSON object per line).
+
+Exit codes: `0` released, `2` usage error, `3` no recorder could confirm,
+`4` refused (nothing removed).
 
 ```sh
 hyp session unignore
@@ -1483,8 +1512,21 @@ full historical import. Capture or projection failures return `1`.
 
 Plugin: `@hypaware/bitbucket`. Capture writes structural Bitbucket Cloud
 activity to `bitbucket_events` and projects it into the activity graph. The
-plugin is off until it is listed in `plugins[]`. See the
+plugin is off until `hyp bitbucket connect` enables it, or, on HypAware 1.59.0
+and earlier, until it is listed in `plugins[]`. See the
 [Bitbucket integration](integrations/bitbucket.md) for the workflow.
+
+### `hyp bitbucket connect`
+
+```text
+hyp bitbucket connect [--email <address>]
+```
+
+Enables the Bitbucket collector and its graph dependency, runs the token
+sign-in below, and restarts a running service daemon after sign-in. `--email`
+is passed to the sign-in. Re-run the command to finish an interrupted
+connection. The capture scope remains the repositories seen in recorded AI
+sessions. This command needs the first release after HypAware 1.59.0.
 
 ### `hyp bitbucket login`
 
@@ -1751,6 +1793,12 @@ future recording. `--remote <target>` limits the remote scope to one server;
 only with `--session`. Remote deletion uses your login credential and requires
 the session owner or an organization admin. Physical files remain until
 compaction, and copies in published reports aren't covered.
+
+On an enrolled server, the session's token and message counts leave the
+organization's usage totals at the server's next usage-rollup pass, not at
+once. The pass runs every 15 minutes by default. If the server cannot tell
+which days the session covered, for example soon after it restarts, that pass
+rebuilds every day of the organization's usage totals instead.
 
 With `--json`, each entry in a `--session` purge's `local.cache_cleanup`
 admits background file cleanup for one cache partition; it is not a durable

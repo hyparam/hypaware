@@ -2733,7 +2733,6 @@ export interface AiGatewayProjectedMessage {
   message_created_at?: string
   provider_uuid?: string
   parent_uuid?: string
-  logical_parent_uuid?: string
   source_tool_assistant_uuid?: string
   request_id?: string
   prompt_id?: string
@@ -2770,11 +2769,19 @@ export interface AiGatewayProjectedMessage {
   user_type?: string
   permission_mode?: string
   is_sidechain?: boolean
+  /**
+   * Whether this message is input from whoever drives the harness (a person,
+   * or a program calling it), when the adapter's native log says so. Leave it
+   * unset when the log does not: the row then reads null, for unknown
+   * (LLP 0642#others). The gateway overrides it to `false` for rows that
+   * cannot be the driver's input (a non-user role, a tool result, a
+   * sidechain).
+   */
+  is_user_input?: boolean
   /** Subagent id from the provider's native log (e.g. Claude transcript `agentId`). */
   agent_id?: string
   /** Parent thread that spawned this subagent thread (e.g. Codex's `parent_thread_id`). */
   parent_thread_id?: string
-  attachment_type?: string
   hook_event?: string
   is_compact_summary?: boolean
   compact_metadata?: JsonValue

@@ -171,6 +171,7 @@ test('each part shape projects to one part with its block type', async () => {
   assert.equal(call.model, 'fixture-model')
   assert.equal(parts[0].provider, 'fixture-provider', 'the prompt carries the provider that answered it')
   assert.equal(result.message_created_at, new Date((T0 + 3) * 1000).toISOString())
+  assert.deepEqual(parts.map((/** @type {any} */ m) => m.is_user_input), [true, ...new Array(7).fill(undefined)])
 })
 
 test('exchange identity: scoped session id, client, entrypoint, repo and reconcile scope', async () => {
@@ -224,6 +225,7 @@ test('a user shell command is a tool call and result marked user_shell, not a pr
     ['tool', 'tool_result', true],
   ])
   assert.ok(!parts.some((/** @type {any} */ m) => m.content[0].type === 'text'), 'no text prompt')
+  assert.deepEqual(parts.map((/** @type {any} */ m) => m.is_user_input), [false, undefined])
   assert.deepEqual(parts[0].content[0], { type: 'tool_use', id: 'm-shell-0', name: 'bash', input: { command: 'ls' } })
   assert.deepEqual(parts[1].content[0], { type: 'tool_result', tool_use_id: 'm-shell-0', content: 'a\nb', exit_code: 2, is_error: true })
   assert.equal(parts[0].message_id, mintCrushPartId(ROOT, 'm-shell', 0, 'call'))
@@ -318,6 +320,8 @@ test('a task session links to its parent and carries no cost', async () => {
   assert.equal(exchange.entrypoint, 'crush-task')
   assert.equal(exchange.session_id, crushScopeId(CHILD))
   assert.equal(exchange.parent_thread_id, crushScopeId(ROOT))
+  const prompts = exchange.messages.filter((/** @type {any} */ m) => m.role === 'user')
+  assert.deepEqual(prompts.map((/** @type {any} */ m) => m.is_user_input), [false], 'the parent agent wrote a task prompt')
   assert.ok(!JSON.stringify(exchange).includes('session_cost_usd'))
 })
 

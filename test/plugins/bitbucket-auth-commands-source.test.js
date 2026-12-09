@@ -166,7 +166,7 @@ test('login, status, and logout run end to end without printing or logging the t
 test('commands validate their arguments and never take a token as one', async (t) => {
   const f = fixture(t)
   assert.equal(await runBitbucket([], f.ctx()), 0)
-  assert.match(f.stdout(), /hyp bitbucket <login\|logout\|status\|backfill\|sync>/)
+  assert.match(f.stdout(), /hyp bitbucket <connect\|login\|logout\|status\|backfill\|sync>/)
   for (const [fn, argv] of /** @type {const} */ ([
     [runBitbucketLogin, ['--token', TOKEN]], [runBitbucketLogin, [TOKEN]], [runBitbucketLogin, ['--email']],
     [runBitbucketLogout, ['--all']], [runBitbucketStatus, ['x']], [runBitbucketSync, ['acme/widgets']],

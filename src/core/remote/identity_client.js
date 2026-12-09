@@ -2,6 +2,7 @@
 
 import { safeText } from '../http_text.js'
 import { Attr, getLogger } from '../observability/index.js'
+import { clockSkewSeconds, hostOf, netErrorKind } from './net_diag.js'
 import { isServiceStopCode } from './service_token.js'
 
 /**
@@ -227,6 +228,19 @@ async function postToken({ identityBase, body, fetchImpl, operation }) {
   }
   const log = getLogger('remote')
   const url = `${trimSlash(identityBase)}/token`
+  const service = body.grant_type === 'service_token'
+  // Every outcome line names the host, the duration, and the grant: never the
+  // body, which carries the code, verifier, refresh token, or secret.
+  const startedAt = Date.now()
+  /** @param {Record<string, string | number>} [extra] */
+  const fields = (extra = {}) => ({
+    [Attr.COMPONENT]: service ? 'remote' : 'remote-oidc',
+    [Attr.OPERATION]: operation,
+    host: hostOf(url),
+    duration_ms: Date.now() - startedAt,
+    ...(service ? { credential_kind: 'service_token' } : {}),
+    ...extra,
+  })
   // Bound the whole request (connect + body read) so a hung endpoint can't wedge
   // the proxy hot path. clearTimeout in `finally` so a fast response doesn't keep
   // the timer (and the event loop) alive.
@@ -245,6 +259,11 @@ async function postToken({ identityBase, body, fetchImpl, operation }) {
     })
     text = await safeText(res)
   } catch (err) {
+    log.warn('remote.token_network_error', {
+      ...fields(),
+      [Attr.STATUS]: 'failed',
+      [Attr.ERROR_KIND]: controller.signal.aborted ? 'timeout' : netErrorKind(err),
+    })
     if (controller.signal.aborted) {
       throw new Error(`identity endpoint did not respond within ${TOKEN_TIMEOUT_MS / 1000}s`)
     }
@@ -268,13 +287,11 @@ async function postToken({ identityBase, body, fetchImpl, operation }) {
     // Only a known public code is kept: the body is the server's, and an echoed
     // credential must reach neither the thrown message nor the log.
     const errCode = json && typeof json.error === 'string' && PUBLIC_TOKEN_ERRORS.has(json.error) ? json.error : undefined
-    const service = body.grant_type === 'service_token'
+    const skew = clockSkewSeconds(res)
     log.warn('remote.token_error', {
-      [Attr.COMPONENT]: service ? 'remote' : 'remote-oidc',
-      [Attr.OPERATION]: operation,
+      ...fields({ http_status: res.status, ...(skew !== undefined ? { clock_skew_s: skew } : {}) }),
       [Attr.STATUS]: 'failed',
       [Attr.ERROR_KIND]: errCode ?? `http_${res.status}`,
-      ...(service ? { credential_kind: 'service_token' } : {}),
     })
     if (res.status === 403 && isServiceStopCode(errCode)) throw new ServiceTokenStoppedError(errCode)
     // A revoked/expired refresh row must reach the re-login guidance even when
@@ -294,6 +311,13 @@ async function postToken({ identityBase, body, fetchImpl, operation }) {
     }
     throw new Error(`identity endpoint rejected the grant (HTTP ${res.status}${errCode ? ` ${errCode}` : ''})`)
   }
+  if (parseFailed || text === '') {
+    log.warn('remote.token_error', {
+      ...fields({ http_status: res.status }),
+      [Attr.STATUS]: 'failed',
+      [Attr.ERROR_KIND]: parseFailed ? 'response_not_json' : 'response_empty',
+    })
+  }
   if (parseFailed) {
     throw new Error(`identity endpoint returned a non-JSON response (HTTP ${res.status})`)
   }
@@ -304,12 +328,10 @@ async function postToken({ identityBase, body, fetchImpl, operation }) {
     // field extractors below report a misleading "missing 'access_jwt'".
     throw new Error(`identity endpoint returned an empty response (HTTP ${res.status}) - try again`)
   }
-  const service = body.grant_type === 'service_token'
+  const skew = clockSkewSeconds(res)
   log.info('remote.token_ok', {
-    [Attr.COMPONENT]: service ? 'remote' : 'remote-oidc',
-    [Attr.OPERATION]: operation,
+    ...fields({ http_status: res.status, ...(skew !== undefined ? { clock_skew_s: skew } : {}) }),
     [Attr.STATUS]: 'ok',
-    ...(service ? { credential_kind: 'service_token' } : {}),
   })
   return json && typeof json === 'object' ? json : {}
 }

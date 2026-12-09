@@ -45,6 +45,18 @@ test('Pi projects stable native identities, structured tools and one net-usage c
   assert.deepEqual(projectPiEntries(copy()), projection)
 })
 
+test('Pi marks a prompt as user input and extension-injected text as not', () => {
+  const raw = copy()
+  const at = (/** @type {number} */ i) => new Date(Date.UTC(2026, 8, 17, 10, 0, i)).toISOString()
+  raw.entries = [
+    { type: 'message', id: 'typed', parentId: null, timestamp: at(0), message: { role: 'user', content: 'fix the bug' } },
+    { type: 'custom_message', id: 'injected', parentId: 'typed', timestamp: at(1), customType: 'note', content: 'extension context' },
+    { type: 'message', id: 'answer', parentId: 'injected', timestamp: at(2), message: { role: 'assistant', content: 'done' } },
+  ]
+  const projection = projectPiEntries(raw)
+  assert.deepEqual(projection?.messages.map(m => [m.role, m.is_user_input]), [['user', true], ['user', false], ['assistant', undefined]])
+})
+
 test('Pi fork copies and nested tool aggregates do not add billed usage twice', () => {
   const raw = copy()
   raw.entries[2].message.usage = { input: 99, output: 99, totalTokens: 198 }
@@ -105,7 +117,10 @@ async function writeSession(root, raw, name) {
 async function collect(provider, context) {
   const items = []
   const events = []
-  for await (const entry of provider.run(context)) (entry.type === 'event' ? events : items).push(entry)
+  for await (const entry of provider.run(context)) {
+    if (entry.type === 'event' && entry.event === 'progress') continue
+    ;(entry.type === 'event' ? events : items).push(entry)
+  }
   return { items, events }
 }
 

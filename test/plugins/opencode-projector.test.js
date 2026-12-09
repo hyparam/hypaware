@@ -251,3 +251,35 @@ test('an errored assistant turn carries its error onto a row', () => {
   // go somewhere else to survive at all.
   assert.equal(/** @type {any} */ (last.raw_frame).type, 'future-shape')
 })
+
+test('a typed prompt is user input; a synthetic part, a synthetic message and a child session are not', () => {
+  /** @param {(raw: any) => void} [edit] */
+  const userInput = (edit) => {
+    const raw = /** @type {any} */ (exportFixture())
+    delete raw.info.parentID
+    edit?.(raw)
+    return projectOpenCodeSnapshot(raw)?.messages.map((message) => message.is_user_input)
+  }
+  assert.deepEqual(userInput(), [true, undefined])
+  assert.deepEqual(userInput((raw) => { raw.messages[0].parts[0].synthetic = true }), [false, undefined])
+  assert.deepEqual(userInput((raw) => {
+    raw.messages[0].parts.push({ ...raw.messages[0].parts[0], id: 'part_injected', synthetic: true })
+  }), [true, undefined], 'a prompt with harness text riding along is still the prompt')
+  // The typed part's row reads the message's value; the synthetic part's row carries its own.
+  const mixed = /** @type {any} */ (exportFixture())
+  delete mixed.info.parentID
+  mixed.messages[0].parts.push({ ...mixed.messages[0].parts[0], id: 'part_injected', synthetic: true })
+  const mixedProjection = projectOpenCodeSnapshot(mixed)
+  assert.ok(mixedProjection)
+  const userRows = aiGatewayRowsFromProjectedExchange(mixedProjection).filter((row) => row.role === 'user' && row.part_type === 'text')
+  assert.deepEqual(userRows.map((row) => row.is_user_input), [true, false], 'attached text is not what the person typed')
+  assert.deepEqual(userInput((raw) => { raw.messages[0].parts[0].type = 'file' }), [undefined, undefined])
+  assert.deepEqual(userInput((raw) => { raw.info.parentID = 'ses_parent' }), [false, undefined])
+
+  const v2 = { info: { id: 'ses_v2', location: { directory: '/work/v2' } }, messages: [
+    { id: 'msg_user_v2', type: 'user', text: 'Read notes', time: { created: 1001 } },
+    { id: 'msg_synthetic_v2', type: 'synthetic', text: 'Continue', time: { created: 1002 } },
+  ] }
+  const projected = projectOpenCodeSnapshot(v2)
+  assert.deepEqual(projected?.messages.map((message) => [message.role, message.is_user_input]), [['user', true], ['synthetic', undefined]])
+})

@@ -227,6 +227,7 @@ test('a signal that is not a user prompt is not a prompt, and is counted', async
   const parts = contentParts(await project({ messages, skipped }))
   assert.ok(!JSON.stringify(parts).includes('fixture reminder'))
   assert.equal(parts.filter((/** @type {any} */ p) => p.role === 'user').length, 2)
+  assert.ok(parts.every((/** @type {any} */ p) => p.is_user_input === (p.role === 'user' ? true : undefined)), 'a user signal is the prompt')
   assert.equal(skipped.signal_other, 1)
 })
 

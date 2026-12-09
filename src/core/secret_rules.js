@@ -6,7 +6,10 @@
 
 export const SECRET_MASK = '[REDACTED]'
 
-export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|authorization)$/i
+// @ref LLP 0503#export-seam: AWS credentials are among the built-ins; the
+// secret access key and session token are named fields in every form AWS
+// writes them (the credentials file, the CLI cache, the environment)
+export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:aws[_-]?)?session[_-]?token|x[_-]?amz[_-]?security[_-]?token|authorization)$/i
 
 // Small, maintained patterns with recognizable credential syntax. Avoid a
 // thousands-of-regex pass over every string in a growing transcript.
@@ -32,11 +35,89 @@ const PATTERNS = [
   // match only where a run starts; `\b` would retry at every `-eyJ` in a long
   // run and backtrack to its end each time, which is quadratic.
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8}[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/g,
+  // An AWS STS session token, whatever surrounds it: a standard base64 run of
+  // 300 or more characters that starts where the run starts, with the prefix
+  // every STS token's encoding opens with (`IQoJb3JpZ2lu` is "!\n\torigin",
+  // the others the older "aws" forms). Only a run start can match, so a blob
+  // that holds the prefix further in is kept.
+  // @ref LLP 0640#sts-token [implements]: session tokens are recognized by their STS prefix, not by a field name
+  /(?<![A-Za-z0-9/+=])(?:(?:IQoJb3JpZ2lu|FwoGZXIvYXdz|FQoGZXIvYXdz)[A-Za-z0-9/+]{288}|AQoDYXdz[A-Za-z0-9/+]{292})[A-Za-z0-9/+]*={0,2}/g,
 ]
 // The key may be quoted, as in JSON `"password": "..."`, or escaped JSON
 // `\"password\": \"...\"`, so a credential inside a column too large to walk
 // (or inside a JSON string) is still masked.
-const ASSIGNMENT = /\b((?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?)[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+//
+// The AWS names start after anything but a letter or digit, so a name that
+// carries a prefix (`TF_VAR_aws_secret_access_key=`, `MY_AWS_SESSION_TOKEN=`)
+// counts: `\b` cannot start a match after an underscore. A bare session
+// token key counts only when its value is quoted (`sessionToken: '...'`, as
+// Node prints SDK credentials; `"SessionToken": "..."`; Python's `b'...'`),
+// so `sessionToken: string` and `sessionToken = getToken()` are kept.
+const ASSIGNMENT = /(\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])(?:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])session[_-]?token(?:\\?["'])?\s*[=:]\s*b?\\?["'])[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// An AWS session token in a presigned URL's query or a request header. In a
+// URL the value ends at the next `&`, so the rest of the URL is kept.
+const AMZ_SECURITY_TOKEN = /((?<![A-Za-z0-9])x[_-]?amz[_-]?security[_-]?token(?:\\?["'])?\s*[=:]\s*b?(?:\\?["'])?)[^\s"'<>;,}{&]{4}[^\s"'<>;,}{&]*/gi
+// `aws iam create-access-key --output text` (and a table wide enough to fit
+// one row) prints the key id and its secret on one line with no field names:
+// a 40-character secret within 120 characters after an AKIA or ASIA id on
+// the same line. The gap is bounded, so the cost per id is too.
+const KEY_ID = /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g
+const KEY_ID_WINDOW = 120
+const SECRET_LENGTH = 40
+
+/** @param {number} code a character of a standard base64 run */
+function base64Char(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 47 || code === 43
+}
+
+/**
+ * Masks every standalone 40-character base64 run that starts within
+ * KEY_ID_WINDOW characters after a key id on its line, not only the first, so
+ * a commit SHA between the id and its secret does not hide the secret. A run
+ * counts only where it starts and ends: not right after the id, not padded
+ * with `=`, not part of a longer run. Each id reads at most its window and one
+ * run past it, so the cost is linear in the text.
+ * @ref LLP 0640#key-id-window [implements]: every 40-character run in the window, not the first
+ * @param {string} text
+ */
+function keyIdSecrets(text) {
+  if (!text.includes('AKIA') && !text.includes('ASIA')) return text
+  /** @type {string[] | undefined} */
+  let parts
+  let copied = 0
+  const length = text.length
+  KEY_ID.lastIndex = 0
+  while (KEY_ID.exec(text)) {
+    const after = KEY_ID.lastIndex
+    // Only a run that starts in the window, before the line ends, counts. The
+    // line end is found by the scan itself: an unbounded `indexOf` would read
+    // to the end of a text with no newline once per id.
+    const stop = Math.min(after + KEY_ID_WINDOW + 1, length)
+    // A run the id itself borders is not one a secret starts.
+    let i = after
+    while (i < length && i < stop + SECRET_LENGTH && base64Char(text.charCodeAt(i))) i++
+    while (i < stop) {
+      const code = text.charCodeAt(i)
+      if (code === 10) break
+      if (!base64Char(code)) {
+        i++
+        continue
+      }
+      const start = i
+      while (i < length && i - start <= SECRET_LENGTH && base64Char(text.charCodeAt(i))) i++
+      if (i - start === SECRET_LENGTH && text.charCodeAt(i) !== 61) {
+        if (start >= copied) {
+          ;(parts ??= []).push(text.slice(copied, start), SECRET_MASK)
+          copied = i
+        }
+      } else {
+        // The rest of a longer run, read only as far as a run in this window could reach.
+        while (i < length && i < stop + SECRET_LENGTH && base64Char(text.charCodeAt(i))) i++
+      }
+    }
+  }
+  return parts ? parts.join('') + text.slice(copied) : text
+}
 
 /** @param {string} text */
 function privateKeys(text) {
@@ -231,9 +312,12 @@ function maskRandomTokens(text) {
  */
 export function redactSecretText(text) {
   let result = privateKeys(text)
+  // Before the key-id pattern masks the id this rule anchors on.
+  result = keyIdSecrets(result)
   for (const pattern of PATTERNS) result = result.replace(pattern, SECRET_MASK)
   // A value that ends in a backslash ends at an escaped quote: keep the escape.
   result = result.replace(ASSIGNMENT, (match, prefix) => prefix + SECRET_MASK + (match.endsWith('\\') ? '\\' : ''))
+  result = result.replace(AMZ_SECURITY_TOKEN, (match, prefix) => prefix + SECRET_MASK)
   return maskRandomTokens(result)
 }
 
@@ -243,5 +327,5 @@ export function isSensitiveFile(file) {
   const name = normalized.split('/').at(-1) ?? ''
   if (/^\.env(?:\.|$)/.test(name) && !/\.(?:example|sample|template)$/.test(name)) return true
   return /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|\.npmrc|\.netrc|\.git-credentials|\.zshrc|\.bashrc|\.bash_profile|\.profile|\.zsh_history|\.bash_history|secrets\.ya?ml|master\.key|service[-_]account\.json)$/.test(name) ||
-    /\.(?:pem|key)$/.test(name) || /(?:^|\/)(?:\.aws\/(?:credentials|config)|\.docker\/config\.json|\.kube\/config)$/.test(normalized)
+    /\.(?:pem|key)$/.test(name) || /(?:^|\/)(?:\.aws\/(?:credentials|config|cli\/cache\/[^/]+\.json)|\.docker\/config\.json|\.kube\/config)$/.test(normalized)
 }

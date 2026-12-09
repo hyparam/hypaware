@@ -7,6 +7,7 @@
 **Date:** 2026-11-17
 **Extends:** LLP 0032, LLP 0360
 **Related:** LLP 0012, LLP 0023, LLP 0361, LLP 0367, LLP 0374, LLP 0392, LLP 0409, LLP 0512, LLP 0592
+**Extended-by:** LLP 0641 (standalone connection enables the collector and invokes its login)
 
 ## Request
 

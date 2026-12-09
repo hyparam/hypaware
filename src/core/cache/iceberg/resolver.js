@@ -116,11 +116,13 @@ export function isStagedWriteName(name) {
  * semantics `icebird`'s file catalog expects.
  *
  * The writer implements the optional `flush()` hook, which
- * `hyparquet-writer` calls after every row group: buffered bytes are
- * appended to the temp file and the in-memory buffer index resets to
- * zero. Without it a data file is fully materialized in memory before it
- * lands, which caps how large a file a streaming writer may build. With
- * it, peak buffer is one row group regardless of final file size.
+ * `hyparquet-writer` calls between data pages and after every row group:
+ * buffered bytes are appended to the temp file and the in-memory buffer
+ * index resets to zero. Without it a data file is fully materialized in
+ * memory before it lands, which caps how large a file a streaming writer
+ * may build. With it, peak buffer is at most one row group regardless of
+ * final file size. Each flush that wrote bytes also returns a promise that
+ * gives the event loop a turn before encoding goes on.
  * `ByteWriter.offset` stays the cumulative byte count, so every parquet
  * offset recorded in the footer remains file-absolute.
  *
@@ -196,11 +198,16 @@ function localWriter(ByteWriter, filePath, options) {
     writer.index = 0
   }
 
+  // The write itself stays synchronous, so `park()` and `abort()` never see
+  // bytes in flight. The returned promise only gives the event loop a turn:
+  // `hyparquet-writer` waits for it between data pages, which is what keeps
+  // encoding a large row group from holding the loop for seconds.
   writer.flush = function () {
     if (!writer.index) return
     openTmp()
     fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
     writer.index = 0
+    return new Promise((resolve) => setImmediate(resolve))
   }
 
   writer.park = function () {

@@ -308,7 +308,28 @@ status report the error. Repair the saved state and restart HypAware before
 relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
-exclusion, except on Grok Build, where a fork or subagent inherits its parent's.
+exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
+parent's. On Claude (`claude --fork-session`, `/branch`), `hyp session ignore`
+records the first lines the session wrote itself (their IDs, not their text).
+A later session that carries one of those lines is a copy of it: where the
+managed Claude hook runs, the copy is ignored before its first exchange, and
+the transcript backfill does not import it whether or not the hook ran (LLP
+0637). Without the hook, the live gateway still records such a copy. If the
+hook recognizes a copy but cannot save its ignore, the copy is recorded, and
+the hook's warning goes only to its error output, which Claude Code does not
+show: run `hyp session status` in a fork to check that it is ignored.
+Ignoring a fork normally leaves the session it was forked from, and that
+session's other forks, recorded. There are two rare exceptions: the fork was
+made within 2 seconds of the last line it copied (a script can do this), or the
+computer's clock was set ahead when those lines were written. Then ignoring the
+fork also stops recording the session it was forked from, and nothing in
+Claude Code says so. `hyp session status` in that session shows it as ignored,
+and `hyp session unignore` there names the fork it was matched to; recording it
+again means releasing that fork too. A fork made before the session was ignored
+is ignored at its next prompt if it carries lines the session wrote; what it
+recorded before that stays. To unignore a fork while the session it was copied
+from stays ignored, `hyp session unignore` refuses and names that session,
+because the fork would be ignored again at its next prompt.
 For attached Claude Desktop Code sessions, the managed SessionStart hook
 supplies the ID to later Bash commands. Hosts without hooks or `CLAUDE_ENV_FILE`
 require an explicitly verified ID; a matching directory or recent transcript is
@@ -424,7 +445,8 @@ was recorded. Existing directory and session withholding applies first.
 Configure [additional regex patterns](CONFIGURATION.md#redact-exported-content)
 for your organization's secret formats.
 
-Built-ins recognize common AI and GitHub keys, AWS access-key IDs, Slack tokens,
+Built-ins recognize common AI and GitHub keys, AWS access-key IDs, secret
+access keys and session tokens, Slack tokens,
 Google API keys (`AIza...`), Stripe live secret keys (`sk_live_...`), JWTs with
 or without a `Bearer` prefix, bearer tokens, HTTP Basic credentials (`Basic`
 followed by 16 or more base64 characters; the scheme name must be capitalized),
@@ -438,6 +460,34 @@ what they mask there cannot be restored. They also mask file-tool
 payloads for `.env` variants, private-key files, common credential stores and
 shell configuration/history. Template files such as `.env.example` do not
 trigger full-file masking, though credential patterns still apply.
+
+AWS secret access keys and session tokens are recognized by the name AWS writes
+them under: `aws_secret_access_key` and `aws_session_token` in the credentials
+file and the environment, also behind a prefix such as `TF_VAR_`;
+`SecretAccessKey` and `SessionToken` in JSON such as `aws sts` output and the
+AWS CLI's credential cache; a quoted `sessionToken` value, as SDKs print
+credentials; and `X-Amz-Security-Token` in a presigned URL or a request header.
+A secret that follows an access-key ID on the same line, as
+`aws iam create-access-key --output text` prints it, is masked too: the rule
+masks every 40-character run that starts within 120 characters after the ID, so
+a commit SHA between the ID and the secret is masked along with it. A session
+token is also recognized with no field name next to it: a run of 300 or more
+base64 characters that starts with one of the four known prefixes STS session
+tokens begin with, wherever it appears, such as on a line of its own, in an
+error message, under a generic name in Terraform or CloudFormation output, or
+as an unquoted `SessionToken` value in YAML. The AWS CLI's credential cache
+(`.aws/cli/cache`) also counts as a credential store for file-tool masking; the
+AWS SSO token cache does not. A secret access key with no field name and no
+access-key ID near it, such as one printed on a line of its own or under a
+generic name in Terraform or CloudFormation output, is not recognized by these
+rules. A secret or session token broken across lines is usually missed, and so
+is a session token shorter than 300 characters or one that starts with a prefix
+the rule does not know. The random-token heuristic below catches nearly every
+such secret access key with no `/` or `+` (about 3 in 10 keys have neither).
+These AWS rules need the first release after HypAware 1.58.0. Two of them need
+the first release after HypAware 1.59.0: masking every 40-character run after
+an access-key ID (1.59.0 masks only the first), and recognizing a session token
+by its prefix with no field name next to it.
 
 A heuristic also masks unknown random tokens: a standalone run of 32 to 128
 letters, digits, `-` and `_` that mixes uppercase, lowercase and digits and is
@@ -523,7 +573,34 @@ HypAware's operational diagnostics are separate from product telemetry:
   `~/.hyp/hypaware/dev-telemetry/`.
 - Without that setting, an inherited `OTEL_EXPORTER_OTLP_ENDPOINT` sends those
   diagnostics to the configured endpoint.
-- With neither setting, those diagnostic providers do not record or export data.
+- With neither setting, those diagnostic providers do not record or export
+  data, apart from the CLI log described next.
+
+Every `hyp` command except the daemon and the client hooks also writes its own
+diagnostics to a local file, `~/.hyp/hypaware/logs/cli.log`, whatever these
+settings are. Each line is one JSON object: an event or span name, a span's
+duration and status, the command name (never its other arguments), the process
+ID, and the attributes the command emitted, such as file names, sizes, and
+session IDs during a history import. It is designed never to hold credentials,
+prompt content, or the text of a SQL query, and spans under 100 ms that did not
+fail are left out. An error's message and stack are kept so a failure can be
+diagnosed, with credentials masked first and the text cut to 1,000 characters.
+The masking covers the token shapes HypAware knows, a key cut short behind a
+known prefix such as `sk-ant-`, a URL password, and the value of a field or
+variable whose name says it is a credential. The piece of its input that a
+JSON parse error quotes, which can be part of a conversation or a key, is
+removed. Another error that quotes a few characters of what it failed on can
+still leave a fragment of a secret with none of those shapes. A failed query's message, which quotes the
+query, is written as `[dropped: <class>]`, where `<class>` is the error's type.
+There are two exceptions, each kept after HypAware masks
+credentials in it and cuts it to 500 characters: the excerpt of npm's output
+that a failed global install logs, and the excerpt of the output of a failed
+call to the service manager that runs the daemon (launchctl, systemctl or
+schtasks). The file is created 0600 in a 0700 directory, and HypAware never
+sends it anywhere; it leaves your machine only if you send it yourself. When a command
+starts and the file is past 10 MB, it is renamed to `cli.log.1`, replacing the
+previous one. Each command writes at most 10 MB, so the two stay near 20 MB
+unless several long-running commands, such as `hyp mcp serve`, write at once.
 
 These diagnostics use component, operation, and status attributes. They are
 designed to exclude credentials and raw prompt content. Service output logs are
@@ -584,6 +661,14 @@ Query usage and MCP tool calls are sent only to a server that reports it
 accepts them; an older server receives the other rows without them. An
 agent's shell is recognized by the presence of environment variables that
 known agents set; their values are not read or sent.
+
+The daemon health counts and gauges carry only a stage (capture, write or
+export): totals of rows, bytes and failures, the bytes captured but not yet
+written and how long the oldest has waited, and the time since each stage last
+succeeded. Sessions from `local-only` folders and clients are recorded on this
+host, so they are in the capture and write figures; they are never exported,
+so they are not in the export figures. Ignored sessions are never recorded and
+are not counted.
 
 Conversations, prompts, responses, argument values, SQL, file paths, credentials,
 and free-text error messages are excluded. Coverage is partial: a killed process

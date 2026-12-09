@@ -38,7 +38,7 @@ async function setup(t) {
 /** @param {any} iterable */
 async function collect(iterable) {
   const items = []
-  for await (const item of iterable) items.push(item)
+  for await (const item of iterable) { if (item.type === 'event' && item.event === 'progress') continue; items.push(item) }
   return items
 }
 
@@ -62,6 +62,9 @@ test('Droid native format projects stable IDs, sequence, models and tools withou
   assert.equal(projection.messages[1].previous_message_id?.[0], projection.messages[0].message_id)
   assert.deepEqual(projectDroidEntries(fixture[0], entries, entries.map(e => e.seq)), projection)
   assert.notEqual(projectDroidEntries({ ...fixture[0], id: 'fork' }, entries, entries.map(e => e.seq))?.messages[0].message_id, projection.messages[0].message_id)
+  assert.ok(projection.messages.every(m => m.is_user_input === undefined), 'a root session has no marker to decide by')
+  const child = projectDroidEntries({ ...fixture[0], callingSessionId: 'parent-session' }, entries, entries.map(e => e.seq))
+  assert.deepEqual(child?.messages.map(m => [m.role, m.is_user_input]), [['user', false], ['assistant', undefined], ['user', false], ['assistant', undefined]])
   assert.equal(droidSessionHeader({ ...fixture[0], version: 3 }), undefined)
   assert.equal(droidSessionHeader({ ...fixture[0], cwd: 'relative' }), undefined)
 })

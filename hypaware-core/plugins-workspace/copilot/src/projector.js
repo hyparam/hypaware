@@ -42,7 +42,15 @@ export function projectSpan(span, attrs, sessionId, cwd, harness) {
       if (Array.isArray(parts)) {
         if (parts.length > 2048) throw new Error('part_count_limit')
         const content = parts.filter(p => p?.type === 'text' && typeof p.content === 'string').map(p => ({ type: 'text', text: p.content }))
-        if (content.length) add('user', content, 'user')
+        if (content.length) {
+          add('user', content, 'user')
+          // A root turn span's input is the submitted turn. A child chat's was written by its
+          // parent agent, and a nested span says nothing about who started it, so it stays unset.
+          // @ref LLP 0642#others [implements]: span parentage decides, never the text
+          const last = messages.at(-1)
+          if (last && attrs['copilot_chat.parent_chat_session_id']) last.is_user_input = false
+          else if (last && !span.parent_span_id) last.is_user_input = true
+        }
       }
     }
   } else if (span.operation_name === 'chat') {

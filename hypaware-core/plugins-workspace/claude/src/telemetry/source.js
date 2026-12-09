@@ -802,6 +802,19 @@ function makeReceiveHandler({ ctx, deps, state, usageByRequestId, sessionBodyFac
           bodies_projected: spooled.bodies.size,
           bodies_missing: spooled.missing,
         })
+        // The first batch that landed rows for this listener: the same
+        // once-per-client onboarding line the gateway writes for proxied
+        // clients, so one search proves capture for every client. The running
+        // total equals this batch exactly once, so no extra state is kept.
+        if (rowsWritten > 0 && state.rowsWritten === rowsWritten) {
+          ctx.log.info('gateway.first_request', {
+            [Attr.PLUGIN]: PLUGIN_NAME,
+            hyp_client: deps.clientName,
+            upstream: 'otel',
+            provider: 'anthropic',
+            rows_written: rowsWritten,
+          })
+        }
       },
       { component: 'plugin.claude' }
     )

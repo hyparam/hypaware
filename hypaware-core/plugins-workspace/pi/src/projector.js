@@ -113,6 +113,8 @@ function projectEntry(session, entry, inherited) {
     provider: stringValue(msg.provider), model: stringValue(msg.model),
     stop_reason: stringValue(msg.stopReason), attributes,
     ...(summary ? { is_compact_summary: true, provider_subtype: entry.type } : {}),
+    // @ref LLP 0642#others [implements]: Pi logs a prompt as a user `message` entry and extension-injected text as `custom_message`
+    ...(role === 'user' ? { is_user_input: !custom } : {}),
   }
   return result
 }

@@ -49,6 +49,7 @@ import { withheldStringTimestampBounds } from '../../query/string-timestamp-boun
 /**
  * @import { ColumnSpec, ScannableDataSource } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { AppendOptions } from '../../../../src/core/cache/types.js'
+ * @import { CachePartitioningDeclaration } from '../../../../src/core/iceberg/types.js'
  * @import { Catalog, Lister, Manifest, ManifestEntry, PartitionSpec, Resolver, Schema, TableMetadata } from 'icebird/src/types.js'
  * @import { AsyncDataSource, AsyncRow, ExprNode } from 'squirreling'
  * @import { AsyncBuffer, FileMetaData, ParquetQueryFilter } from 'hyparquet'
@@ -112,8 +113,12 @@ export async function appendRowsToTable(tablePath, columns, rows, options) {
   const url = tableUrlForDir(tablePath)
   const { resolver, lister } = await getLocalIO()
   const catalog = fileCatalog({ resolver, lister, conditionalCommits: true })
-  const schema = icebergSchemaForColumns(columns)
   const declaration = options?.declaration
+  // A batch from a writer older than the retirement still names the column.
+  // It is left out here, or the merge below would add it straight back.
+  const retired = retiredColumnSet(declaration)
+  if (retired) columns = columns.filter((column) => !retired.has(column.name))
+  const schema = icebergSchemaForColumns(columns)
 
   // Coerce/validate rows up front, before any metadata commit (table create
   // or schema evolution). A row-level rejection (null in a required column, a
@@ -169,7 +174,10 @@ export async function appendRowsToTable(tablePath, columns, rows, options) {
       // (type changes, dropped/partition columns, new required columns,
       // nullable→required tightening), and assigns fresh ids to new *nullable*
       // columns. Only additive (new-nullable) deltas survive to here.
-      effectiveSchema = mergeFieldIdsFromTable(columns, existingSchema, partitionColumns)
+      effectiveSchema = mergeFieldIdsFromTable(columns, existingSchema, partitionColumns, {
+        retired,
+        lastColumnId: Number(existing['last-column-id']),
+      })
     }
     const existingSpec = currentPartitionSpec(existing)
     if (existingSpec) {
@@ -302,7 +310,53 @@ function schemaNeedsEvolution(prior, next) {
     if (!before) return true
     if (before.required !== f.required) return true
   }
-  return false
+  // Every id in `next` is in `prior`, so a shorter list dropped a retired column.
+  return next.fields.length !== prior.fields.length
+}
+
+/**
+ * @param {CachePartitioningDeclaration | undefined} declaration
+ * @returns {Set<string> | undefined} undefined when the dataset retires nothing
+ */
+function retiredColumnSet(declaration) {
+  const names = declaration?.retiredColumns
+  return names && names.length > 0 ? new Set(names) : undefined
+}
+
+/**
+ * Remove the dataset's retired columns from a table that still holds them: a
+ * metadata-only commit, the same one an added column takes. The append path
+ * does this for a table it writes to; this is for a table nothing writes to
+ * any more, called from the maintenance tick.
+ *
+ * A commit lost to a concurrent writer is left for the next tick: that
+ * writer's own append drops the columns anyway.
+ *
+ * @param {string} tablePath
+ * @param {CachePartitioningDeclaration | undefined} declaration
+ * @returns {Promise<string[]>} the names dropped
+ */
+export async function dropRetiredColumns(tablePath, declaration) {
+  const retired = retiredColumnSet(declaration)
+  if (!retired || !declaration || !tableExists(tablePath)) return []
+  const url = tableUrlForDir(tablePath)
+  const { resolver, lister } = await getLocalIO()
+  const { metadata } = await loadLatestFileCatalogMetadata({ tableUrl: url, resolver, lister })
+  const existingSchema = currentSchema(metadata)
+  if (!existingSchema) return []
+  const partitionColumns = new Set(declaration.iceberg.fields.map(f => f.column))
+  const dropped = existingSchema.fields.filter((f) => retired.has(f.name) && !f.required && !partitionColumns.has(f.name))
+  if (dropped.length === 0) return []
+  const drop = new Set(dropped.map((f) => f.name))
+  const effectiveSchema = { ...existingSchema, fields: existingSchema.fields.filter((f) => !drop.has(f.name)) }
+  const catalog = fileCatalog({ resolver, lister, conditionalCommits: true })
+  try {
+    await evolveSchemaInPlace({ catalog, tableUrl: url, resolver, lister, existingSchema, effectiveSchema })
+  } catch (err) {
+    if (!isCommitCollision(err)) throw err
+    return []
+  }
+  return dropped.map((f) => f.name)
 }
 
 /**

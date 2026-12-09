@@ -23,6 +23,8 @@ export function projectOpenCodeSnapshot(raw, opts = {}) {
   const cwd = openCodeSessionCwd(session)
   if (!cwd) return undefined
 
+  // A session with a parent was started by the parent's agent, so its prompts are not the driver's.
+  const child = Boolean(stringValue(session.parentID))
   /** @type {AiGatewayProjectedMessage[]} */
   const projected = []
   for (const rawMessage of messages) {
@@ -31,6 +33,10 @@ export function projectOpenCodeSnapshot(raw, opts = {}) {
     const parts = Array.isArray(rawMessage.parts) ? rawMessage.parts : []
     const v2 = !isPlainObject(rawMessage.info) && typeof info.type === 'string'
     const message = projectMessage(info, parts, projected.length, v2)
+    if (message?.role === 'user') {
+      const input = child ? false : v2 ? true : typedText(parts)
+      if (input !== undefined) message.is_user_input = input
+    }
     if (message) projected.push(message)
   }
   if (projected.length === 0) return undefined
@@ -127,6 +133,25 @@ function projectMessage(info, parts, index, v2 = false) {
   return message
 }
 
+/**
+ * OpenCode 1 marks a text part the harness wrote into a user message
+ * `synthetic`. OpenCode 2 gives such text its own message type, so its `user`
+ * type needs no part check.
+ *
+ * @ref LLP 0642#others [implements]: the part's own `synthetic` flag decides, never its text
+ * @param {unknown[]} parts
+ * @returns {boolean | undefined} undefined for a message with no text part
+ */
+function typedText(parts) {
+  let input
+  for (const part of parts) {
+    if (!isPlainObject(part) || part.type !== 'text') continue
+    if (part.synthetic !== true) return true
+    input = false
+  }
+  return input
+}
+
 /** @param {unknown} session */
 export function openCodeSessionCwd(session) {
   if (!isPlainObject(session)) return undefined
@@ -203,7 +228,8 @@ function projectPart(part) {
     })
   }
   if (type === 'text') {
-    return /** @type {JsonObject} */ ({ type: 'text', part_id: id, text: stringValue(part.text) ?? '', raw_frame: jsonObject(part) })
+    // A `synthetic` text part is text OpenCode wrote into the message, such as an attached file's contents.
+    return /** @type {JsonObject} */ ({ type: 'text', part_id: id, text: stringValue(part.text) ?? '', ...(part.synthetic === true ? { is_user_input: false } : {}), raw_frame: jsonObject(part) })
   }
   if (type === 'reasoning') {
     return /** @type {JsonObject} */ ({ type: 'thinking', part_id: id, thinking: stringValue(part.text) ?? '', raw_frame: jsonObject(part) })

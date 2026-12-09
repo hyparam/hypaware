@@ -708,7 +708,22 @@ export async function collectHypAwareStatus(opts = {}) {
       // A service the operator stopped needs neither: `hyp daemon start`
       // bootstraps the preserved plist back in and kickstarts it, which is
       // the one step missing and the exact reverse of what stopped it.
-      repair: [capturingNothing ? 'hyp daemon install' : stoppedOnPurpose ? 'hyp daemon start' : 'hyp daemon restart'],
+      // The rest is the warning, and `hyp daemon restart` fails there too
+      // (issue #1390). When the probe answered, the unit is known unloaded and
+      // a live process (a foreground `hyp daemon run`) is capturing: it has
+      // to stop first, over the control channel `hyp daemon stop` uses for an
+      // unsupervised daemon, or the service the install starts finds it
+      // holding the pid and exits. When the probe could not answer, whether
+      // the unit is loaded is unknown, and the install's load step is the one
+      // that works either way. One string, because `hyp status` prints only
+      // the first repair, and its comment says the stop ends a foreground
+      // daemon someone may be running on purpose. This branch never runs on
+      // win32 (the task probe reports installed and loaded as one fact), so
+      // `&&` is always a POSIX shell's.
+      repair: [capturingNothing ? 'hyp daemon install'
+        : stoppedOnPurpose ? 'hyp daemon start'
+          : daemon.error === undefined ? 'hyp daemon stop && hyp daemon install  # hands capture from the foreground daemon to the service'
+            : 'hyp daemon install'],
     })
   }
 

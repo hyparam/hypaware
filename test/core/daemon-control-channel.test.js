@@ -20,6 +20,7 @@ import { processIsAlive, writePidFile, readPidFile } from '../../src/core/daemon
 import { pidFilePath, processingStateRoot } from '../../src/core/runtime/paths.js'
 import { resolveHypHome } from '../../src/core/cli/walkthrough.js'
 import { defaultConfigPath } from '../../src/core/config/schema.js'
+import { unissuedPid } from '../helpers/unissued_pid.js'
 
 /** @import { TestContext } from 'node:test' */
 
@@ -431,7 +432,7 @@ test('requestDaemonStop clears a stale processing pid file on a confirmed exit',
   try {
     stageAbandonedPidFile(stateRoot, spawnStoppableChild(t, stateRoot))
     const processingRoot = processingStateRoot(stateRoot)
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     stageAbandonedPidFile(processingRoot, deadPid)
 
@@ -477,7 +478,7 @@ test('requestDaemonStop leaves a live processing pid file byte-identical', async
 test('requestDaemonStop clears a stale processing pid file when the daemon is already gone', async (t) => {
   const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-gone-processing-'))
   try {
-    const deadPid = 999999
+    const deadPid = unissuedPid()
     assert.equal(processIsAlive(deadPid), false, 'the fixture needs a pid no process holds')
     stageAbandonedPidFile(stateRoot, deadPid)
     const processingRoot = processingStateRoot(stateRoot)

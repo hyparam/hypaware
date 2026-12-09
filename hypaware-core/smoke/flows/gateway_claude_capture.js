@@ -462,6 +462,14 @@ export async function run({ harness, expect }) {
     exchanges,
     (rows) => Array.isArray(rows) && rows.length === 2,
   )
+  // Two captured requests from one client, one onboarding line.
+  const firstRequests = logs.filter((/** @type {any} */ l) => l.body === 'gateway.first_request')
+  expect.that(
+    'logs: gateway.first_request logged once for claude with the upstream status',
+    firstRequests,
+    (rows) => Array.isArray(rows) && rows.length === 1 &&
+      rows[0].attributes?.hyp_client === 'claude' && rows[0].attributes?.status_code === 200,
+  )
 }
 
 // ---------------------------------------------------------------------

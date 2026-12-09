@@ -250,7 +250,7 @@ test('cross-process purge refuses an active rewrite, then reclaims its output on
   assert.deepEqual((await rows(resolveIcebergDir(partition))).map(row => row.session_id), ['keep'])
 })
 
-test('mutation guard never expires a live owner, recovers a dead owner, and fails closed on missing ownership', async t => {
+test('mutation guard never expires a live owner, recovers a dead owner, takes an empty lock, and fails closed on a malformed one', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cache-guard-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const partition = path.join(root, 'partition')
@@ -272,7 +272,15 @@ test('mutation guard never expires a live owner, recovers a dead owner, and fail
   await assert.rejects(fs.stat(guard), { code: 'ENOENT' })
   await assert.rejects(withPartitionMutationLock(partition, async () => { throw new Error('injected') }), /injected/)
   await withPartitionMutationLock(partition, async () => {})
+  // Empty is what a hard kill inside a claim or release leaves. A fresh one
+  // may be a claim in flight, so it is only taken once it has aged.
   await fs.mkdir(guard)
+  await assert.rejects(withPartitionMutationLock(partition, async () => assert.fail('must refuse')), isPartitionMutationBusy)
+  await fs.utimes(guard, new Date(0), new Date(0))
+  await withPartitionMutationLock(partition, async () => {})
+  await assert.rejects(fs.stat(guard), { code: 'ENOENT' })
+  await fs.mkdir(guard)
+  await fs.writeFile(path.join(guard, 'not-an-owner'), '')
   await assert.rejects(withPartitionMutationLock(partition, async () => assert.fail('must refuse')), /unverifiable/)
   // The refusal is identified by its tag, never its wording. `purgeCache`
   // absorbs exactly this failure per partition and rethrows every other, so a
@@ -304,15 +312,15 @@ for (const source of [false, true]) test(`buffered append rechecks under the gua
     { session_id: 'keep', org: 'a', body: 'neighbor' },
   ]
   if (source) await storage.appendRows(partition, columns, input)
-  const mkdir = sync.mkdirSync
+  // The guard's owner is published by renaming a staged directory onto the lock name.
+  const rename = sync.renameSync
   let fenced = false
-  sync.mkdirSync = /** @type {typeof sync.mkdirSync} */ (function (directory, options) {
-    const result = mkdir(directory, options)
-    if (!fenced && String(directory).endsWith('.mutation-lock')) {
+  sync.renameSync = /** @type {typeof sync.renameSync} */ (function (from, to) {
+    rename(from, to)
+    if (!fenced && String(to).endsWith('.mutation-lock')) {
       fenced = true
       createSessionPurgeStore(root).add('target', 'a')
     }
-    return result
   })
   try {
     if (source) {
@@ -327,7 +335,7 @@ for (const source of [false, true]) test(`buffered append rechecks under the gua
     } else {
       await storage.appendRowsToPartition('events', ['source=unknown'], columns, input)
     }
-  } finally { sync.mkdirSync = mkdir }
+  } finally { sync.renameSync = rename }
   assert(fenced, 'marker arrives after the storage precheck but before mutation')
   assert.deepEqual((await rows(resolveIcebergDir(partition))).map(row => row.session_id), ['keep'])
 })
