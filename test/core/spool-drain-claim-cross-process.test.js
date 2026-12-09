@@ -224,15 +224,29 @@ test('a forced flush waits out a live holder instead of returning before its row
     await svc.appendRows(tablePath, COLS, [{ id: 1, msg: 'waiting' }])
 
     const key = path.join(tablePath, '_hypaware_spool', 'drain')
+    // The holder retries busy, as real callers of the guard do (the drain
+    // claim, the seq counter): on win32 a claim can lose the gap between its
+    // mkdir and its rename to another claimant and report busy (#3147).
     const holder = runChild(`
-      import { withPartitionMutationLock } from ${JSON.stringify(partitionUrl)}
-      await withPartitionMutationLock(process.argv[1], async () => {
-        process.stdout.write('held')
-        await new Promise(resolve => setTimeout(resolve, 400))
-      })
+      import { isPartitionMutationBusy, withPartitionMutationLock } from ${JSON.stringify(partitionUrl)}
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await withPartitionMutationLock(process.argv[1], async () => {
+            process.stdout.write('held')
+            await new Promise(resolve => setTimeout(resolve, 400))
+          })
+          break
+        } catch (error) {
+          if (!isPartitionMutationBusy(error) || attempt >= 100) throw error
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+      }
     `, [key])
+    // Held means the owner entry is in the claim directory. On win32 the bare
+    // directory also exists, empty, part way through a claim, and a flush
+    // started then can take the claim first and never wait (#3147).
     const claim = path.join(tablePath, '_hypaware_spool', '.drain.mutation-lock')
-    while (!(await fs.stat(claim).then(() => true, () => false))) {
+    while ((await fs.readdir(claim).catch(() => [])).length !== 1) {
       await new Promise(resolve => setTimeout(resolve, 10))
     }
 
