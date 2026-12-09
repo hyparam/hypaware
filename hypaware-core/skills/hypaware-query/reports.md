@@ -22,7 +22,8 @@ It accepts a folder holding `report.md` and supported pages, copies it to
 `$HYP_HOME/reports/<name>` (adding a suffix when the name is taken), and
 removes the draft. Its receipt prints the saved path and the publish command
 for this report. If it refuses a stray file, move that file out of the folder
-and retry.
+and retry. Save through this command and leave the user's home directory
+alone.
 
 The supported filenames are listed under [Upload](#upload). If a useful page
 does not fit that list, keep the complete report in its local folder and
@@ -77,7 +78,8 @@ its `hyp recommendation get` command. An older CLI may lack
 page and tell the user.
 
 Return the report ID and the link or `hyp report get` command from the receipt.
-If publishing fails, keep the sources and report the error. Publishing does not
+If publishing fails, keep the sources and report the error. A retry with
+different content, format, or destination is the user's choice. Publishing does not
 apply proposals or upload the underlying recordings.
 
 ## Act on an existing recommendation

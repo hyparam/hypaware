@@ -93,7 +93,7 @@ Use the query commands instead of opening raw transcript files.
 `--include-local-only` returns rows the user chose to keep private, so use it
 only with their informed consent.
 
-Check exit status and stderr before reading empty output as zero matches; notices about truncated or incomplete results arrive on stderr. Bound SQL results with projection, aggregates, and `LIMIT`. `--format json --output <file>` writes the returned rows without display truncation, within the query and server limits.
+Check exit status and stderr before reading empty output as zero matches; notices about truncated or incomplete results arrive on stderr, so keep stderr and avoid piping results through `head` or `tail`. Bound SQL results with projection, aggregates, and `LIMIT`. `--format json --output <file>` writes the returned rows without display truncation, within the query and server limits.
 
 Default local refresh may omit pending rows for up to two minutes; use `--refresh always` for the newest captured data. An automatic refresh that fails returns committed data with a warning, and a forced refresh that fails fails the query. If refresh cannot run, `--refresh never` reads the committed data; say that it may be stale.
 
