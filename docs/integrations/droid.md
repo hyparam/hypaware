@@ -40,8 +40,9 @@ retaining their other settings, prompts, or credentials.
 ## Requirements
 
 Run HypAware next to Droid, with access to Droid's local session files.
-Capture was validated on macOS and Linux with Factory CLI 0.245.0 and its
-version-2 JSONL transcripts; Windows is offered in setup, but no run has
+Capture was validated with Factory CLI 0.245.0 and its version-2 JSONL
+transcripts on macOS, and the installed daemon passed the same capture checks
+with fixture data on Linux; Windows is offered in setup, but no run has
 validated capture there. Hosted Factory sessions without local transcripts are not
 captured by this adapter.
 
