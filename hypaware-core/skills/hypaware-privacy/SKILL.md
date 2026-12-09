@@ -35,9 +35,8 @@ privacy review. Verify the command receipt and report failures accurately.
   client has explicitly verified, or report that the opt-out is unconfirmed. A
   recent transcript or a matching folder cannot establish the current session.
   The opt-out survives restarts until explicitly unignored and is honored by
-  transcript backfill. A forked session has a new id and needs its own
-  exclusion. Ignoring does not purge prior records; unignoring permits older
-  transcript content to be imported again.
+  transcript backfill. Ignoring does not purge prior records; unignoring permits
+  older transcript content to be imported again.
   In Claude, the managed SessionStart hook exports `CLAUDE_CODE_SESSION_ID`
   to Bash commands in attached local Desktop Code sessions. Start or resume
   after upgrading so it runs. If absent, use an explicitly verified Claude ID
@@ -90,7 +89,7 @@ hyp session ignore --json "<session-id>"
 
 **What a confirmed opt-out proves, exactly.** Each recorder holds the id as an opaque token: `ignored: true` means the id is in that recorder's drop set, and nothing more. No recorder inspects traffic, so none can tell you the id is one your exchanges carry. The reply is a receipt for the write, not a verified drop: report it to the user that way, and never treat a follow-up `hyp session status` as extra proof, since it asks the same set the same question.
 
-The opt-out is saved locally and survives recorder and daemon restarts until explicitly removed with `hyp session unignore`. A forked session gets a new session id that needs its own exclusion; a plain resume reuses the id. Transcript backfill honors the saved exclusion. Unignoring permits earlier transcript content to be imported again. Use `hyp session status` to check the current answer.
+The opt-out is saved locally and survives recorder and daemon restarts until explicitly removed with `hyp session unignore`. A plain resume reuses the id. Transcript backfill honors the saved exclusion. Unignoring permits earlier transcript content to be imported again. Use `hyp session status` to check the current answer.
 
 ## Step 2 - Check that backfill has settled (before surveying)
 
@@ -222,7 +221,7 @@ Name the trade honestly: `local-only` keeps your history usable locally; `ignore
 **A specific chat has a separate ignore control:**
 `hyp session ignore --json "<session-id>"` stops future capture at the recorders that
 accept it, without changing the folder's class. It survives restarts and is
-honored by transcript backfill; forks with new ids need separate exclusions.
+honored by transcript backfill.
 It does **not** remove previously captured rows or by itself withhold those
 rows from export. Offer purge separately for that history. There is no
 session-scoped `local-only` class; offer folder `local-only` only if that broader
