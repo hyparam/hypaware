@@ -355,3 +355,42 @@ test('a pinned systemd unit is rewritten and restarted', async (t) => {
   assert.equal(fs.readFileSync(file, 'utf8'), buildUnit({ ...unitArgs, nodePath: opt }))
   assert.deepEqual(calls, ['show-environment', 'daemon-reload', 'enable hypaware.service', 'restart hypaware.service'])
 })
+
+/** @param {string} stateRoot @returns {Record<string, unknown>[]} */
+function daemonLogLines(stateRoot) {
+  const file = path.join(stateRoot, 'logs', 'daemon.log')
+  if (!fs.existsSync(file)) return []
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+}
+
+// @ref LLP 0636#visible [tests]: a skipped and a failed repair each leave a line in the daemon log, which a default install (no log provider) otherwise never sees
+test('a skipped and a failed repair each leave a line in the daemon log, its directory made when missing', async (t) => {
+  const skipped = tempHome(t)
+  writePlist(skipped, plistText(skipped, { extra: '  <key>Nice</key>\n  <integer>5</integer>' }))
+  assert.equal(fs.existsSync(path.join(skipped.stateRoot, 'logs')), false, 'no logs directory yet')
+  assert.equal((await repairPinnedServiceFile(repairOpts(skipped))).reason, 'not_ours')
+  const skip = daemonLogLines(skipped.stateRoot).find((line) => line.event === 'daemon.service_repair_skipped')
+  assert.equal(skip?.reason, 'not_ours')
+  assert.equal(skip?.level, 'info')
+
+  const failed = tempHome(t)
+  writePlist(failed, plistText(failed))
+  const result = await repairPinnedServiceFile(repairOpts(failed, { launchctl: fakeLaunchctl({ neverStarts: true }) }))
+  assert.equal(result.reason, 'reload_failed')
+  const lines = daemonLogLines(failed.stateRoot)
+  const fail = lines.find((line) => line.event === 'daemon.service_repair_failed')
+  assert.equal(fail?.error_kind, 'reload_failed')
+  assert.equal(fail?.level, 'error')
+  assert.ok(lines.some((line) => line.event === 'daemon.service_repair_restored'))
+})
+
+test('a daemon log that cannot be written never stops the repair', async (t) => {
+  const env = tempHome(t)
+  const file = writePlist(env, plistText(env))
+  // A directory where the log file should be: every append fails.
+  fs.mkdirSync(path.join(env.stateRoot, 'logs', 'daemon.log'), { recursive: true })
+  const launchctl = fakeLaunchctl()
+  assert.deepEqual(await repairPinnedServiceFile(repairOpts(env, { launchctl })), { action: 'repaired', from: PINNED, to: OPT })
+  assert.equal(fs.readFileSync(file, 'utf8'), plistText(env, { nodePath: OPT }))
+  assert.ok(launchctl.calls.includes(`kickstart gui/501/${LAUNCH_LABEL}`), 'the daemon was started')
+})

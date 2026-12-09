@@ -15,6 +15,7 @@ import { getLogger } from '../observability/index.js'
 import { readLocalConfigAutoUpdate, readSelfUpdateState, classifySelfProvenance } from '../update/self_update.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../util/fs_atomic.js'
 import { daemonRunDir } from '../runtime/paths.js'
+import { appendDaemonLog } from './logs.js'
 import { buildUnit, installSystemdUnit, readSystemdUnitProgram, realSystemctl } from './linux.js'
 import { buildPlist, installLaunchAgent, readLaunchAgentProgram, realLaunchctl } from './macos.js'
 import { LAUNCH_LABEL, SYSTEMD_UNIT_BASE, cellarNode, stableNodePath } from './platform.js'
@@ -351,9 +352,19 @@ export async function repairPinnedServiceFile(opts) {
   const now = opts.now ?? Date.now
   const platform = opts.platform
   const fields = { hyp_platform: platform, component: 'daemon', operation: 'daemon.service_repair' }
+  // This runs detached with no terminal, and a default install has no log
+  // provider, so an OTel line alone would land nowhere. Each event also goes
+  // to the daemon log, where a person or support looks; a write that fails
+  // is dropped and never stops the repair.
+  // @ref LLP 0636#visible [implements]: every repair event is in the daemon log
+  /** @param {'info' | 'warn' | 'error'} level @param {string} event @param {Record<string, unknown>} attrs */
+  const record = async (level, event, attrs) => {
+    log[level](event, attrs)
+    await appendDaemonLog({ stateRoot: opts.stateRoot, event, fields: attrs, level })
+  }
   /** @param {string} reason @param {Record<string, unknown>} [extra] */
-  const skip = (reason, extra = {}) => {
-    log.info('daemon.service_repair_skipped', { ...fields, reason, ...extra })
+  const skip = async (reason, extra = {}) => {
+    await record('info', 'daemon.service_repair_skipped', { ...fields, reason, ...extra })
     try {
       setNextServiceRepairCheck(opts.stateRoot, now() + (LONG_SKIPS.has(reason) ? SERVICE_REPAIR_BACKOFF_MS : SERVICE_REPAIR_CHECK_INTERVAL_MS))
     } catch { /* the next gate pass decides again */ }
@@ -365,7 +376,7 @@ export async function repairPinnedServiceFile(opts) {
   try {
     release = takeRepairLock(opts.stateRoot, now())
   } catch (err) {
-    log.warn('daemon.service_repair_failed', { ...fields, error_kind: 'lock_failed', step: 'lock', message: evidence(err) })
+    await record('warn', 'daemon.service_repair_failed', { ...fields, error_kind: 'lock_failed', step: 'lock', message: evidence(err) })
     return { action: 'failed', reason: 'lock_failed' }
   }
   if (!release) return skip('locked')
@@ -379,7 +390,7 @@ export async function repairPinnedServiceFile(opts) {
     }
     const values = platform === 'darwin' ? recognizePlist(text) : recognizeUnit(text)
     const pinned = values !== null && cellarNode(values.nodePath) !== null
-    log.info('daemon.service_repair_check', { ...fields, pinned, recognized: values !== null, shape: values?.shape ?? null })
+    await record('info', 'daemon.service_repair_check', { ...fields, pinned, recognized: values !== null, shape: values?.shape ?? null })
     if (!values) return skip('not_ours')
     if (!pinned) return skip('not_pinned')
 
@@ -396,7 +407,7 @@ export async function repairPinnedServiceFile(opts) {
 
     const from = values.nodePath
     const to = chooseStableNode(from, opts.fsImpl)
-    log.info('daemon.service_repair_decision', { ...fields, from, to, shape: values.shape })
+    await record('info', 'daemon.service_repair_decision', { ...fields, from, to, shape: values.shape })
     if (!to) return skip('no_stable_node', { from })
 
     const uid = typeof process.getuid === 'function' ? process.getuid() : 501
@@ -413,7 +424,7 @@ export async function repairPinnedServiceFile(opts) {
     try {
       blocked = await sessionBlock({ platform, launchctl, systemctl, userDomain })
     } catch (err) {
-      log.warn('daemon.service_repair_skipped', { ...fields, reason: 'no_session', error_kind: 'session_probe_failed', message: evidence(err) })
+      await record('warn', 'daemon.service_repair_skipped', { ...fields, reason: 'no_session', error_kind: 'session_probe_failed', message: evidence(err) })
       blocked = 'no_session'
     }
     if (blocked) return skip(blocked, { from, to })
@@ -426,7 +437,7 @@ export async function repairPinnedServiceFile(opts) {
     try {
       atomicWriteFileSync(backup, text, { mode: 0o644 })
     } catch (err) {
-      log.warn('daemon.service_repair_failed', { ...fields, error_kind: 'backup_failed', step: 'backup', message: evidence(err) })
+      await record('warn', 'daemon.service_repair_failed', { ...fields, error_kind: 'backup_failed', step: 'backup', message: evidence(err) })
       setNextServiceRepairCheck(opts.stateRoot, now() + SERVICE_REPAIR_BACKOFF_MS)
       return { action: 'failed', reason: 'backup_failed', from, to }
     }
@@ -444,15 +455,15 @@ export async function repairPinnedServiceFile(opts) {
         ...(content !== undefined ? { content } : {}), ...(sleep ? { sleep } : {}),
       })
 
-    log.info('daemon.service_repair_reload', { ...fields, from, to, shape: values.shape })
+    await record('info', 'daemon.service_repair_reload', { ...fields, from, to, shape: values.shape })
     try {
       await reinstall(to, undefined)
     } catch (err) {
-      log.error('daemon.service_repair_failed', { ...fields, error_kind: 'reload_failed', step: 'reload', from, to, message: evidence(err) })
+      await record('error', 'daemon.service_repair_failed', { ...fields, error_kind: 'reload_failed', step: 'reload', from, to, message: evidence(err) })
       // @ref LLP 0636#rollback [implements]: the file it replaced goes back verbatim, and is loaded again
       try {
         await reinstall(from, text)
-        log.warn('daemon.service_repair_restored', { ...fields, from, daemon_running: true })
+        await record('warn', 'daemon.service_repair_restored', { ...fields, from, daemon_running: true })
       } catch (restoreErr) {
         let restored = false
         try {
@@ -460,7 +471,7 @@ export async function repairPinnedServiceFile(opts) {
           if (!restored) atomicWriteFileSync(file, text, { mode: 0o644 })
           restored = true
         } catch { /* reported below */ }
-        log.error('daemon.service_repair_restored', {
+        await record('error', 'daemon.service_repair_restored', {
           ...fields, from, daemon_running: false, file_restored: restored,
           error_kind: restored ? 'restore_reload_failed' : 'restore_write_failed', message: evidence(restoreErr),
         })
@@ -472,11 +483,11 @@ export async function repairPinnedServiceFile(opts) {
     try {
       atomicWriteJsonSync(serviceRepairRecordPath(opts.stateRoot), { at: new Date(now()).toISOString(), from, to, platform, backup })
     } catch { /* the status note is a courtesy; the repair stands */ }
-    log.info('daemon.service_repaired', { ...fields, from, to, shape: values.shape, backup })
+    await record('info', 'daemon.service_repaired', { ...fields, from, to, shape: values.shape, backup })
     setNextServiceRepairCheck(opts.stateRoot, now() + SERVICE_REPAIR_CHECK_INTERVAL_MS)
     return { action: 'repaired', from, to }
   } catch (err) {
-    log.error('daemon.service_repair_failed', { ...fields, error_kind: 'unexpected', step: 'repair', message: evidence(err) })
+    await record('error', 'daemon.service_repair_failed', { ...fields, error_kind: 'unexpected', step: 'repair', message: evidence(err) })
     try { setNextServiceRepairCheck(opts.stateRoot, now() + SERVICE_REPAIR_BACKOFF_MS) } catch { /* next pass decides */ }
     return { action: 'failed', reason: 'unexpected' }
   } finally {
