@@ -183,12 +183,15 @@ submitted. Everything else under the user role (`agents_md.instructions`,
 
 The thread is settled before its kinds are read. Codex stores who the thread
 belongs to as `thread_source`, kept in `user_type`, and labels text it writes
-into a thread itself `user.text` like any prompt. So only a thread a person
-drives reads its kinds (issue #3172):
+into a thread itself `user.text` like any prompt. So only a thread with a
+driver reads its kinds (issue #3172):
 
-- `user_type = 'user'`: the kinds decide, as above.
-- `user_type` set to anything else (`agent_created_thread`, `thread_title`,
-  `system`, `guardian_review`, a type Codex adds later): `false`.
+- `user_type = 'user'` or `'agent_created_thread'`: the kinds decide, as
+  above. An agent-created thread is a handoff: it is then driven like any
+  other thread (on the team server, Nov 2 to Dec 8, its `user.text` rows were
+  the driver's follow-ups and answers), and its context is labeled apart.
+- `user_type` set to anything else (`thread_title`, `system`,
+  `guardian_review`, a type Codex adds later): `false`.
 - `user_type` missing, or `chatgpt_handoff`: NULL. Who wrote the text is not
   known.
 
@@ -293,8 +296,8 @@ What the backfill can fill depends on what was stored:
 - Claude rows captured from the transcript since PR #2827, with Claude Code
   2.1.241 or later: `true` or `false`.
 - Codex rows captured since PR #2827 with a kinds list: `true` or `false` in
-  a `user` thread, `false` in any other typed thread, NULL with no thread
-  type (#codex).
+  a `user` or agent-created thread, `false` in any other typed thread, NULL
+  with no thread type (#codex).
 - Every row the common rules settle (assistant rows, tool results,
   sidechains): `false`. This is most rows.
 - Claude CLI user-role text from before the markers, whose session is in

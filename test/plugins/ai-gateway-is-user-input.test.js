@@ -81,7 +81,7 @@ test('Claude: an unmarked transcript line from a marking client is false, any ot
 })
 
 test('Codex: a message holding any user content kind is user input, every part of it', () => {
-  // A thread a person drives; the thread type rule is the next test.
+  // A thread with a driver; the thread type rule is the next test.
   const codex = (/** @type {unknown[]} */ kinds, partIndex = 0) => userText({ client_name: 'codex', user_type: 'user', part_index: partIndex, attributes: { codex: { content_item_kinds: kinds } } })
   assert.equal(deriveIsUserInput(codex(['user.text'])), true)
   assert.equal(deriveIsUserInput(codex(['user.image', 'user.text'], 1)), true)
@@ -106,13 +106,14 @@ test('Codex: a message holding any user content kind is user input, every part o
   assert.equal(deriveIsUserInput({ ...codex(['user.text']), user_type: 'user' }), true)
 })
 
-test('Codex: only a thread a person drives can hold their input (issue #3172)', () => {
+test('Codex: only a thread with a driver can hold their input (issue #3172)', () => {
   const thread = (/** @type {string | undefined} */ userType, kinds = ['user.text']) => userText({
     client_name: 'codex', ...userType === undefined ? {} : { user_type: userType }, attributes: { codex: { content_item_kinds: kinds } },
   })
   assert.equal(deriveIsUserInput(thread('user')), true, 'user keeps the content kinds result')
   assert.equal(deriveIsUserInput(thread('user', ['agents_md.instructions'])), false, 'user keeps the content kinds result')
-  assert.equal(deriveIsUserInput(thread('agent_created_thread')), false, 'an agent wrote it')
+  assert.equal(deriveIsUserInput(thread('agent_created_thread')), true, 'a handoff thread is driven like a user thread')
+  assert.equal(deriveIsUserInput(thread('agent_created_thread', ['environments.environment_context'])), false, 'its context is still not input')
   assert.equal(deriveIsUserInput(thread('thread_title')), false)
   assert.equal(deriveIsUserInput(thread('some_type_codex_adds_later')), false)
   assert.equal(deriveIsUserInput(thread('chatgpt_handoff')), null, 'not known who wrote it')

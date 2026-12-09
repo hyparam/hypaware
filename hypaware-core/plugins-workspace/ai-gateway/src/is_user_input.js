@@ -106,19 +106,20 @@ function claudeLineWithoutMarker(row, attrs) {
 }
 
 /**
- * Codex's thread type (`user_type`, from `thread_source`) says whether a
- * person drives the thread at all. Codex labels the text it puts in an
- * agent-created thread `user.text` like a prompt, so only a `user` thread
- * goes on to read the content kinds. Any other type, one Codex adds later
- * included, has no driver input. With no type, or a ChatGPT handoff, who
- * wrote the text is not known (issue #3172).
+ * Codex's thread type (`user_type`, from `thread_source`) says whether the
+ * thread has a driver at all. A `user` thread does, and so does an
+ * `agent_created_thread`: a handoff opens it and it is then driven like any
+ * other, with Codex's own context labeled apart. Those two go on to read the
+ * content kinds. Any other type, one Codex adds later included, has no driver
+ * input: Codex labels the text it puts there `user.text` like a prompt. With
+ * no type, or a ChatGPT handoff, who wrote the text is not known (issue #3172).
  *
- * @ref LLP 0642#codex [implements]: only a thread a person drives holds their input
+ * @ref LLP 0642#codex [implements]: only a thread with a driver holds driver input
  * @param {unknown} userType
- * @returns {false | null | undefined} undefined for a `user` thread, which the content kinds decide
+ * @returns {false | null | undefined} undefined for a driven thread, which the content kinds decide
  */
 function codexThread(userType) {
-  if (userType === 'user') return undefined
+  if (userType === 'user' || userType === 'agent_created_thread') return undefined
   if (typeof userType !== 'string' || userType === '' || userType === 'chatgpt_handoff') return null
   return false
 }
