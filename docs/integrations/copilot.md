@@ -27,7 +27,8 @@ preserved where available, but complete subagent trees are not guaranteed.
 ## Set it up
 
 Install a HypAware version containing the bundled `@hypaware/copilot` plugin,
-with Node.js 22.13 or newer on macOS or Linux, on the same host as VS Code.
+with Node.js 22.13 or newer, on the same host as VS Code. Windows is offered
+in setup, but no run has validated capture there.
 This integration needs Node's unflagged `node:sqlite` builtin.
 In `hyp setup`, choose **VS Code GitHub Copilot**. To add it later:
 
