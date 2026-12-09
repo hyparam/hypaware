@@ -4,6 +4,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 
+import { parquetReadObjects } from 'hyparquet'
+import { parquetWrite } from 'hyparquet-writer'
+
 import {
   collectStream,
   createBlobStoreIO,
@@ -103,6 +106,34 @@ test('createBlobStoreIO writer flushes via putObject and applies ifNoneMatch', a
     async () => collision.finish(),
     (/** @type {any} */ err) => err.hypErrorKind === 'iceberg_commit_conflict' && err.status === 412
   )
+})
+
+test('createBlobStoreIO writer gives the event loop turns during a Parquet encode and keeps every byte', async () => {
+  const fixture = makeBlobStore()
+  const { resolver } = await createBlobStoreIO(fixture.blobStore)
+  if (!resolver.writer) throw new Error('writer required')
+  const writer = resolver.writer('blob://iceberg/datasets/foo/data/a.parquet')
+
+  // Count event-loop turns that run while the encode is in progress.
+  let turns = 0
+  let encoding = true
+  const tick = () => { if (!encoding) return; turns++; setImmediate(tick) }
+  setImmediate(tick)
+
+  const texts = Array.from({ length: 20_000 }, (_, i) => `row ${i} ${'x'.repeat(40)}`)
+  const done = parquetWrite({ writer, columnData: [{ name: 's', data: texts, type: 'STRING' }], pageSize: 64 * 1024 })
+  assert.ok(done instanceof Promise, 'the encode waits on the writer instead of running in one synchronous pass')
+  await done
+  encoding = false
+  assert.ok(turns > 1, `the event loop ran ${turns} times during the encode`)
+
+  const bytes = fixture.objects.get('iceberg/datasets/foo/data/a.parquet')
+  assert.ok(bytes, 'finish() uploads the file')
+  const file = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  const rows = await parquetReadObjects({ file })
+  assert.equal(rows.length, texts.length)
+  assert.equal(rows[0].s, texts[0])
+  assert.equal(rows.at(-1)?.s, texts.at(-1))
 })
 
 test('createBlobStoreIO reader returns AsyncBuffer with byte-faithful slice', async () => {
