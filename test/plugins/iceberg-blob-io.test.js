@@ -129,7 +129,8 @@ test('createBlobStoreIO writer gives the event loop turns during a Parquet encod
 
   const bytes = fixture.objects.get('iceberg/datasets/foo/data/a.parquet')
   assert.ok(bytes, 'finish() uploads the file')
-  const file = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  const file = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(file).set(bytes)
   const rows = await parquetReadObjects({ file })
   assert.equal(rows.length, texts.length)
   assert.equal(rows[0].s, texts[0])
