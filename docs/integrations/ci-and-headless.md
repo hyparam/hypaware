@@ -316,11 +316,15 @@ install as a real service where one is available:
 printf '%s' "$HYP_CI_TOKEN" | hyp join https://api.hypaware.ai
 ```
 
-Without `--no-daemon`, join installs and starts the daemon under launchd or
-systemd. Both are per-user services, not system ones: on Linux it is a systemd
-**user** unit, so a headless host needs `loginctl enable-linger <user>` for it
+Without `--no-daemon`, join installs and starts the daemon under launchd,
+systemd or, on Windows, a per-user Scheduled Task (see
+[Manage the background service](../CLI.md#manage-the-background-service)).
+All are per-user services, not system ones: on Linux it is a systemd **user**
+unit, so a headless host needs `loginctl enable-linger <user>` for it
 to start at boot and to survive the last session logging out, and on macOS it
-is a LaunchAgent, which needs a logged-in user session. In a container image or a host without a
+is a LaunchAgent, which needs a logged-in user session. On Windows, the
+Scheduled Task runs only while that user is signed in: it stops at sign-out and
+starts again at the next sign-in. In a container image or a host without a
 service manager, keep `--no-daemon` and run `hyp daemon run` as
 the entrypoint or under your own supervisor, and relaunch it when it exits
 with code 75. No teardown flush is needed on a

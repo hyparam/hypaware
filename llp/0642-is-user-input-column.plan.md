@@ -181,12 +181,24 @@ submitted. Everything else under the user role (`agents_md.instructions`,
 - no `user.` kind, and one is `unknown`: NULL.
 - no usable list (older rollouts, a provider that strips it): NULL.
 
-One thread is settled before its kinds are read. Codex's approval reviewer
-runs as its own thread (`thread_source = 'guardian_review'`, stored in
-`user_type`) and is handed the agent's history labeled `user.text`. Nothing
-in that thread is the driver's input, so every row of it is `false`. On one
-machine this was 84,134 rows, against 783 real prompts, found by
-running the backfill on a copy of the real cache.
+The thread is settled before its kinds are read. Codex stores who the thread
+belongs to as `thread_source`, kept in `user_type`, and labels text it writes
+into a thread itself `user.text` like any prompt. So only a thread with a
+driver reads its kinds (issue #3172):
+
+- `user_type = 'user'` or `'agent_created_thread'`: the kinds decide, as
+  above. An agent-created thread is a handoff: it is then driven like any
+  other thread (on the team server, Nov 2 to Dec 8, its `user.text` rows were
+  the driver's follow-ups and answers), and its context is labeled apart.
+- `user_type` set to anything else (`thread_title`, `system`,
+  `guardian_review`, a type Codex adds later): `false`.
+- `user_type` missing, or `chatgpt_handoff`: NULL. Who wrote the text is not
+  known.
+
+Codex's approval reviewer is one such thread (`guardian_review`): it is
+handed the agent's history labeled `user.text`, and nothing in it is the
+driver's input. On one machine this was 84,134 rows, against 783 real
+prompts, found by running the backfill on a copy of the real cache.
 
 The list is read for the whole message, not by the part's index. Both
 Codex projectors drop image and empty blocks when they build parts but store
@@ -283,7 +295,9 @@ What the backfill can fill depends on what was stored:
 
 - Claude rows captured from the transcript since PR #2827, with Claude Code
   2.1.241 or later: `true` or `false`.
-- Codex rows captured since PR #2827 with a kinds list: `true` or `false`.
+- Codex rows captured since PR #2827 with a kinds list: `true` or `false` in
+  a `user` or agent-created thread, `false` in any other typed thread, NULL
+  with no thread type (#codex).
 - Every row the common rules settle (assistant rows, tool results,
   sidechains): `false`. This is most rows.
 - Claude CLI user-role text from before the markers, whose session is in

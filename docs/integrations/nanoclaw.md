@@ -23,8 +23,9 @@ and usage that NanoClaw never saved cannot be recovered.
 ## Set it up
 
 Install a HypAware version containing the bundled `@hypaware/nanoclaw` plugin
-on the same macOS or Linux host as NanoClaw. Use Node.js 22.13 or newer for
-both the CLI and daemon, with the unflagged `node:sqlite` builtin available.
+on the same host as NanoClaw. Capture was validated on macOS and Linux; nothing
+refuses Windows, but no run has validated capture there. Use Node.js 22.13 or
+newer for both the CLI and daemon, with the unflagged `node:sqlite` builtin available.
 
 NanoClaw is opt-in and is not selected by `hyp setup`. To find a supported local
 root, run `hyp nanoclaw discover` from the installation or a group

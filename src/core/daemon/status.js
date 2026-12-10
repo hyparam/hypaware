@@ -26,6 +26,7 @@ import { cacheRootOf, daemonLogPath, processingStateRoot } from '../runtime/path
 import { classifyClientProvenance } from '../cli/wizard/provenance.js'
 import { HOSTED_CODEX_PICKS, readHostedCodexPicks } from '../cli/wizard/codex_cloud.js'
 import { describeSelfUpdate } from '../update/self_update.js'
+import { recentServiceRepair } from './service_repair_gate.js'
 import { clientAssetStateRoot, readClientAssetLedger } from '../runtime/client_asset_ledger.js'
 import { sanitizeLabel } from '../util/json_util.js'
 import {
@@ -2113,6 +2114,14 @@ export async function collectHypAwareStatus(opts = {}) {
   // declines to. A warning, so it reaches Attention without moving `overall`.
   // @ref LLP 0365#restart-needs-a-supervisor [implements]: the stale daemon the automatic lanes will not restart is a warning, not only a status line
   const selfUpdate = describeSelfUpdate({ stateRoot, env })
+  // A repaired service file is said for a day, beside the self-update line:
+  // auto_update is the switch that let it happen (LLP 0636#visible).
+  // @ref LLP 0636#visible [implements]: one status note for a day after a repair
+  const repaired = recentServiceRepair(stateRoot, Date.now())
+  if (repaired) {
+    selfUpdate.note = `repaired the service file: it named a versioned Node path (${sanitizeLabel(repaired.from) ?? ''} -> ${sanitizeLabel(repaired.to) ?? ''})${repaired.backup ? `; the old file is kept at ${sanitizeLabel(repaired.backup, 240) ?? ''}` : ''}`
+    selfUpdate.json.service_repair = repaired
+  }
   if (selfUpdate.restartOwed) {
     diagnostics.push({
       severity: 'warning',
