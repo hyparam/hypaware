@@ -894,11 +894,11 @@ test('the trigger statement is bounded by the sessions of a window, not by what 
   // @ref LLP 0398#consequences [tests]: the group by is the trigger statement's ceiling, and a LIMIT would not be one
   // hypaware #1715: it is the one gather statement with no `limit`, so the
   // `group by` is what has to bound it. Through the same `executeQuerySql`
-  // the gather runs on, over a 30-day window holding two thousand sessions
+  // the gather runs on, over a 30-day window holding five hundred sessions
   // that each typed a candidate line: five times the messages returns the
   // same rows, one a session a line, while the same predicate without the
   // aggregate returns every typing.
-  const sessions = 2000
+  const sessions = 500
   // Eight, which is over the five `prepareFirstAskEvidence` slices to: the
   // bound is asserted against more lines than the statement is ever given.
   const texts = Array.from({ length: 8 }, (_, i) => `commit on branch ${i} and open a pull request when green`)

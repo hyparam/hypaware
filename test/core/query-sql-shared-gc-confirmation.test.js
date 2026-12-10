@@ -1,9 +1,9 @@
 // @ts-check
 
-import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { executeQuerySql, QueryExecutionBudgetError } from '../../src/core/query/sql.js'
+import { workerTest } from '../helpers/worker_test.js'
 
 /**
  * @import { AsyncDataSource } from 'squirreling/src/types.js'
@@ -38,24 +38,17 @@ const sim = { live: 0, garbage: 0, nowMs: 1e6, gcs: 0, rows: 0 }
 let milestones = []
 
 const realMemoryUsage = process.memoryUsage
-const realNow = performance.now
 const globals = /** @type {any} */ (globalThis)
-const realGc = globals.gc
 // The guard resolves and caches its GC handle on its first crossing, and it
 // prefers globalThis.gc, so install a counting stand-in before any query in
-// this file runs. This file runs in a process of its own.
+// this file runs. Every body runs in a worker of its own, so nothing here needs
+// restoring.
 globals.gc = () => {
   sim.gcs++
   sim.garbage = 0
 }
 process.memoryUsage = /** @type {any} */ (() => ({ ...realMemoryUsage(), heapUsed: BASE + sim.live + sim.garbage }))
 performance.now = () => sim.nowMs
-
-test.after(() => {
-  process.memoryUsage = realMemoryUsage
-  performance.now = realNow
-  globals.gc = realGc
-})
 
 /** @param {number} rows */
 function reachRows(rows) {
@@ -194,7 +187,7 @@ function policyBound(n, simMs, grownBytes) {
   return 3 * n + Math.ceil(simMs / STAND_IN_MS) + 1 + Math.ceil(grownBytes / BUDGET)
 }
 
-test('staggered garbage-heavy queries share forced GCs: the count is bounded by the policy, not by the callers', async (t) => {
+workerTest(import.meta.url, 'staggered garbage-heavy queries share forced GCs: the count is bounded by the policy, not by the callers', async (t) => {
   for (const live of [LIVE_PER_QUERY, 7.75 * MB]) {
     for (const n of [1, 2, 3]) {
       const run = await staggered(n, live)
@@ -206,7 +199,7 @@ test('staggered garbage-heavy queries share forced GCs: the count is bounded by 
   }
 })
 
-test('a retaining query alone refuses at the first check past its budget, as before', async () => {
+workerTest(import.meta.url, 'a retaining query alone refuses at the first check past its budget, as before', async () => {
   resetHeap()
   // 1MB per stride: the live set reaches 16MB at the 16th stride and passes
   // it at the 17th, where the inline check forces a GC and refuses.
@@ -216,7 +209,7 @@ test('a retaining query alone refuses at the first check past its budget, as bef
   assert.equal(sim.gcs, 1, 'one forced GC, and it refused')
 })
 
-test('a retaining query among staggered scans still refuses, within the stand-in bounds of crossing', async (t) => {
+workerTest(import.meta.url, 'a retaining query among staggered scans still refuses, within the stand-in bounds of crossing', async (t) => {
   resetHeap()
   const first = runOne(simulatedSource(ROWS), { live: LIVE_PER_QUERY })
   await reachRows(STAGGER_ROWS)
@@ -237,7 +230,7 @@ test('a retaining query among staggered scans still refuses, within the stand-in
   assert.ok(crasher.settled <= 2 * BUDGET, 'a stand-in hides less than one budget of retained growth')
 })
 
-test('a stand-in never passes a terminal check: tail retention under one budget of growth is still refused', async () => {
+workerTest(import.meta.url, 'a stand-in never passes a terminal check: tail retention under one budget of growth is still refused', async () => {
   resetHeap()
   // The first stride's last row lands 10MB retained and 32MB of garbage in one
   // lump, so the heap is flat until then and the collection that check (or a
@@ -281,7 +274,7 @@ test('a stand-in never passes a terminal check: tail retention under one budget 
   assert.deepEqual({ refused: result.refused, site: result.refused && result.site }, { refused: true, site: 'terminal' })
 })
 
-test('the watchdog still refuses retention in a phase that scans no rows', async () => {
+workerTest(import.meta.url, 'the watchdog still refuses retention in a phase that scans no rows', async () => {
   resetHeap()
   // The source yields one row, then stalls in a phase that pulls nothing
   // but yields to the event loop while retained memory grows and the clock
@@ -311,7 +304,7 @@ test('the watchdog still refuses retention in a phase that scans no rows', async
   assert.deepEqual({ refused: result.refused, site: result.refused && result.site }, { refused: true, site: 'watchdog' })
 })
 
-test('an aborted query leaves nothing in the shared state, and the state does not grow across queries', async () => {
+workerTest(import.meta.url, 'an aborted query leaves nothing in the shared state, and the state does not grow across queries', async () => {
   resetHeap()
   const controller = new AbortController()
   const aborted = runOne(simulatedSource(ROWS, {
@@ -328,7 +321,7 @@ test('an aborted query leaves nothing in the shared state, and the state does no
   assert.ok(after.gcs <= policyBound(1, after.simMs, ROWS * GARBAGE_PER_ROW + LIVE_PER_QUERY))
 })
 
-test('a disabled budget never samples, collects, or refuses', async () => {
+workerTest(import.meta.url, 'a disabled budget never samples, collects, or refuses', async () => {
   resetHeap()
   const result = await runOne(simulatedSource(100_000, { retainPerStride: 1 * MB }), { budget: 0 })
   sim.live = 0
