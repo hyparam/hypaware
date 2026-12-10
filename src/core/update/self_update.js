@@ -1299,7 +1299,7 @@ async function maybeRollBack({ stateRoot, stuck, packageRoot, env, runner, nowMs
  *
  * @ref LLP 0309#cli-surface [implements]: an install that cannot self-update says so in status, never only in logs
  * @param {{ stateRoot: string, env: NodeJS.ProcessEnv, packageRoot?: string, now?: () => Date }} opts
- * @returns {{ line: string | null, json: Record<string, unknown>, restartOwed?: boolean }}
+ * @returns {{ line: string | null, json: Record<string, unknown>, restartOwed?: boolean, note?: string }}
  */
 export function describeSelfUpdate(opts) {
   const provenance = classifySelfProvenance({ packageRoot: opts.packageRoot, env: opts.env })

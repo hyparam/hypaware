@@ -8,15 +8,15 @@ import { daemonLogDir, daemonLogPath } from '../runtime/paths.js'
 /**
  * Persist rare CLI/policy transitions in the same local log as daemon events.
  * Callers supply only curated scalar fields, never credentials or payloads.
- * @param {{ stateRoot: string, event: string, fields?: Record<string, unknown> }} args
+ * @param {{ stateRoot: string, event: string, fields?: Record<string, unknown>, level?: 'info' | 'warn' | 'error' }} args
  * @returns {Promise<boolean>}
  */
-export async function appendDaemonLog({ stateRoot, event, fields = {} }) {
+export async function appendDaemonLog({ stateRoot, event, fields = {}, level = 'info' }) {
   let file
   try {
     await fsp.mkdir(daemonLogDir(stateRoot), { recursive: true, mode: 0o700 })
     file = await fsp.open(daemonLogPath(stateRoot), 'a', 0o600)
-    await file.writeFile(JSON.stringify({ ...fields, ts: new Date().toISOString(), level: 'info', event, pid: process.pid }) + '\n')
+    await file.writeFile(JSON.stringify({ ...fields, ts: new Date().toISOString(), level, event, pid: process.pid }) + '\n')
     await file.sync()
     return true
   } catch {
