@@ -312,4 +312,10 @@ plan, build. A bug fix needs none of them unless it makes a real design choice.
   or required. To change intent, write a new document that `@ref`s what it
   supersedes, and add a `Superseded-by:` or `Extended-by: LLP NNNN` line to
   the old one. Typos, links, status changes and those forward lines are fine.
+- **CI checks the status rules.** `node scripts/check-llp-status.js` fails
+  when a status is not one of the six words, when a design or plan cites a
+  `Draft` document, or when anything outside `llp/` cites one. Documents that
+  were already wrong on 2026-12-09 are excused by
+  `scripts/llp-status-baseline.json`. That list only shrinks: correct the
+  document's status, never add a number to the list.
 <!-- /hypforge:llp-flow -->
