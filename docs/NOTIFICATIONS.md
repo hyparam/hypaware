@@ -3,9 +3,10 @@
 HypAware Cloud emails your organization when something happens: a report is
 published, a host connects or goes quiet, someone joins. It can also post
 reports and recommendations to a [Slack channel](integrations/slack.md). This
-page covers what gets sent, who gets it, and how to turn it off. It's all set
-on the **Notifications** page of the
-[HypAware Cloud dashboard](https://app.hypaware.ai/).
+page covers what gets sent, who gets it, and how to turn it off. The choices
+are set on the **Notifications** page of the
+[HypAware Cloud dashboard](https://app.hypaware.ai/). Slack itself is
+connected under **Configuration**, then **Integrations**.
 
 A host is any machine the collector runs on.
 
@@ -70,15 +71,18 @@ in the organization.
 
 ### With Slack connected
 
-Once an admin [connects Slack](integrations/slack.md), **Reports** gets an
-**Email** and a **Slack** column.
+**Reports** has an **Email** and a **Slack** column. The Slack column works
+once an admin [connects Slack](integrations/slack.md).
 
 - **New reports** and **New recommendations** post to Slack instead of
   emailing members, unless an admin turns email back on. The first report
   goes to both.
 - **Recommendation applied** posts to Slack when someone marks a
   recommendation applied. It has no email.
-- If Slack stops working, posts go by email until it's fixed. See
+- If the Slack connection breaks (the app removed, or the channel deleted or
+  archived), posts go by email until it's fixed. A post Slack never accepts
+  during an outage (timeouts, rate limits, server errors) is dropped after
+  retries, not sent by email. See
   [When Slack stops working](integrations/slack.md#when-slack-stops-working).
 
 ## Questions

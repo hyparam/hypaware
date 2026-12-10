@@ -51,14 +51,14 @@ small Slack app that can post to one channel and nothing else.
    the webhook only if Slack accepts it.
 
 After you save, the dashboard never shows the full webhook URL again, only
-its workspace part, its last four characters, and your label. HypAware only
+the start of its workspace ID, its last four characters, and your label. HypAware only
 ever sends to `hooks.slack.com`.
 
 ## Choose what posts
 
-Once Slack is connected, the **Org notifications** section of the
-**Notifications** page shows an **Email** and a **Slack** column for
-**Reports**. An admin can turn each channel on or off per row.
+The **Org notifications** section of the **Notifications** page shows an
+**Email** and a **Slack** column for **Reports**. The Slack column works once
+Slack is connected. An admin can turn each channel on or off per row.
 
 - **New reports** and **New recommendations** move to Slack by default: Slack
   on, member email off. The organization's first report still goes by email
@@ -81,9 +81,9 @@ On the **Slack** card under **Integrations**:
 
 ## When Slack stops working
 
-If Slack refuses a post, for example because the app was removed from the
-workspace or the channel was deleted, the card shows **Not working** and the
-date it started. Admins get an email saying the Slack connection broke, with a
+If Slack refuses a post because the connection is broken, for example the app
+was removed from the workspace or the channel was deleted or archived, the
+card shows **Not working** and how long ago it started. Admins get an email saying the Slack connection broke, with a
 link to fix it.
 
 While it's broken, notifications that would have gone to Slack go by email
@@ -91,11 +91,15 @@ instead, unless an admin turned email off for that row. **Recommendation
 applied** has no email, so those posts are skipped. Replace the webhook to
 fix it.
 
+A post Slack never accepts during an outage (timeouts, rate limits, server
+errors) is dropped after retries. It isn't sent by email, and no admin is
+emailed.
+
 ## Questions
 
 **I don't see Slack under Integrations.** Integrations are on for every
-organization by default. If the dashboard says they're turned off for your
-organization, [contact us](https://hypaware.ai/contact) to turn them back on.
+organization by default. If you don't see **Integrations** under
+**Configuration**, [contact us](https://hypaware.ai/contact).
 
 **A report was published and nothing posted.** Check that the report is
 public: a private report is never posted. Then check that **Slack** is on for

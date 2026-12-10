@@ -87,11 +87,13 @@ HypAware organization as an admin and connect it.
   linked to more than one HypAware organization, each with its own repository
   list. A new link imports history for its repositories.
 - **Unlink.** **Unlink** stops reading at once. Rows already captured stay.
-  Uninstalling or suspending the app on GitHub has the same effect.
+  Uninstalling or suspending the app on GitHub also stops reading, but the
+  link stays listed as **Inactive**, and unsuspending the app resumes reading
+  by itself.
 
 If GitHub stops giving the app access, the link shows as **Inactive** with
-the reason, and reading stops until it's fixed. Integrations are on for every organization by default; if the
-dashboard says they're turned off for yours,
+the reason, and reading stops until it's fixed. Integrations are on for every organization by default; if you
+don't see **Integrations** under **Configuration**,
 [contact us](https://hypaware.ai/contact).
 
 ## Use the recorded context
