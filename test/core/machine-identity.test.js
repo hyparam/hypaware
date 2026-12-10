@@ -104,8 +104,9 @@ test('processes that race to make the id with no file all get the same one', asy
   // A file: URL, which an ESM import accepts on every platform (a bare Windows drive path is not one).
   const mod = new URL('../../src/core/remote/machine_identity.js', import.meta.url).href
   const at = Date.now() + 1500
-  // Each child spins to the same instant before it asks, so the attempts overlap.
-  const code = `import { readOrCreateMachineId } from ${JSON.stringify(mod)}; while (Date.now() < ${at}); process.stdout.write(readOrCreateMachineId(${JSON.stringify(file)}) ?? 'none')`
+  // Each child sleeps to just before the same instant, then spins onto it, so the
+  // attempts overlap without eight cores busy for the whole wait.
+  const code = `import { readOrCreateMachineId } from ${JSON.stringify(mod)}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, ${at} - Date.now() - 20)); while (Date.now() < ${at}); process.stdout.write(readOrCreateMachineId(${JSON.stringify(file)}) ?? 'none')`
   const ids = await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] })
     let out = ''
