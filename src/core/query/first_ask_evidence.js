@@ -181,27 +181,10 @@ const DEFAULT_CLIENT_DIRS = Object.freeze({ skillDir: '.claude/skills', agentDir
 
 const NOT_DUPLICATE_LANE = "(conversation_source is null or conversation_source <> 'claude_code')"
 
-const HUMAN_TURN = [
-  'coalesce(is_sidechain, false) = false',
-  "(user_type is null or user_type in ('external', 'user'))",
-  "content_text not like '<%'",
-  "content_text not like '[Request%'",
-  "content_text not like '# AGENTS.md instructions%'",
-  "content_text not like 'Another language model started%'",
-  "content_text not like '[$%'",
-  "content_text not like 'Base directory for this skill%'",
-  "content_text not like 'From my HypAware history%'",
-  "content_text not like 'Message Type:%'",
-  // Claude Code's own turns, stored as user text: a deferred tool load
-  // (no `user_type`), the harness saying a skill is already loaded, and a
-  // skill re-invocation echo (both `external`). Each is typed in more
-  // sessions than any request and was the top candidate on most machines
-  // that cleared the floor, where the client then rightly refused to call
-  // it a task. No column marks them, so the prefix is the exclusion.
-  "content_text not like 'Tool loaded.%'",
-  "content_text not like 'Skill /% is already loaded%'",
-  "content_text not like 'Re-invocation of %'",
-].join(' and ')
+// The column says which user text was given to the agent. A Codex guardian
+// review, a subagent relay and an injected preamble all read false, and a
+// row the client left unmarked reads null and is not counted.
+const HUMAN_TURN = 'is_user_input = true'
 
 /**
  * Leading words a person prefixes a request with and does not think of

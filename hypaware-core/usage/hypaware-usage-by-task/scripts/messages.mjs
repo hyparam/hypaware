@@ -19,15 +19,7 @@ const MAX = Number(opt("--max", 200)), CH = Number(opt("--chars", 300));
 const picked = D.slices.filter((s) => want.has(s.id) && /^[\w-]+$/.test(s.session_id));
 const ids = [...new Set(picked.map((s) => s.session_id))], days = new Set(picked.map((s) => s.session_id + "|" + s.date));
 if (!ids.length) { console.error("no slice ids from the digest matched --slices"); process.exit(1); }
-// Codex's approval reviewer runs under the parent session id and is handed the transcript and the planned action
-// as user text. Its turns carry the model "codex-auto-review"; nobody typed them, and on a machine with approvals on
-// they outnumber typed messages a hundred to one.
-const HUMAN = `(JSON_EXTRACT_STRING(attributes,'$.claude.origin.kind') = 'human'
- OR (JSON_EXTRACT_STRING(attributes,'$.codex.content_item_kinds') LIKE '%"user.text"%' AND (model IS NULL OR model <> 'codex-auto-review'))
- OR (conversation_source IN ('claude_code','claude','claude-desktop') AND JSON_EXTRACT_STRING(attributes,'$.claude.origin.kind') IS NULL AND JSON_EXTRACT_STRING(attributes,'$.claude.prompt_source') IS NULL
-     AND COALESCE(is_sidechain,false) = false AND (agent_id IS NULL OR agent_id = '') AND (entrypoint IS NULL OR entrypoint <> 'sdk-cli')
-     AND substr(content_text,1,1) NOT IN ('<','[') AND content_text NOT LIKE 'Base directory for this skill%' AND content_text NOT LIKE 'Tool loaded.%'
-     AND content_text NOT LIKE 'Skill /%' AND content_text NOT LIKE 'This session is being continued%' AND content_text NOT LIKE 'Another Claude session sent%'))`;
+const HUMAN = `is_user_input = true`;
 
 const sql = `SELECT session_id, date, conversation_source, MIN(message_created_at) AS t, substr(content_text,1,${CH}) AS p, length(content_text) AS len FROM ai_gateway_messages
  WHERE date >= '${D.window.from}' AND date <= '${D.window.to}' AND conversation_source IN ('claude_code','claude','claude-desktop','codex') AND session_id IN (${ids.map((i) => `'${i}'`).join(",")}) AND role='user' AND part_type='text' AND ${HUMAN}
