@@ -258,7 +258,7 @@ test('state layout: a version counts as booted only when the daemon recorded rea
   fs.rmSync(hypHome, { recursive: true, force: true })
 })
 
-test('state layout: a move that fails keeps that file on its legacy path', { skip: process.getuid?.() === 0 }, () => {
+test('state layout: a move that fails keeps that file on its legacy path', { skip: process.platform === 'win32' ? 'chmod does not make a directory read-only on win32' : process.getuid?.() === 0 }, () => {
   const { hypHome, root } = tmpTree()
   put(path.join(root, 'remote-credentials.json'), '{"t":1}')
   put(path.join(root, 'config-control', 'state.json'), '{}')

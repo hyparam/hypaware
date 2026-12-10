@@ -802,7 +802,7 @@ test('a central layer whose PATH cannot be resolved fails the D4 gate CLOSED too
     assert.equal(await runRemoteLogin(['other'], ctx, { login }), 2, name)
     assert.equal(called, false, `${name}: rejected before any auth`)
     assert.match(err.join(''), /cannot be read/, name)
-    assert.match(err.join(''), /hypaware\/state/, name)
+    assert.match(err.join(''), /hypaware[\\/]state/, name)
   }
 })
 
