@@ -8,6 +8,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import * as paths from '../../src/core/runtime/paths.js'
+import { readSelfPackageIdentity, versionBootedBefore, writeSelfUpdateState } from '../../src/core/update/self_update.js'
 
 /**
  * The on-disk layout under HYP_HOME, pinned as literal strings. A change here
@@ -217,24 +218,43 @@ test('state layout: a fresh tree is left exactly as found', () => {
   fs.rmSync(hypHome, { recursive: true, force: true })
 })
 
-// @ref LLP 0557#phase-2-cold-state-into-state [tests]: beside a live daemon from the previous release the CLI reads the legacy side and moves nothing
-test('state layout: a live daemon from the previous release holds the CLI on the legacy paths', () => {
+// @ref LLP 0557#the-move-waits-for-a-good-boot [tests]: until this version has booted here, every process reads the legacy side and nothing moves
+test('state layout: a legacy tree stays put until a daemon start of a version that has booted before', () => {
   const { hypHome, root } = tmpTree()
   buildLegacyTree(root)
-  put(paths.pidFilePath(root), JSON.stringify({ pid: process.pid, startedAt: 'x', runId: 'r', mode: 'detached' }))
+  const before = tree(root)
 
-  assert.equal(paths.settleStateLayout(root), 'legacy')
+  assert.equal(paths.settleStateLayout(root), 'legacy', 'a command never moves files')
+  assert.equal(paths.settleStateLayout(root, { daemon: true, bootedBefore: false }), 'legacy', 'nor does a first boot')
   assert.equal(paths.credentialsPath(root), path.join(root, 'remote-credentials.json'))
   assert.equal(paths.configSlotPath(root, 'a'), path.join(root, 'config-control', 'config.a.json'))
   assert.equal(paths.configControlDir(root), path.join(root, 'config-control'))
   assert.equal(paths.configBackupPath(path.join(hypHome, 'hypaware-config.json'), 'T'), path.join(hypHome, 'hypaware-config.json.bak-T'))
-  assert.ok(fs.existsSync(path.join(root, 'config-control', 'state.json')), 'nothing moved')
-  assert.equal(fs.existsSync(path.join(root, 'state')), false)
+  assert.deepEqual(tree(root), before, 'nothing moved')
 
-  // The daemon's own start is the moment the move happens.
-  assert.equal(paths.settleStateLayout(root, { daemon: true }), 'current')
+  assert.equal(paths.settleStateLayout(root, { daemon: true, bootedBefore: true }), 'current')
   assert.equal(paths.credentialsPath(root), path.join(root, 'credentials.json'))
   assert.ok(fs.existsSync(paths.configControlStatePath(root)))
+  fs.rmSync(hypHome, { recursive: true, force: true })
+})
+
+test('state layout: a process reading legacy paths follows a daemon that moves the files', () => {
+  const { hypHome, root } = tmpTree()
+  buildLegacyTree(root)
+  assert.equal(paths.credentialsPath(root), path.join(root, 'remote-credentials.json'))
+  // Another process moves the tree; this one settled on legacy above.
+  paths.migrateStateLayout(root, { markCurrent: true })
+  assert.equal(paths.credentialsPath(root), path.join(root, 'credentials.json'))
+  fs.rmSync(hypHome, { recursive: true, force: true })
+})
+
+test('state layout: a version counts as booted only when the daemon recorded reaching its kernel', () => {
+  const { hypHome, root } = tmpTree()
+  assert.equal(versionBootedBefore(root), false)
+  writeSelfUpdateState(root, { running_version: '0.0.0' })
+  assert.equal(versionBootedBefore(root), false)
+  writeSelfUpdateState(root, { running_version: readSelfPackageIdentity().version })
+  assert.equal(versionBootedBefore(root), true)
   fs.rmSync(hypHome, { recursive: true, force: true })
 })
 
@@ -242,35 +262,25 @@ test('state layout: a move that fails keeps that file on its legacy path', { ski
   const { hypHome, root } = tmpTree()
   put(path.join(root, 'remote-credentials.json'), '{"t":1}')
   put(path.join(root, 'config-control', 'state.json'), '{}')
-  // A read-only state root: no rename out of it or into a new `state/` can happen.
+  fs.mkdirSync(path.join(root, 'state'))
+  // Nothing can be renamed within the state root; `state/` itself is writable.
   fs.chmodSync(root, 0o555)
   try {
     /** @type {string[]} */
     const warns = []
     const log = { info() {}, warn(/** @type {string} */ event) { warns.push(event) } }
-    assert.equal(paths.settleStateLayout(root, { log }), 'current')
-    assert.ok(warns.length > 0, 'the failed moves are logged')
+    assert.equal(paths.settleStateLayout(root, { daemon: true, bootedBefore: true, log }), 'current')
+    assert.ok(warns.length > 0, 'the failed move is logged')
     assert.equal(paths.credentialsPath(root), path.join(root, 'remote-credentials.json'))
     assert.equal(fs.readFileSync(paths.credentialsPath(root), 'utf8'), '{"t":1}')
-    assert.equal(paths.configControlStatePath(root), path.join(root, 'config-control', 'state.json'))
-    // A file that had nothing to move still names its current path.
-    assert.equal(paths.clientAssetLedgerPath(root), path.join(root, 'state', 'client-assets.json'))
+    assert.equal(paths.configControlStatePath(root), path.join(root, 'state', 'config-control.json'))
   } finally {
     fs.chmodSync(root, 0o755)
   }
-  // Once the root is writable the daemon's settle moves it and the fallback clears.
+  // The next daemon start moves it, and the fallback clears.
   assert.equal(paths.settleStateLayout(root, { daemon: true }), 'current')
   assert.equal(paths.credentialsPath(root), path.join(root, 'credentials.json'))
   assert.equal(fs.readFileSync(paths.credentialsPath(root), 'utf8'), '{"t":1}')
-  fs.rmSync(hypHome, { recursive: true, force: true })
-})
-
-test('state layout: a second daemon settle of the same root is the cached answer', () => {
-  const { hypHome, root } = tmpTree()
-  assert.equal(paths.settleStateLayout(root, { daemon: true }), 'current')
-  put(path.join(root, 'remote-credentials.json'), '{}')
-  assert.equal(paths.settleStateLayout(root, { daemon: true }), 'current')
-  assert.ok(fs.existsSync(path.join(root, 'remote-credentials.json')), 'no second migration ran')
   fs.rmSync(hypHome, { recursive: true, force: true })
 })
 

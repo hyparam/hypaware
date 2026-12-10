@@ -53,6 +53,7 @@ import {
   detectSupervisor,
   readSelfPackageIdentity,
   runSelfUpdatePass,
+  versionBootedBefore,
   writeSelfUpdateState,
 } from '../update/self_update.js'
 
@@ -345,11 +346,11 @@ export async function runDaemon(opts = {}) {
   writeStatusFile(runtimeStateRoot, status)
   fileLog.info('daemon.starting', { config_path: opts.configPath ?? null })
 
-  // The pid file is ours, so no daemon from the previous release can still be
-  // reading the old paths: move what it left where it belongs and mark the
-  // tree current before the kernel opens its first cold file.
-  // @ref LLP 0557#phase-2-cold-state-into-state [implements]: the daemon performs the move and marks the tree; a CLI beside an older daemon defers to it
-  settleStateLayout(stateRoot, { daemon: true, log: fileLog })
+  // As the processing child, the layout is the gateway's decision: this process
+  // can restart alone, and must not move files from under a live gateway.
+  if (runtimeStateRoot === stateRoot) {
+    settleStateLayout(stateRoot, { daemon: true, bootedBefore: versionBootedBefore(stateRoot), log: fileLog })
+  }
 
   // What this process loaded. Read once, at boot: the global root can be
   // replaced underneath a running daemon, and the updater has to compare

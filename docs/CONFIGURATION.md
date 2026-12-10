@@ -193,6 +193,9 @@ All paths below are relative to `HYP_HOME`:
 | `hypaware/processing/logs/daemon.log` | Processing daemon log |
 | `hypaware/dev-telemetry/` | Local development diagnostics |
 
+An install upgraded from an older release keeps its settings at their old paths
+until the second start of the daemon on the new release.
+
 <!-- @ref LLP 0471#diagnostic-history: prune owned diagnostic evidence without acknowledging cache payload -->
 Each destination's `hypaware/sinks/<instance>/outbox/` holds failure diagnostics,
 not rows waiting to be uploaded. HypAware writes the new record atomically,

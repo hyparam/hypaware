@@ -5,8 +5,6 @@ import fsSync from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { getLogger } from '../observability/logger.js'
-
 /**
  * @import { PluginName, PluginPaths } from '../../../hypaware-plugin-kernel-types.js'
  */
@@ -273,9 +271,10 @@ export function cacheRootOf(stateRoot) {
 // entry below
 // names where the file lived before the move (`legacy`) and where it lives now
 // (`current`). The table is both the path definition and the migration:
-// `migrateStateLayout` walks it, and a process that finds a daemon from the
-// previous release still running reads the legacy side, so the CLI and that
-// daemon never disagree about where a file is.
+// `migrateStateLayout` walks it. Only a daemon start moves files, and only once
+// this version has booted here before; until then every process reads the
+// legacy side, so a release that cannot boot never strands the one it rolls
+// back to.
 // @ref LLP 0557#phase-2-cold-state-into-state [implements]: one table names every moved file on both sides, and nothing under `state/` is written on a timer
 // ---------------------------------------------------------------------------
 
@@ -305,25 +304,17 @@ const LEGACY_CONTROL_DIRNAME = path.dirname(MOVED.configControlState.legacy)
 export const CONFIG_BACKUPS_KEEP = 5
 
 /**
- * Which side of the table each state root reads, decided once per process
- * and root. Settled lazily by the first helper that needs it, or explicitly
- * by a boot that wants the moves logged.
+ * Which side of the table each state root reads. `current` is final for the
+ * process; `legacy` is checked again on each lookup, because a daemon
+ * restarted by this very command may have moved the files.
  * @type {Map<string, 'current' | 'legacy'>}
  */
 const layoutByRoot = new Map()
 
 /**
- * The roots a daemon has settled in this process, so a second daemon-mode
- * settle (the daemon's own `bootKernel`) is the cached lookup too.
- * @type {Set<string>}
- */
-const daemonSettledRoots = new Set()
-
-/**
- * Per root, the table keys whose move failed and whose file still sits at
- * its legacy path. Those keys keep reading the legacy side, so a move that
- * cannot happen (a read-only home, a permission error) never hides a file
- * the previous layout still holds.
+ * Per root on the current layout, the table keys whose file still sits at its
+ * legacy path. Those keys keep reading the legacy side, so a move that cannot
+ * happen (a permission error) never hides a file.
  * @type {Map<string, Set<string>>}
  */
 const stuckByRoot = new Map()
@@ -333,7 +324,7 @@ const stuckByRoot = new Map()
  * @returns {'current' | 'legacy'}
  */
 function layoutOf(stateRoot) {
-  return layoutByRoot.get(stateRoot) ?? settleStateLayout(stateRoot)
+  return settleStateLayout(stateRoot)
 }
 
 /**
@@ -358,57 +349,40 @@ function lexists(p) {
 }
 
 /**
- * True while a daemon from before the move is still running against this
- * root: its pid file names a live process, nothing has marked the tree
- * current, and at least one file still sits at a legacy path. A CLI in that
- * window reads and writes the legacy side rather than moving files out from
- * under the daemon; the daemon's own restart performs the move.
- * @param {string} stateRoot
- */
-function previousReleaseDaemonIsLive(stateRoot) {
-  if (lexists(path.join(stateRoot, COLD_STATE_DIRNAME))) return false
-  /** @type {unknown} */
-  let pid
-  try {
-    pid = JSON.parse(fsSync.readFileSync(pidFilePath(stateRoot), 'utf8')).pid
-  } catch {
-    return false
-  }
-  if (typeof pid !== 'number' || !Number.isFinite(pid)) return false
-  try {
-    process.kill(pid, 0)
-  } catch (err) {
-    // EPERM is a pid some process still holds.
-    if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EPERM') return false
-  }
-  return Object.values(MOVED).some((entry) => lexists(path.join(stateRoot, entry.legacy)))
-}
-
-/**
- * Decide which layout this process reads for `stateRoot`, and perform the
- * move when it is safe to. The daemon always moves: it has just claimed the
- * pid file, so no older daemon can be reading the legacy paths. Anything else
- * defers to a live daemon from the previous release and reads what that
- * daemon reads. Idempotent and cheap to repeat: a settled root costs a map
- * lookup, an unsettled one a handful of `lstat` calls.
+ * Decide which layout this process reads for `stateRoot`. The tree is legacy
+ * while it has files at legacy paths and no `state/` directory.
  *
+ * Only a daemon start (`daemon`) moves a legacy tree, and only when
+ * `bootedBefore` says this version has already come up here. The updater
+ * rolls back a version that never has, and the release it goes back to knows
+ * only the legacy paths.
+ *
+ * A current root costs a map lookup, a legacy one a single `lstat`, and the
+ * first call per root a couple of dozen.
+ *
+ * @ref LLP 0557#the-move-waits-for-a-good-boot [implements]: files move only on a start the updater would not roll back
  * @param {string} stateRoot
- * @param {{ daemon?: boolean, log?: { info(event: string, fields?: Record<string, unknown>): void, warn(event: string, fields?: Record<string, unknown>): void } }} [opts]
+ * @param {{ daemon?: boolean, bootedBefore?: boolean, log?: { info(event: string, fields?: Record<string, unknown>): void, warn(event: string, fields?: Record<string, unknown>): void } }} [opts]
  * @returns {'current' | 'legacy'}
  */
 export function settleStateLayout(stateRoot, opts = {}) {
   const settled = layoutByRoot.get(stateRoot)
-  if (settled && (!opts.daemon || daemonSettledRoots.has(stateRoot))) return settled
-  /** @type {'current' | 'legacy'} */
-  let mode = 'current'
-  if (!opts.daemon && previousReleaseDaemonIsLive(stateRoot)) {
-    mode = 'legacy'
-  } else {
-    migrateStateLayout(stateRoot, { log: opts.log, markCurrent: opts.daemon === true })
+  if (settled === 'current' && !opts.daemon) return settled
+  const legacy = !lexists(path.join(stateRoot, COLD_STATE_DIRNAME)) &&
+    ((settled === 'legacy' && !opts.daemon) ||
+      Object.values(MOVED).some((entry) => lexists(path.join(stateRoot, entry.legacy))))
+  if (legacy && !(opts.daemon && opts.bootedBefore)) {
+    layoutByRoot.set(stateRoot, 'legacy')
+    if (opts.daemon) opts.log?.info('state_layout.deferred', { component: 'state-layout' })
+    return 'legacy'
   }
-  layoutByRoot.set(stateRoot, mode)
-  if (opts.daemon) daemonSettledRoots.add(stateRoot)
-  return mode
+  if (opts.daemon) migrateStateLayout(stateRoot, { log: opts.log, markCurrent: true })
+  const stuck = Object.entries(MOVED)
+    .filter(([, entry]) => lexists(path.join(stateRoot, entry.legacy)) && !lexists(path.join(stateRoot, entry.current)))
+    .map(([key]) => key)
+  stuckByRoot.set(stateRoot, new Set(stuck))
+  layoutByRoot.set(stateRoot, 'current')
+  return 'current'
 }
 
 /**
@@ -416,16 +390,14 @@ export function settleStateLayout(stateRoot, opts = {}) {
  * Same filesystem, one `rename` per file, so each move is atomic and a crash
  * halfway resumes on the next call. A file already at its current path is
  * left alone, as is a legacy file whose current path is taken. A move that
- * fails is logged, and this process keeps reading that file at its legacy
- * path; the next settle tries again. Config backups beside
+ * fails is logged and retried by the next daemon start. Config backups beside
  * `hypaware-config.json` move under `state/config-backups` and are pruned
  * to the newest {@link CONFIG_BACKUPS_KEEP}. The legacy
  * `config-control/` directory is removed once it is empty.
  *
  * `state/` itself is only created when something moves into it or
- * `markCurrent` asks for it (the daemon does, so a CLI started beside a
- * fresh daemon can tell it from one of the previous release). A preview boot
- * on a fresh tree therefore still leaves the tree as it found it.
+ * `markCurrent` asks for it: the daemon does, because that directory is what
+ * tells every other process the tree has moved.
  *
  * @param {string} stateRoot
  * @param {{ log?: { info(event: string, fields?: Record<string, unknown>): void, warn(event: string, fields?: Record<string, unknown>): void }, markCurrent?: boolean }} [opts]
@@ -435,14 +407,11 @@ export function migrateStateLayout(stateRoot, opts = {}) {
   /** @type {Array<{ from: string, to: string }>} */
   const moved = []
   if (!lexists(stateRoot)) return moved
-  const log = opts.log ?? getLogger('kernel')
   const stateDir = path.join(stateRoot, COLD_STATE_DIRNAME)
   const mkdir = (/** @type {string} */ dir) => fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (opts.markCurrent) mkdir(stateDir)
 
-  /** @type {Set<string>} */
-  const stuck = new Set()
-  for (const [key, entry] of Object.entries(MOVED)) {
+  for (const entry of Object.values(MOVED)) {
     const from = path.join(stateRoot, entry.legacy)
     const to = path.join(stateRoot, entry.current)
     if (!lexists(from) || lexists(to)) continue
@@ -464,12 +433,9 @@ export function migrateStateLayout(stateRoot, opts = {}) {
       }
       moved.push({ from, to })
     } catch (err) {
-      stuck.add(key)
-      log.warn('state_layout.move_failed', { from, to, message: err instanceof Error ? err.message : String(err) })
+      opts.log?.warn('state_layout.move_failed', { from, to, message: err instanceof Error ? err.message : String(err) })
     }
   }
-  if (stuck.size > 0) stuckByRoot.set(stateRoot, stuck)
-  else stuckByRoot.delete(stateRoot)
 
   // Backups are a family of files rather than one path: every
   // `hypaware-config.json.bak-<ts>` beside the local config moves in, then
@@ -490,7 +456,7 @@ export function migrateStateLayout(stateRoot, opts = {}) {
       fsSync.renameSync(from, to)
       moved.push({ from, to })
     } catch (err) {
-      log.warn('state_layout.move_failed', { from, to, message: err instanceof Error ? err.message : String(err) })
+      opts.log?.warn('state_layout.move_failed', { from, to, message: err instanceof Error ? err.message : String(err) })
     }
   }
   if (names.length > 0) pruneConfigBackups(backupsDir, LOCAL_CONFIG_BASENAME)
@@ -499,7 +465,7 @@ export function migrateStateLayout(stateRoot, opts = {}) {
     fsSync.rmdirSync(path.join(stateRoot, LEGACY_CONTROL_DIRNAME))
   } catch { /* absent, or still holding something that is not ours to move */ }
 
-  for (const move of moved) log.info('state_layout.moved', { component: 'state-layout', ...move })
+  for (const move of moved) opts.log?.info('state_layout.moved', { component: 'state-layout', ...move })
   return moved
 }
 
@@ -561,8 +527,8 @@ export function configBackupsDir(stateRoot) {
  * The backup path for one rewrite of the config at `targetPath`. The state
  * root is the one beside the config, so the default config backs up under
  * `<HYP_HOME>/hypaware/state/config-backups` and a config given by path
- * backs up under the same relative tree beside it. While a daemon from the
- * previous release is live the copy lands beside the config, as it used to.
+ * backs up under the same relative tree beside it. On a tree that has not
+ * moved yet the copy lands beside the config, as it used to.
  * @param {string} targetPath
  * @param {string} stamp
  * @returns {string}

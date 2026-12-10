@@ -237,16 +237,27 @@ is one subsystem's spool and stays as it is.
 relative path. The helpers index into the table; `migrateStateLayout` walks
 it. There is no third list to drift.
 
-A process settles the layout for a state root once, on the first helper call
-or explicitly at boot, and caches the answer per root. The daemon always
-performs the move: it has just claimed the pid file, so no older daemon can be
-reading the legacy paths, and it creates `state/` so a CLI started beside it
-can tell it from a daemon of the previous release. Any other process that
-finds a live pid at `run/hypaware.pid`, no `state/` directory and a file at a
-legacy path is running beside such a daemon, and for the life of that
-process it reads and writes the legacy side rather than moving files out from
-under the daemon. That daemon's restart is the move. The window is one
-upgrade; phase 5 removes the legacy side.
+### The move waits for a good boot
+
+The updater rolls back a release that never boots (LLP 0365), and the release
+it goes back to knows only the legacy paths. So a release must not move
+anything until it has proved it can run. A tree with files at legacy paths and
+no `state/` directory is legacy, and every process reads and writes it there.
+
+Only a daemon start moves it, right after claiming the pid file, and only when
+`self-update.json` already records this version as `running_version`. The
+daemon writes that once its kernel is up, and `maybeRollBack` exempts a version
+on the same evidence, so the files never move on a start that could still be
+rolled back. After an upgrade the first start runs on the legacy paths and the
+next start of the same version moves the files. The gateway decides for itself
+and its processing child, since the child can restart alone.
+
+Commands never move files. One that outlives the move, because it restarted the
+daemon itself, sees `state/` appear and follows. A host with no daemon stays on
+the legacy paths.
+
+A manual downgrade after the move is not covered: the older release does not
+see the enrollment or the managed config until the host upgrades again.
 
 ### Not changed, and why
 
@@ -326,12 +337,11 @@ Landed in PR #2820.
   which is `state/`; `apply.js` still lists it for leftovers and creates it
   before the first write, and its leftover check filters by the helpers'
   basenames, so sharing the folder with the other cold files is safe.
-- `settleStateLayout(stateRoot, { daemon, log })` decides the layout for a
-  root once per process, as described above. `runDaemon` calls it with
-  `daemon: true` right after claiming the pid file; `bootKernel` calls it
-  for every boot before the first cold read, which for the daemon is a
-  cached lookup. A helper called before either (the pre-boot `daemon
-  status` path, a test) settles lazily with the same rule.
+- `settleStateLayout(stateRoot, { daemon, bootedBefore, log })` decides the
+  layout for a root, as described above. The gateway (and a `runDaemon` that
+  is not its child) calls it with `daemon: true` right after claiming the pid
+  file. Everything else settles on the first helper call and never moves
+  anything.
 - `migrateStateLayout(stateRoot)` performs the move: for each table entry
   whose legacy path exists and whose current path does not, `mkdir -p` the
   parent and `rename`; the pointer symlink is recreated against the new
@@ -339,9 +349,8 @@ Landed in PR #2820.
   `state/config-backups/` and are pruned to five. The empty `config-control/`
   is removed. Each move is logged at info as `state_layout.moved` with
   `component=state-layout`; a move that fails is logged at warn and
-  skipped, never fatal. A fresh tree is left exactly as found: `state/` is
-  created only when something moves into it or the daemon asks, so a
-  preview boot (LLP 0525) still creates nothing.
+  skipped, never fatal. Only the daemon runs it, so a preview boot
+  (LLP 0525) still creates nothing.
 - `prepareLocalConfigWrite` writes its backup through `configBackupPath`
   and prunes with `pruneConfigBackups` after the copy.
 - `docs/CONFIGURATION.md` "Know where data lives", `docs/QUERYING.md`,
@@ -351,8 +360,8 @@ Landed in PR #2820.
 - The phase 1 fixture becomes the new layout; a second list pins the legacy
   side, and a test builds the legacy tree in a temp dir, migrates it twice,
   and asserts the new tree, an empty old tree, the recreated symlink, the
-  five newest backups, and that unmoved neighbours are untouched. Two more
-  tests pin the fresh-tree and live-older-daemon cases.
+  five newest backups, and that unmoved neighbours are untouched. More tests
+  pin the fresh tree and the wait for a good boot.
 
 Exit: those tests; `npm test` otherwise unchanged in count; the
 `status_diagnostics` and `join_flow_remote_config` smokes green.
@@ -366,9 +375,6 @@ Exit: those tests; `npm test` otherwise unchanged in count; the
 - `run/` files are not migrated. They are ephemeral; the new daemon writes
   under its own folder and removes the old `run/*` files and the
   `processing/` tree after claiming its pid.
-- The legacy-daemon test moves to the pid file's new location; the
-  `state/` marker from phase 2 keeps working because the daemon still
-  creates it.
 - `docs/TROUBLESHOOTING.md` "Find diagnostic logs" and LLP 0038's
   `Extended-by` line.
 
@@ -391,8 +397,8 @@ for the fold.
 
 ### Phase 5: remove the shims
 
-Two releases after phase 4: delete the legacy side of the table, the
-legacy-daemon rule in `settleStateLayout`, the per-store fold code, and the
+Two releases after phase 4: delete the legacy side of the table, the wait
+in `settleStateLayout`, the per-store fold code, and the
 `migrateStateLayout` call. Leave the function's tests deleted with it. Note
 the removal in the release notes and name the oldest version that upgrades
 cleanly.
@@ -401,7 +407,7 @@ cleanly.
 
 No hot path changes. `status.json` and the pid file are written at the same
 cadence. The layout decision is one map lookup per helper call once a root
-is settled, and a dozen `lstat` calls the first time; the migration does no
+has moved, one `lstat` before that, and a couple of dozen the first time; the migration does no
 other IO when the tree is already current. The usage-policy merge turns four
 small reads into one at boot and four small writes into one whole-file
 rewrite per change, where the file is hundreds of bytes and changes are
