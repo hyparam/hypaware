@@ -143,8 +143,8 @@ hyp update
 The command installs the latest release and restarts the background service.
 
 With automatic updates on, HypAware may rewrite its background service file
-and restart the service once after a Homebrew Node.js upgrade, so the service
-keeps working. `brew upgrade node` removes the versioned path a service file
+and restart the service once, so it keeps working after a Homebrew Node.js
+upgrade. `brew upgrade node` removes the versioned path a service file
 may name (`.../Cellar/node/<version>/bin/node`), and a service that starts a
 removed program never starts again. So, at most once an hour, when you run a
 `hyp` command, HypAware checks the service file. If it is one HypAware wrote
