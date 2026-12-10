@@ -142,26 +142,29 @@ hyp update
 
 The command installs the latest release and restarts the background service.
 
-With automatic updates on, HypAware also keeps its background service working
-after a Homebrew Node.js upgrade. `brew upgrade node` removes the versioned
-path a service file may name (`.../Cellar/node/<version>/bin/node`), and a
-service that starts a removed program never starts again. So, at most once an
-hour, when you run a `hyp` command, HypAware checks the service file. If it is one HypAware wrote
-and it names a versioned Homebrew Node path, HypAware rewrites that one path
-to the formula's stable path and restarts the background service once. It
-keeps the old file and puts it back if the restart fails.
+With automatic updates on, HypAware may rewrite its background service file
+and restart the service once after a Homebrew Node.js upgrade, so the service
+keeps working. `brew upgrade node` removes the versioned path a service file
+may name (`.../Cellar/node/<version>/bin/node`), and a service that starts a
+removed program never starts again. So, at most once an hour, when you run a
+`hyp` command, HypAware checks the service file. If it is one HypAware wrote
+and it names a versioned Homebrew Node path, HypAware rewrites that path to
+the formula's stable path (and brings a file in an older shape up to the
+current one) and restarts the background service once. It keeps the old file
+and puts it back if the restart fails.
 
 - It runs only for a global install, from the release after 1.59.0.
 - It never changes a file edited by hand, a Node.js from a version manager
   (nvm, fnm, volta, asdf or mise), or a system Node.js.
-- It cannot fix a daemon that has already stopped. Run `hyp daemon install`
-  for that.
+- A daemon that has already stopped cannot update itself to a release with
+  the repair. Run `hyp daemon install` for that.
 - After a repair, `hyp status` says so for a day, with the old and new paths
-  and where the old file is kept. Every check, repair, skip and failure is also
-  written to `~/.hyp/hypaware/logs/daemon.log` as a `daemon.service_repair_*`
-  line.
-- `"auto_update": false` turns the repair off as well as automatic updates.
-  Set in the config file, it takes effect at once, without a daemon restart.
+  and where the old file is kept. Every repair it starts, and its outcome (a
+  repair, a skip or a failure), is also written to
+  `~/.hyp/hypaware/logs/daemon.log`, in lines whose event starts with
+  `daemon.service_repair` (`daemon.service_repaired` for a repair).
+- `"auto_update": false` in the config file turns off the repair at once, and
+  automatic updates after a daemon restart.
 
 > **Caution:** `hyp update` and the automatic check both take the registry's latest release
 > with no major-version bound, so an update can cross a breaking boundary.
