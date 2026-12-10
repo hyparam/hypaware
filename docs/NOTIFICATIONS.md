@@ -82,7 +82,7 @@ once an admin [connects Slack](integrations/slack.md).
 - If the Slack connection breaks (the app removed, or the channel deleted or
   archived), posts go by email until it's fixed. A post Slack never accepts
   during an outage (timeouts, rate limits, server errors) is dropped after
-  retries, not sent by email. See
+  retries, not sent by email, with no admin email. See
   [When Slack stops working](integrations/slack.md#when-slack-stops-working).
 
 ## Questions
