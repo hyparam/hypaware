@@ -11,11 +11,12 @@ import { claimPartitionMutation, isPartitionMutationBusy } from '../util/mutatio
 import { installObservability } from '../observability/index.js'
 import { readObservabilityEnv } from '../observability/env.js'
 import { clearPidFile, isDaemonProcess, processIsAlive, readPidFile, writePidFile } from './pid.js'
-import { cacheRootOf, pidFilePath, processingStateRoot, processingSupervisorDir, stateRootOf } from '../runtime/paths.js'
+import { cacheRootOf, pidFilePath, processingStateRoot, processingSupervisorDir, settleStateLayout, stateRootOf } from '../runtime/paths.js'
 import { DAEMON_HEARTBEAT_STALE_MS, daemonHeartbeatAgeMs, readStatusFile, writeStatusFile } from './status.js'
 import { clearControlRequests, watchControlRequests, writeControlRequest } from './control.js'
 import { BOOT_FAILED_WARNING_PREFIX, recordFailedPlugins, recordUnloadableManifests } from './boot_failure.js'
 import { openDaemonLog } from './logs.js'
+import { versionBootedBefore } from '../update/self_update.js'
 import { addressInUse, describePortOwner, probePortOwner } from './port_owner.js'
 
 /**
@@ -106,6 +107,10 @@ export async function runGatewayDaemon(opts = {}) {
   installObservability()
   const { stale, staleProcessing } = claimDaemonStart(stateRoot, processingControlRoot, { pid: process.pid, startedAt, runId, mode: 'foreground' })
   const log = openDaemonLog({ stateRoot, runId, mode: 'foreground' })
+  // The pid file is ours and neither this kernel nor the child has opened a
+  // cold file yet, so this is the one moment the files can move.
+  // @ref LLP 0557#the-move-waits-for-a-good-boot [implements]: the gateway decides the layout for itself and its child
+  settleStateLayout(stateRoot, { daemon: true, bootedBefore: versionBootedBefore(stateRoot), log })
   /** @type {ChildProcess | undefined} */
   let child
   /** @type {BootKernelResult | undefined} */

@@ -48,11 +48,12 @@ import { listRecordedFolders } from '../query/recorded_folders.js'
 import { adoptLegacyFolderAsk } from '../usage-policy/classification.js'
 import { readSourceIdentity, readStatusFile, sourceHealth, summarizeMaintenanceSkips, writeStatusFile } from './status.js'
 import { sharedListenerDiagnostic } from './status/sinks.js'
-import { pidFilePath, processingStateRoot, sinkOutboxDir, statusFilePath } from '../runtime/paths.js'
+import { pidFilePath, processingStateRoot, settleStateLayout, sinkOutboxDir, stateRootOf, statusFilePath } from '../runtime/paths.js'
 import {
   detectSupervisor,
   readSelfPackageIdentity,
   runSelfUpdatePass,
+  versionBootedBefore,
   writeSelfUpdateState,
 } from '../update/self_update.js'
 
@@ -253,7 +254,7 @@ export async function runDaemon(opts = {}) {
   const env = opts.env ?? process.env
   const obsEnv = readObservabilityEnv(env)
   const hypHome = opts.hypHome ?? obsEnv.hypHome
-  const stateRoot = `${hypHome}/hypaware`
+  const stateRoot = stateRootOf(hypHome)
   const runtimeStateRoot = opts.runtimeStateRoot ?? stateRoot
   const tickIntervalMs = clampTickInterval(opts.tickIntervalMs)
   const installSignals = opts.installSignalHandlers !== false
@@ -345,6 +346,12 @@ export async function runDaemon(opts = {}) {
   writeStatusFile(runtimeStateRoot, status)
   fileLog.info('daemon.starting', { config_path: opts.configPath ?? null })
 
+  // As the processing child, the layout is the gateway's decision: this process
+  // can restart alone, and must not move files from under a live gateway.
+  if (runtimeStateRoot === stateRoot) {
+    settleStateLayout(stateRoot, { daemon: true, bootedBefore: versionBootedBefore(stateRoot), log: fileLog })
+  }
+
   // What this process loaded. Read once, at boot: the global root can be
   // replaced underneath a running daemon, and the updater has to compare
   // the registry against the code that is actually running, not the code
@@ -363,7 +370,7 @@ export async function runDaemon(opts = {}) {
   // any plugin activates: a kernel-killing-but-valid config that
   // crashloops under the service manager may never live long enough
   // for an in-process timer to fire. The central-layer slots, pointer,
-  // and join seed all live under `<stateRoot>/config-control/`: the
+  // and join seed all live under `<stateRoot>/state/`: the
   // engine derives every path from `stateRoot` and never touches the
   // user-owned local layer (`hypaware-config.json`).
   // An apply can land while the daemon is still wiring up (the pull

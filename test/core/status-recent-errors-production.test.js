@@ -783,16 +783,16 @@ test('export warning: an unreadable central layer still warns about a failing si
 /** @type {Array<[string, (controlDir: string) => Promise<void>, (string | false)?]>} */
 const UNREADABLE_CENTRAL_WITHOUT_PARSE = [
   ['an active pointer naming a gone slot', async (controlDir) => {
-    await fs.symlink('config.b.json', path.join(controlDir, 'active'))
+    await fs.symlink('managed-config.b.json', path.join(controlDir, 'managed-config.active'))
   }, process.platform === 'win32' && 'symlink creation needs Developer Mode on win32'],
   ['an active pointer that is a regular file', async (controlDir) => {
-    await fs.writeFile(path.join(controlDir, 'config.a.json'), JSON.stringify({ version: 2, plugins: [] }))
+    await fs.writeFile(path.join(controlDir, 'managed-config.a.json'), JSON.stringify({ version: 2, plugins: [] }))
     // On win32 a regular pointer file IS the normal pointer (LLP 0580), so
     // the tampered shape there is a pointer whose content names no slot.
-    await fs.writeFile(path.join(controlDir, 'active'), process.platform === 'win32' ? 'not-a-slot' : 'config.a.json')
+    await fs.writeFile(path.join(controlDir, 'managed-config.active'), process.platform === 'win32' ? 'not-a-slot' : 'managed-config.a.json')
   }],
   ['a central config directory that cannot be listed', async (controlDir) => {
-    await fs.writeFile(path.join(controlDir, 'seed.json'), JSON.stringify({ version: 2, plugins: [] }))
+    await fs.writeFile(path.join(controlDir, 'managed-config.seed.json'), JSON.stringify({ version: 2, plugins: [] }))
     await fs.chmod(controlDir, 0o000)
   }, process.platform === 'win32' && 'chmod 0o000 does not make a directory unlistable on win32'],
 ]

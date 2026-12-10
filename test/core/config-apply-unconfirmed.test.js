@@ -268,8 +268,8 @@ test('a revision with an unknown top-level key applies and keeps the key on disk
   assert.equal(status.badEtag, null)
   // The stored document is the served one, so a later client reads the key
   // it now understands without another pull.
-  const files = await fsp.readdir(path.join(stateRoot, 'config-control'))
-  const stored = await Promise.all(files.filter((f) => f.endsWith('.json')).map((f) => fsp.readFile(path.join(stateRoot, 'config-control', f), 'utf8')))
+  const files = await fsp.readdir(path.join(stateRoot, 'state'))
+  const stored = await Promise.all(files.filter((f) => f.endsWith('.json')).map((f) => fsp.readFile(path.join(stateRoot, 'state', f), 'utf8')))
   assert.ok(stored.some((text) => text.includes('"some_future_key"')))
 })
 

@@ -101,7 +101,7 @@ test('GitHub connect preserves the configured scope and leaves an idempotent ret
   assert.equal(await dispatch(['github', 'connect', '--no-browser'], opts), 1)
   assert.equal(requests, 2)
   assert.equal(fs.readFileSync(configPath, 'utf8'), saved)
-  assert.equal(fs.readdirSync(f.stateDir).filter(name => name.startsWith('hypaware-config.json.bak-')).length, 1)
+  assert.equal(fs.readdirSync(path.join(f.stateDir, 'hypaware', 'state', 'config-backups')).filter(name => name.startsWith('hypaware-config.json.bak-')).length, 1)
 })
 
 test('GitHub connect respects a centrally disabled collector', async t => {

@@ -481,6 +481,21 @@ export function readSelfPackageIdentity(packageRoot = PACKAGE_ROOT) {
 }
 
 /**
+ * Whether this version has already brought its kernel up on this host, which
+ * is also what exempts it from `maybeRollBack`.
+ *
+ * @param {string} stateRoot
+ * @returns {boolean}
+ */
+export function versionBootedBefore(stateRoot) {
+  try {
+    return readSelfPackageIdentity().version === readSelfUpdateState(stateRoot).running_version
+  } catch {
+    return false
+  }
+}
+
+/**
  * Probe the registry for the `latest` dist-tag. Throws on any failure;
  * callers record the error and move on (the check is best-effort).
  *
