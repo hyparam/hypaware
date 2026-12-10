@@ -439,7 +439,8 @@ for (const rel of SKILLS) {
   })
 }
 
-// @ref LLP 0403#contract [tests]: both hosts describe durable opt-out and forks.
+// @ref LLP 0403#contract [tests]: both hosts describe durable opt-out; only Codex names a fork boundary.
+// @ref LLP 0637 [tests]: a fork of an ignored Claude session is closed automatically, so the Claude copy names no fork exclusion.
 for (const rel of SKILLS) {
   test(`${rel} names persistence and the fork boundary`, () => {
     const step1 = privacyStep1(rel)
@@ -448,7 +449,9 @@ for (const rel of SKILLS) {
     const para = step1.slice(at).split(/\n\s*\n/)[0]
     assert.match(para, /survives recorder and daemon restarts/)
     assert.match(para, /until explicitly removed/)
-    assert.match(para, rel.startsWith('claude/') ? /claude --fork-session/ : /codex fork/)
+    if (rel.endsWith('/claude.md')) assert.doesNotMatch(para, /fork/i, 'a Claude fork needs no exclusion of its own (LLP 0637)')
+    else assert.match(para, /A fork \(`codex fork`\) creates a new session ID that needs its own exclusion/)
+    assert.match(para, /[Aa] plain resume reuses the ID/)
     assert.match(para, /Transcript backfill honors the saved exclusion/)
     assert.doesNotMatch(step1, /restart.{0,40}drops it/i)
   })
