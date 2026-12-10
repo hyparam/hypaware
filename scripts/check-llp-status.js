@@ -18,6 +18,9 @@
 // with nothing left to excuse fails the check until it is removed (`--prune`
 // removes them), and with `--base <rev>` an entry the base does not carry
 // fails too, so a red check cannot be made green by adding to the list.
+// `--write-baseline` rebuilds the list from the tree as it stands. It is for
+// the change that introduces the guard, whose base has no list to compare
+// with; anywhere else the base comparison catches what it adds.
 //
 // The base comparison needs git history, which a checkout may not have. It
 // never reddens the check for that reason: no baseline at the base is the
@@ -326,12 +329,14 @@ export function main(argv) {
   /** @type {string | null} */
   let base = null
   let prune = false
+  let write = false
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--root' && argv[i + 1]) root = path.resolve(argv[++i])
     else if (argv[i] === '--base' && i + 1 < argv.length) base = argv[++i] || null
     else if (argv[i] === '--prune') prune = true
+    else if (argv[i] === '--write-baseline') write = true
     else {
-      console.error('usage: check-llp-status.js [--root <dir>] [--base <rev>] [--prune]')
+      console.error('usage: check-llp-status.js [--root <dir>] [--base <rev>] [--prune] [--write-baseline]')
       return 2
     }
   }
@@ -347,6 +352,13 @@ export function main(argv) {
   }
   const documents = readDocuments(root)
   const violations = findViolations(documents, readSources(root))
+  if (write) {
+    baseline = [...new Set(violations.map(violation => violation.number))].sort()
+    const note = typeof stored.note === 'string' ? stored.note : 'LLP documents whose status broke a rule before scripts/check-llp-status.js existed. They are excused until fixed. This list only shrinks: never add a number, correct the document instead.'
+    stored = { ...stored, note }
+    fs.writeFileSync(baselineFile, `${JSON.stringify({ ...stored, documents: baseline }, null, 2)}\n`)
+    console.log(`Wrote ${baseline.length} documents to ${BASELINE_PATH}.`)
+  }
   let { failures, excused, stale } = applyBaseline(violations, baseline)
   if (prune && stale.length > 0) {
     const gone = new Set(stale)

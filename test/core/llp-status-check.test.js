@@ -141,6 +141,17 @@ test('the command fails on a new problem, passes once it is excused or fixed, an
   }
 })
 
+test('--write-baseline lists what breaks a rule today, for the change that introduces the guard', () => {
+  const root = checkout([])
+  try {
+    fs.rmSync(path.join(root, BASELINE_PATH))
+    assert.equal(run(root, ['--write-baseline']).status, 0)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, BASELINE_PATH), 'utf8')).documents, ['0001'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('the baseline may not gain an entry the base does not have', () => {
   const root = checkout([])
   try {
