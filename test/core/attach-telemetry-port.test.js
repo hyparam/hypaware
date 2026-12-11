@@ -41,7 +41,7 @@ async function makeFixture() {
 
 /** @param {string} stateRoot */
 function markerPath(stateRoot) {
-  return path.join(stateRoot, 'config-control', 'client-actions.json')
+  return path.join(stateRoot, 'state', 'client-actions.json')
 }
 
 /** @param {string} stateRoot */
@@ -55,7 +55,7 @@ function readMarker(stateRoot) {
  * @param {number | undefined} telemetryPort
  */
 function seedMarker(stateRoot, telemetryPort) {
-  fs.mkdirSync(path.join(stateRoot, 'config-control'), { recursive: true })
+  fs.mkdirSync(path.join(stateRoot, 'state'), { recursive: true })
   const marker = {
     status: 'done',
     request_key: 'claude',

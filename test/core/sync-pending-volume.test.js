@@ -360,19 +360,10 @@ test('a count that hits its scan budget is disclosed as a floor, never as a tota
     fakeSink('central', { url: 'https://hypaware.example.com' }, '@hypaware/central'),
   ])
 
-  // The clock is frozen rather than real, so the only thing that can stop this
-  // count is `DEFAULT_ROW_LIMIT`. Read off the real clock, this case asserted
-  // that 200,000 rows are scanned inside the 3000ms budget, which is a claim
-  // about the machine and not about the code: under CPU contention the budget
-  // lands first and the plan reads "at least 198,144", a false failure in the
-  // direction load can only push it (#1105). Freezing the clock keeps every
-  // deadline unreachable and leaves the row limit as the sole stop, which is
-  // the shortfall this case exists to pin. Nothing here passes `rowLimit`, so
-  // the 2,000,000 below is the shipped limit and not a fixture's. A frozen clock
-  // cannot also pin `DEFAULT_BUDGET_MS`: every budget above zero leaves the
-  // deadline unreachable, so the same freeze that removes the flake removes
-  // this case's hold on the budget. That default is pinned on its own injected
-  // clock, two cases below.
+  // The clock is frozen rather than real, so the row limit is the only thing
+  // that can stop this count: read off the real clock, the 3000ms budget can
+  // land first on a loaded machine and red a correct tree (#1105). The limit is
+  // passed in to keep the scan short; the case below pins the shipped one.
   const now = () => 1_000
 
   const volumes = await previewPendingRows({
@@ -381,16 +372,17 @@ test('a count that hits its scan budget is disclosed as a floor, never as a tota
     storage: /** @type {any} */ (fakeStorage({
       hypHome,
       entries: function* () {
-        for (let seq = 1; seq <= 2500000; seq += 1) yield { seq }
+        for (let seq = 1; seq <= 2500; seq += 1) yield { seq }
       },
     })),
     stateRoot: stateDir(hypHome),
     now,
+    rowLimit: 2000,
   })
 
   const volume = /** @type {any} */ (volumes.get('central'))
   assert.equal(volume.status, 'partial', 'a count stopped at its limit is a floor, not a total')
-  assert.equal(volume.rows, 2000000, 'the floor is the row limit reached, never the 2,500,000 rows behind it')
+  assert.equal(volume.rows, 2000, 'the floor is the row limit reached, never the 2,500 rows behind it')
 })
 
 test('`hyp sync` counts to the shipped scan limit, not to one its own call passed in', async () => {

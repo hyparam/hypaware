@@ -3,34 +3,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { fileMightMatch } from 'icebird/src/prune.js'
-import { executePlan, readBatchColumn, selectBatch, selectedRowCount, valueAt } from 'squirreling'
-
-import { parquetMetadataAsync, parquetReadObjects, parquetSchema } from 'hyparquet'
-import {
-  fileCatalog,
-  icebergAppend,
-  icebergCreateTable,
-  icebergDataSource,
-  icebergDelete,
-  icebergRead,
-  icebergTransaction,
-  loadLatestFileCatalogMetadata,
-} from 'icebird'
-// Deep imports for in-place schema evolution. icebird's public top-level API
-// (`icebergTransaction`'s `tx`) exposes append/delete/setRef/expireSnapshots
-// but no schema-update primitive (icebird#25). These two helpers ARE public:
-// the package `exports` map publishes `"./src/*.js"`, and the cache already
-// deep-imports icebird write internals this way (e.g. retention.js reaches
-// `icebird/src/write/stage-position-delete.js` and `icebird/src/delete.js`).
-import { loadTable } from 'icebird/src/catalog/loadTable.js'
-import { fileCatalogCommit } from 'icebird/src/write/commit.js'
-// Deep imports for the position-delete purge path, matching retention.js's
-// reuse of the same icebird write internals (LLP 0104 rewrite mechanics).
-import { deleteFileAppliesToDataEntry } from 'icebird/src/delete.js'
-import { fetchAvroRecords, fetchDeleteMaps } from 'icebird/src/fetch.js'
-import { icebergManifestList } from 'icebird/src/manifest.js'
-import { findDataFileEntries, loadManifestEntries } from 'icebird/src/write/stage-position-delete.js'
+// icebird, hyparquet and squirreling are imported inside the functions that use
+// them: together they are about 180 modules, and nearly every `hyp` command and
+// test reaches this file without touching a table. The `icebird/src/*` paths
+// are public through its `exports` map; its top-level API has no schema-update
+// or delete-file primitives (icebird#25).
 
 import { createLocalIcebergIO, tableUrlForDir } from './resolver.js'
 import {
@@ -52,7 +29,7 @@ import { withheldStringTimestampBounds } from '../../query/string-timestamp-boun
  * @import { CachePartitioningDeclaration } from '../../../../src/core/iceberg/types.js'
  * @import { Catalog, Lister, Manifest, ManifestEntry, PartitionSpec, Resolver, Schema, TableMetadata } from 'icebird/src/types.js'
  * @import { AsyncDataSource, AsyncRow, ColumnVector, ExprNode } from 'squirreling'
- * @import { AsyncBuffer, FileMetaData, ParquetQueryFilter } from 'hyparquet'
+ * @import { AsyncBuffer, FileMetaData, ParquetQueryFilter, SchemaTree } from 'hyparquet'
  */
 
 /**
@@ -110,6 +87,7 @@ export function tableExists(tablePath) {
  * @returns {Promise<{ tableUrl: string, appended: boolean, bytesWritten: number }>}
  */
 export async function appendRowsToTable(tablePath, columns, rows, options) {
+  const { fileCatalog, icebergAppend, icebergCreateTable, loadLatestFileCatalogMetadata } = await import('icebird')
   const url = tableUrlForDir(tablePath)
   const { resolver, lister } = await getLocalIO()
   const catalog = fileCatalog({ resolver, lister, conditionalCommits: true })
@@ -260,6 +238,8 @@ function isCommitCollision(err) {
  * @returns {Promise<void>}
  */
 async function evolveSchemaInPlace({ catalog, tableUrl, resolver, lister, existingSchema, effectiveSchema }) {
+  const { loadTable } = await import('icebird/src/catalog/loadTable.js')
+  const { fileCatalogCommit } = await import('icebird/src/write/commit.js')
   if (!schemaNeedsEvolution(existingSchema, effectiveSchema)) return
   const ctx = await loadTable({ catalog, tableUrl, resolver })
   if (!ctx.resolver) throw new Error('cache-iceberg: resolver is required to evolve schema')
@@ -337,6 +317,7 @@ function retiredColumnSet(declaration) {
  * @returns {Promise<string[]>} the names dropped
  */
 export async function dropRetiredColumns(tablePath, declaration) {
+  const { fileCatalog, loadLatestFileCatalogMetadata } = await import('icebird')
   const retired = retiredColumnSet(declaration)
   if (!retired || !declaration || !tableExists(tablePath)) return []
   const url = tableUrlForDir(tablePath)
@@ -367,6 +348,7 @@ export async function dropRetiredColumns(tablePath, declaration) {
  * @returns {Promise<Record<string, unknown>[]>}
  */
 export async function readRowsFromTable(tablePath) {
+  const { icebergRead, loadLatestFileCatalogMetadata } = await import('icebird')
   if (!tableExists(tablePath)) return []
   const { resolver, lister } = await getLocalIO()
   const url = tableUrlForDir(tablePath)
@@ -434,6 +416,8 @@ export async function deleteMatchingRows(tablePath, predicate, opts) {
  * @param {{ tableUrl: string, resolver: Resolver, lister: Lister, predicate: (row: Record<string, unknown>) => boolean, columns: string[], beforeDelete?: () => Promise<void>, files?: Iterable<string> }} args
  */
 export async function deleteMatchingRowsAtUrl({ tableUrl: url, resolver, lister, predicate, columns, beforeDelete, files }) {
+  const { fileCatalog, icebergDelete, loadLatestFileCatalogMetadata } = await import('icebird')
+  const { findDataFileEntries } = await import('icebird/src/write/stage-position-delete.js')
   const { metadata } = await loadLatestFileCatalogMetadata({ tableUrl: url, resolver, lister })
   const hasSnapshot = metadata['current-snapshot-id'] !== undefined && Boolean(metadata.snapshots?.length)
   const liveFiles = hasSnapshot ? await findDataFileEntries(metadata, resolver) : new Map()
@@ -536,20 +520,21 @@ function selectLiveFiles(liveFiles, files) {
  * @returns {Promise<{ metadata: FileMetaData, columns: string[] }>}
  */
 export async function physicalProjection(file, columns) {
+  const { parquetMetadataAsync, parquetSchema } = await import('hyparquet')
   const metadata = await parquetMetadataAsync(file)
-  return { metadata, columns: physicalColumns(metadata, columns) }
+  return { metadata, columns: physicalColumns(parquetSchema(metadata), columns) }
 }
 
 /**
  * The narrowing of {@link physicalProjection}, over a footer already parsed,
  * for a caller that stages more than one projection against one file.
  *
- * @param {FileMetaData} metadata
+ * @param {SchemaTree} schema
  * @param {string[]} columns
  * @returns {string[]}
  */
-function physicalColumns(metadata, columns) {
-  const physical = new Set(parquetSchema(metadata).children.map((child) => child.element.name))
+function physicalColumns(schema, columns) {
+  const physical = new Set(schema.children.map((child) => child.element.name))
   return columns.filter((column) => physical.has(column))
 }
 
@@ -566,6 +551,7 @@ function physicalColumns(metadata, columns) {
  * @returns {AsyncGenerator<number>}
  */
 async function* scanFileForMatchingRows(filePath, resolver, predicate, columns, deletedPositions) {
+  const { parquetReadObjects } = await import('hyparquet')
   const file = await Promise.resolve(resolver.reader(filePath))
   const projection = await physicalProjection(file, columns)
   // Hyparquet decodes a whole column chunk for any slice within its row
@@ -601,6 +587,9 @@ async function* scanFileForMatchingRows(filePath, resolver, predicate, columns, 
  * @returns {Promise<Map<string, Set<bigint>>>}
  */
 async function loadDeletedPositions(metadata, resolver, dataFileMap, narrowed = false) {
+  const { deleteFileAppliesToDataEntry } = await import('icebird/src/delete.js')
+  const { fetchAvroRecords, fetchDeleteMaps } = await import('icebird/src/fetch.js')
+  const { loadManifestEntries } = await import('icebird/src/write/stage-position-delete.js')
   const snapshotId = metadata['current-snapshot-id']
   const snapshot = metadata.snapshots?.find((s) => String(s['snapshot-id']) === String(snapshotId))
   if (!snapshot?.['manifest-list']) return new Map()
@@ -617,7 +606,7 @@ async function loadDeletedPositions(metadata, resolver, dataFileMap, narrowed = 
     }
   }))
   const fetched = narrowed
-    ? deleteEntries.filter((deleteEntry) => appliesToAnyDataFile(deleteEntry, dataFileMap, metadata))
+    ? deleteEntries.filter((deleteEntry) => appliesToAnyDataFile(deleteEntry, dataFileMap, metadata, deleteFileAppliesToDataEntry))
     : deleteEntries
   if (fetched.length === 0) return new Map()
   const { positionDeletesMap } = await fetchDeleteMaps(fetched, resolver)
@@ -648,7 +637,7 @@ async function loadDeletedPositions(metadata, resolver, dataFileMap, narrowed = 
  * @param {TableMetadata} metadata
  * @returns {boolean}
  */
-function appliesToAnyDataFile(deleteEntry, dataFileMap, metadata) {
+function appliesToAnyDataFile(deleteEntry, dataFileMap, metadata, deleteFileAppliesToDataEntry) {
   const referenced = deleteEntry.data_file.referenced_data_file
   if (referenced) {
     const found = dataFileMap.get(referenced)
@@ -690,6 +679,8 @@ function appliesToAnyDataFile(deleteEntry, dataFileMap, metadata) {
  * @ref LLP 0302#purge-by-position [implements]: the file walk needs the committed delete positions, because a raw parquet read applies none
  */
 export async function listLiveDataFiles(tablePath, opts) {
+  const { loadLatestFileCatalogMetadata } = await import('icebird')
+  const { findDataFileEntries } = await import('icebird/src/write/stage-position-delete.js')
   if (!tableExists(tablePath)) return []
   const { resolver, lister } = await getLocalIO()
   const url = tableUrlForDir(tablePath)
@@ -774,6 +765,7 @@ export async function listLiveDataFiles(tablePath, opts) {
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
 export async function* scanRowsFromTable(tablePath, columns, opts) {
+  const { icebergDataSource, loadLatestFileCatalogMetadata } = await import('icebird')
   if (!tableExists(tablePath)) return
   const since = opts?.since
   const filtering = since !== undefined
@@ -874,7 +866,7 @@ export const SCAN_READ_GROWTH = 4
  * @param {number} samples
  * @returns {number}
  */
-function averageJsonBytes(vector, samples) {
+function averageJsonBytes(vector, samples, valueAt) {
   const n = Math.min(samples, vector.length)
   if (n === 0) return 0
   let bytes = 0
@@ -919,6 +911,7 @@ function sliceRows(perRow) {
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
 export async function* scanResolvedRows(source, columns, where, variants = []) {
+  const { executePlan, readBatchColumn, selectBatch, selectedRowCount, valueAt } = await import('squirreling')
   if (source.schema && source.prepareScan) {
     // @ref LLP 0417#performance [implements]: optional fence columns must not disable native scans
     const physical = columns.filter(name => source.schema?.fields.some(field => field.name === name))
@@ -955,7 +948,7 @@ export async function* scanResolvedRows(source, columns, where, variants = []) {
           : readBatchColumn({ batch, columnIndex })))
         const starts = physical.map(() => 0)
         const ends = physical.map((_, j) => slicedAt.includes(j) ? SCAN_PROBE_ROWS : count)
-        const next = physical.map((_, j) => slicedAt.includes(j) ? Math.min(SCAN_READ_GROWTH * SCAN_PROBE_ROWS, sliceRows(averageJsonBytes(vectors[j], SCAN_PROBE_ROWS))) : count)
+        const next = physical.map((_, j) => slicedAt.includes(j) ? Math.min(SCAN_READ_GROWTH * SCAN_PROBE_ROWS, sliceRows(averageJsonBytes(vectors[j], SCAN_PROBE_ROWS, valueAt))) : count)
         let i = 0
         while (i < count) {
           // Rows up to the first read that ends need no new read.
@@ -973,7 +966,7 @@ export async function* scanResolvedRows(source, columns, where, variants = []) {
             starts[j] = i
             ends[j] = Math.min(count, i + next[j])
             vectors[j] = await readBatchColumn({ batch: sub(starts[j], ends[j]), columnIndex: indices[j] })
-            next[j] = Math.min(SCAN_READ_GROWTH * (ends[j] - starts[j]), sliceRows(averageJsonBytes(vectors[j], SCAN_SAMPLE_ROWS)))
+            next[j] = Math.min(SCAN_READ_GROWTH * (ends[j] - starts[j]), sliceRows(averageJsonBytes(vectors[j], SCAN_SAMPLE_ROWS, valueAt)))
           }
         }
       }
@@ -1080,6 +1073,7 @@ export function seqValue(raw) {
  * @returns {Promise<ScannableDataSource | null>}
  */
 export async function dataSourceForTable(tablePath) {
+  const { icebergDataSource, loadLatestFileCatalogMetadata } = await import('icebird')
   if (!tableExists(tablePath)) return null
   const { resolver, lister } = await getLocalIO()
   const url = tableUrlForDir(tablePath)
@@ -1112,6 +1106,7 @@ export async function dataSourceForTable(tablePath) {
  * @returns {Promise<Resolver>}
  */
 async function pinSnapshotManifests(resolver, metadata) {
+  const { icebergManifestList } = await import('icebird/src/manifest.js')
   /** @type {Map<string, AsyncBuffer>} */
   const pinned = new Map()
   /**
@@ -1289,10 +1284,11 @@ function addedFilesSize(metadata) {
  * @returns {Promise<{ pos: number, owner: O }[]>} the scoped rows to retire, in file order
  */
 async function scanFileForScopedRows(filePath, resolver, plan, deletedPositions) {
+  const { parquetMetadataAsync, parquetReadObjects, parquetSchema } = await import('hyparquet')
   const file = await Promise.resolve(resolver.reader(filePath))
   const metadata = await parquetMetadataAsync(file)
-  const scopeColumns = physicalColumns(metadata, plan.scopeColumns)
-  const valueColumns = physicalColumns(metadata, plan.valueColumns)
+  const scopeColumns = physicalColumns(parquetSchema(metadata), plan.scopeColumns)
+  const valueColumns = physicalColumns(parquetSchema(metadata), plan.valueColumns)
   /** @type {{ pos: number, owner: O }[]} */
   const retire = []
   let start = 0
@@ -1367,6 +1363,9 @@ export async function reconcileRowsInTable(tablePath, columns, rows, scope, rese
  * @returns {Promise<{ rowsWritten: number, rowsDeleted: number, rowCount: number, perSnapshot: { rowsWritten: number, rowsDeleted: number }[] }>}
  */
 export async function reconcileSnapshotsInTable(tablePath, columns, snapshots, reserveSeq, options) {
+  const { fileMightMatch } = await import('icebird/src/prune.js')
+  const { fileCatalog, icebergTransaction, loadLatestFileCatalogMetadata } = await import('icebird')
+  const { findDataFileEntries } = await import('icebird/src/write/stage-position-delete.js')
   if (!snapshots.length) throw new Error('Empty snapshot batch')
   const key = snapshots[0].scope.key
   const whereNames = Object.keys(snapshots[0].scope.where)

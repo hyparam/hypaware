@@ -470,4 +470,6 @@ export interface GithubComment {
   user?: GithubActor | null
   /** `.../issues/{number}` - the subject the comment is attached to. */
   issue_url?: string
+  /** `.../pull/{number}#issuecomment-{id}` on a pull, `.../issues/...` on an issue. */
+  html_url?: string
 }

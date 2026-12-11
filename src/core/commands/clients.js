@@ -51,7 +51,6 @@ import {
   readLocalOnlyEntries,
   writeLocalOnlyEntries,
 } from '../usage-policy/index.js'
-import { executeQuerySql } from '../query/sql.js'
 import { pluginStateDir } from './plugin.js'
 import { escapeForDisplay } from '../util/json_util.js'
 
@@ -2773,6 +2772,7 @@ async function countResidualCachedRows(scopeDir, ctx) {
     // count rows recorded under a directory the user is restricting, so the
     // LLP 0105 visibility filter is bypassed; only the count (never content)
     // reaches the local consent surface.
+    const { executeQuerySql } = await import('../query/sql.js')
     const out = await executeQuerySql({
       query: sql,
       registry: ctx.query,

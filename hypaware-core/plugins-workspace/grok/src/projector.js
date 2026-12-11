@@ -81,7 +81,11 @@ export function createGrokFolder(session, start = {}) {
     else if (closed.text) content.push({ type: 'text', text: closed.text })
     content.push(...closed.attachments)
     if (!content.length) return []
-    return [message({ ...closed, role: closed.kind === 'user' ? 'user' : 'assistant', content })]
+    const built = message({ ...closed, role: closed.kind === 'user' ? 'user' : 'assistant', content })
+    // Grok marks a prompt it wrote itself, such as a background task wake, `syntheticPrompt`.
+    // @ref LLP 0642#others [implements]: the chunk's own marker decides, never its text
+    if (closed.kind === 'user') built.message.is_user_input = !closed.synthetic
+    return [built]
   }
 
   /** @param {any} tool */
@@ -113,7 +117,7 @@ export function createGrokFolder(session, start = {}) {
       const kind = update.sessionUpdate
       const when = timestampOf(entry, meta)
       /** @type {any} */
-      const common = { line: at.line, offset: at.offset, at: when, eventId: stringValue(meta.eventId), promptId: stringValue(meta.promptId), promptIndex: meta.promptIndex, model: stringValue(meta.modelId), bytes: at.bytes }
+      const common = { line: at.line, offset: at.offset, at: when, eventId: stringValue(meta.eventId), promptId: stringValue(meta.promptId), promptIndex: meta.promptIndex, model: stringValue(meta.modelId), synthetic: meta.syntheticPrompt === true, bytes: at.bytes }
       // Slash-command output the host displayed. The model never saw it.
       if (meta.hostTurn === true) return []
       if (kind === 'user_message_chunk' && common.model) currentModel = common.model

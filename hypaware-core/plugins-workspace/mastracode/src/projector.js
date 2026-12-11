@@ -376,6 +376,8 @@ export async function projectMastracodeThread(args) {
       const model = part.model ?? entry.model
       if (model && part.role === 'assistant') projected.model = model
       if (provider) projected.provider = provider
+      // @ref LLP 0642#others [implements]: only a `signal` of type `user` reaches the user role, and Mastra reserves it for the prompt
+      if (part.role === 'user') projected.is_user_input = true
       projectedMessages.push(projected)
       if (role === 'assistant' && i === lastIndex) lastAssistantPart = projected
     })

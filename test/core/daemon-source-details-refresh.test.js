@@ -536,10 +536,13 @@ test('a source whose status() never settles cannot freeze the status file or the
     assert.deepEqual(snapshot?.sources?.[0]?.details, { probes: 1 })
 
     // ... and the daemon can still be stopped.
+    /** @type {NodeJS.Timeout | undefined} */
+    let timer
     const stopped = await Promise.race([
       handle.stop().then(() => handle.done).then(() => 'stopped'),
-      new Promise((resolve) => setTimeout(() => resolve('hung'), 15_000)),
+      new Promise((resolve) => { timer = setTimeout(() => resolve('hung'), 15_000) }),
     ])
+    clearTimeout(timer)
     handle = undefined
     assert.equal(stopped, 'stopped', 'shutdown hung on the source status probe')
 

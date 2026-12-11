@@ -792,7 +792,7 @@ export interface HypAwareStatusReport {
    * nothing worth surfacing on the text renderer; `json` always carries
    * version, cached auto_update flag, provenance, and the last probe.
    */
-  selfUpdate: { line: string | null, json: Record<string, unknown>, restartOwed?: boolean }
+  selfUpdate: { line: string | null, json: Record<string, unknown>, restartOwed?: boolean, note?: string }
   /**
    * Informational notice naming clients whose ledger-recorded managed skills
    * or agents update-time installation does not cover (LLP 0534). Null when
@@ -884,6 +884,8 @@ export interface PlanSystemdInstallOptions {
   restart?: boolean
   restartSec?: number
   foreground?: boolean
+  /** The exact file to write instead of rendering one: a self-repair's rollback. */
+  content?: string
 }
 
 export interface SystemdInstallPlan {
@@ -939,6 +941,8 @@ export interface PlanLaunchAgentInstallOptions {
   keepAlive?: boolean
   runAtLoad?: boolean
   foreground?: boolean
+  /** The exact file to write instead of rendering one: a self-repair's rollback. */
+  content?: string
 }
 
 export interface LaunchAgentInstallPlan {

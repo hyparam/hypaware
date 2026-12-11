@@ -275,7 +275,7 @@ test('a poll tick advances the per-session watermark to the store\'s current sta
   const dir = await tmpDir()
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
-  insertSession(db, { id: 1, cwd: '/home/dev/project' })
+  insertSession(db, { id: 1, cwd: '/srv/dev/project' })
   insertMessage(db, { id: 1, sessionId: 1, role: 'user', content: 'hello' })
   insertMessage(db, { id: 2, sessionId: 1, role: 'assistant', content: 'hi there' })
   db.close()
@@ -304,7 +304,7 @@ test('re-projecting a whole session on each tick appends only the new tail (mate
   const dir = await tmpDir()
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
-  insertSession(db, { id: 1, cwd: '/home/dev/project' })
+  insertSession(db, { id: 1, cwd: '/srv/dev/project' })
   insertMessage(db, { id: 1, sessionId: 1, role: 'user', content: 'hello' })
   insertMessage(db, { id: 2, sessionId: 1, role: 'assistant', content: 'hi there' })
 
@@ -338,7 +338,7 @@ test('a session ending with no new messages still triggers re-projection and lan
   const dir = await tmpDir()
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
-  insertSession(db, { id: 7, cwd: '/home/dev/other' })
+  insertSession(db, { id: 7, cwd: '/srv/dev/other' })
   insertMessage(db, { id: 10, sessionId: 7, role: 'user', content: 'why is the sky blue' })
   insertMessage(db, { id: 11, sessionId: 7, role: 'assistant', content: 'Rayleigh scattering.' })
 
@@ -376,7 +376,7 @@ test('stop() clears the timer, closes the db, and is safe to call twice', async 
   const dir = await tmpDir()
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
-  insertSession(db, { id: 1, cwd: '/home/dev/project' })
+  insertSession(db, { id: 1, cwd: '/srv/dev/project' })
   insertMessage(db, { id: 1, sessionId: 1, role: 'user', content: 'hello' })
   db.close()
 
@@ -404,7 +404,7 @@ test('a session that fails mid-tick persists the sessions reconciled before it, 
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
   for (const id of [1, 2, 3]) {
-    insertSession(db, { id, cwd: `/home/dev/p${id}` })
+    insertSession(db, { id, cwd: `/srv/dev/p${id}` })
     insertMessage(db, { id: id * 10, sessionId: id, role: 'user', content: `hello ${id}` })
   }
   db.close()
@@ -452,7 +452,7 @@ test('a tick persists its watermark once its batch commits, so a restart repeats
   const db = createFixtureSchema(stateDbPath)
   const total = HERMES_SESSIONS_PER_TICK + 2
   for (let id = 1; id <= total; id++) {
-    insertSession(db, { id, cwd: `/home/dev/p${id}` })
+    insertSession(db, { id, cwd: `/srv/dev/p${id}` })
     insertMessage(db, { id: id * 10, sessionId: id, role: 'user', content: `hello ${id}` })
   }
   db.close()
@@ -488,7 +488,7 @@ test('a sidecar write that fails while degrading does not replace the error that
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
   for (const id of [1, 2]) {
-    insertSession(db, { id, cwd: `/home/dev/p${id}` })
+    insertSession(db, { id, cwd: `/srv/dev/p${id}` })
     insertMessage(db, { id: id * 10, sessionId: id, role: 'user', content: `hello ${id}` })
   }
   db.close()
@@ -538,7 +538,7 @@ test('an in-loop flush failure names the write, never a session whose reconcile 
   const db = createFixtureSchema(stateDbPath)
   const total = HERMES_SESSIONS_PER_TICK + 6
   for (let id = 1; id <= total; id++) {
-    insertSession(db, { id, cwd: `/home/dev/p${id}` })
+    insertSession(db, { id, cwd: `/srv/dev/p${id}` })
     insertMessage(db, { id: id * 10, sessionId: id, role: 'user', content: `hello ${id}` })
   }
   db.close()
@@ -599,7 +599,7 @@ test('a trailing flush failure after a healthy loop reports the write, not a rec
   const stateDbPath = path.join(dir, 'state.db')
   const db = createFixtureSchema(stateDbPath)
   for (const id of [1, 2, 3]) {
-    insertSession(db, { id, cwd: `/home/dev/p${id}` })
+    insertSession(db, { id, cwd: `/srv/dev/p${id}` })
     insertMessage(db, { id: id * 10, sessionId: id, role: 'user', content: `hello ${id}` })
   }
   db.close()
@@ -639,7 +639,7 @@ async function seedLegacyFlaggedStore(dir, count) {
   /** @type {Record<string, { max_message_id: number, ended_at: null }>} */
   const legacy = {}
   for (let id = 1; id <= count; id++) {
-    insertSession(db, { id, cwd: `/home/dev/p${id}` })
+    insertSession(db, { id, cwd: `/srv/dev/p${id}` })
     insertMessage(db, { id: id * 10, sessionId: id, role: 'user', content: `hello ${id}` })
     legacy[String(id)] = { max_message_id: id * 10, ended_at: null }
   }

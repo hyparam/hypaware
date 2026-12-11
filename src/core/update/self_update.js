@@ -481,6 +481,21 @@ export function readSelfPackageIdentity(packageRoot = PACKAGE_ROOT) {
 }
 
 /**
+ * Whether this version has already brought its kernel up on this host, which
+ * is also what exempts it from `maybeRollBack`.
+ *
+ * @param {string} stateRoot
+ * @returns {boolean}
+ */
+export function versionBootedBefore(stateRoot) {
+  try {
+    return readSelfPackageIdentity().version === readSelfUpdateState(stateRoot).running_version
+  } catch {
+    return false
+  }
+}
+
+/**
  * Probe the registry for the `latest` dist-tag. Throws on any failure;
  * callers record the error and move on (the check is best-effort).
  *
@@ -1299,7 +1314,7 @@ async function maybeRollBack({ stateRoot, stuck, packageRoot, env, runner, nowMs
  *
  * @ref LLP 0309#cli-surface [implements]: an install that cannot self-update says so in status, never only in logs
  * @param {{ stateRoot: string, env: NodeJS.ProcessEnv, packageRoot?: string, now?: () => Date }} opts
- * @returns {{ line: string | null, json: Record<string, unknown>, restartOwed?: boolean }}
+ * @returns {{ line: string | null, json: Record<string, unknown>, restartOwed?: boolean, note?: string }}
  */
 export function describeSelfUpdate(opts) {
   const provenance = classifySelfProvenance({ packageRoot: opts.packageRoot, env: opts.env })

@@ -383,3 +383,27 @@ test('AWS credentials in a tool result, and a read of the AWS CLI cache, are mas
     assert.equal(out[3].content_text, MASK, `${seam}: a read of the CLI cache is masked whole`)
   }
 })
+
+// Issue #3115 (LLP 0640): a session token with no field name, and a secret
+// behind a commit SHA on a key id's line, are masked at both seams alike.
+test('an STS session token with no field name and a secret behind a SHA on a key id line are masked when recorded and when exported', async () => {
+  const b64 = (/** @type {number} */ n, /** @type {number} */ seed) => Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + seed) % 256)).toString('base64').slice(0, n)
+  const token = 'IQoJb3JpZ2lu' + b64(600, 13)
+  const secret = b64(40, 17)
+  const sha = 'a'.repeat(8) + '0123456789abcdef'.repeat(2).slice(0, 32)
+  const keyId = 'AK' + 'IA' + 'Q'.repeat(16)
+  const base = { session_id: 'aws-session-3115', part_type: 'tool_result', role: 'tool' }
+  /** @type {Record<string, unknown>[]} */
+  const rows = [
+    { ...base, part_id: 'err', tool_call_id: 'c1', tool_name: 'Bash', content_text: `An error occurred (ExpiredToken): the security token '${token}' is invalid` },
+    { ...base, part_id: 'line', tool_call_id: 'c2', tool_name: 'Bash', content_text: `${keyId} ${sha} ${secret} Active` },
+  ]
+  const recorded = createRecordRedactor()(rows).rows
+  const exporter = createExportRedactor()
+  const exported = await Promise.all(rows.map(row => exporter.redact(row)))
+  await exporter.close()
+  for (const [seam, out] of /** @type {const} */ ([['recorded', recorded], ['exported', exported]])) {
+    assert.equal(out[0].content_text, `An error occurred (ExpiredToken): the security token '${MASK}' is invalid`, `${seam}: the token`)
+    assert.equal(out[1].content_text, `${MASK} ${MASK} ${MASK} Active`, `${seam}: the id, the SHA and the secret`)
+  }
+})

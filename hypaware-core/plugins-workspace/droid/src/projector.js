@@ -44,6 +44,10 @@ export function projectDroidEntries(session, entries, positions) {
       message_index: position, message_created_at: new Date(at).toISOString(),
       model: stringValue(msg.modelId), provider: stringValue(msg.apiProvider),
       // The record's `tokens` is a context estimate, not billed token usage.
+      // The calling session's agent wrote a child session's prompts. A root session's
+      // user messages carry no marker of who wrote them, so they stay unset.
+      // @ref LLP 0642#others [implements]: only `callingSessionId` settles a Droid prompt
+      ...(msg.role === 'user' && stringValue(session.callingSessionId) ? { is_user_input: false } : {}),
     })
   }
   if (!messages.length) return undefined

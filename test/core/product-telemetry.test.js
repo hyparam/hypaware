@@ -381,11 +381,11 @@ for (const applied of [false, true]) {
     const remote = remoteEnrollment(home, applied)
     const initial = effectivePolicy(root)
     if (applied) {
-      fs.renameSync(remote.configPath, path.join(path.dirname(remote.configPath), 'config.a.json'))
+      fs.renameSync(remote.configPath, path.join(path.dirname(remote.configPath), 'managed-config.a.json'))
       // The pointer the apply engine writes on this host: a symlink on POSIX,
       // a regular pointer file on win32 (LLP 0580).
-      if (process.platform === 'win32') fs.writeFileSync(path.join(path.dirname(remote.configPath), 'active'), 'config.a.json\n')
-      else fs.symlinkSync('config.a.json', path.join(path.dirname(remote.configPath), 'active'))
+      if (process.platform === 'win32') fs.writeFileSync(path.join(path.dirname(remote.configPath), 'managed-config.active'), 'managed-config.a.json\n')
+      else fs.symlinkSync('managed-config.a.json', path.join(path.dirname(remote.configPath), 'managed-config.active'))
     }
     assert.equal(productStatus(env).policy, 'enrolled_organization')
     assert.equal(effectivePolicy(root).binding, initial.binding)

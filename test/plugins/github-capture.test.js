@@ -107,6 +107,8 @@ test('captures the full taxonomy with correct discrimination + linkage', async (
         comments: [
           { id: 10, created_at: TS, user: { login: 'Dave' }, issue_url: 'https://api.github.com/repos/o/r/issues/1' },
           { id: 11, created_at: TS, user: { login: 'Eve' }, issue_url: 'https://api.github.com/repos/o/r/issues/2' },
+          // On a pull no pass sighted: typed by its own web link.
+          { id: 12, created_at: TS, user: { login: 'Eve' }, issue_url: 'https://api.github.com/repos/o/r/issues/7', html_url: 'https://github.com/o/r/pull/7#issuecomment-12' },
         ],
       },
     },
@@ -145,8 +147,7 @@ test('captures the full taxonomy with correct discrimination + linkage', async (
   // Comment discrimination: #1 is an issue, #2 is a PR.
   assert.equal(byType.issue_comment?.length, 1)
   assert.equal(byType.issue_comment[0].number, 1)
-  assert.equal(byType.pull_request_comment?.length, 1)
-  assert.equal(byType.pull_request_comment[0].number, 2)
+  assert.deepEqual(byType.pull_request_comment?.map((/** @type {any} */ r) => r.number), [2, 7])
 })
 
 test('every captured row carries the full column shape and an event_id', async () => {

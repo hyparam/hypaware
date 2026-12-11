@@ -6,9 +6,20 @@ import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 
+import {
+  claudeTranscriptPathForSession,
+  claudeTranscriptPaths,
+  computeSessionForkFingerprint,
+  forkAncestorIds,
+} from '../../../../src/core/claude/transcript_fingerprint.js'
 import { readRolloutSessionMeta } from '../../../../src/core/codex/rollout_session_meta.js'
 import { configuredGatewayEndpoint } from '../../../../src/core/config/gateway_endpoint.js'
 import { SESSION_IGNORE_ROUTE } from '../../../../src/core/control/session_ignore.js'
+import {
+  hasOwnSessionForkFingerprint,
+  hasSessionIgnoreMarker,
+  writeSessionForkFingerprint,
+} from '../../../../src/core/control/session_ignore_store.js'
 import {
   resolveLiveControlRouteEndpointsFromStatus,
   resolveLiveGatewayEndpointFromStatus,
@@ -35,10 +46,34 @@ function ignoreListCount(total) {
 
 /**
  * The same lifetime note appears beside every confirmed read and write.
+ *
+ * Whether a fork escapes the opt-out is a per-session fact, not a property of
+ * the verb, so it is left to the two `FORK_*_NOTE` lines below rather than
+ * warned about here for every id alike.
  * @ref LLP 0403#contract [implements]: persistence replaces restart expiry.
+ * @ref LLP 0637#receipt [implements]: the fork claim is per session
  */
 const SESSION_IGNORE_NOTE =
-  'this opt-out survives daemon restarts until `hyp session unignore`; a fork (`claude --fork-session`, `codex fork`) mints a new session id it no longer covers.'
+  'this opt-out survives daemon restarts until `hyp session unignore`.'
+
+/**
+ * Printed beside a confirmed ignore whose fork fingerprint was stored: a
+ * forked copy of this conversation is recognised and excluded by the managed
+ * client hook before its first exchange.
+ * @ref LLP 0637#receipt [implements]
+ */
+const FORK_ARMED_NOTE =
+  'fork:    a fork of this session (`claude --fork-session`, `/branch`) is excluded automatically where the managed hook runs - it recognises lines this session wrote and ignores the new session id before its first exchange; the session it was forked from and its other forks are not affected.'
+
+/**
+ * Printed instead when nothing could be fingerprinted. Same fail-closed shape
+ * as every other unconfirmable answer this verb gives: it names what was NOT
+ * established rather than staying silent, because silence here reads as the
+ * armed case.
+ * @ref LLP 0637#receipt [implements]
+ */
+const FORK_UNCONFIRMED_NOTE =
+  'fork:    fork protection is UNCONFIRMED for this id - no Claude transcript with lines of its own is on record for it, so a fork would mint a new session id this opt-out does not cover. Re-check inside the fork with `hyp session status`.'
 
 /**
  * The opt-out is prospective: rows captured before it stay in the cache (and
@@ -120,6 +155,15 @@ export const SESSION_EXIT_NOT_IGNORED = 1
 export const SESSION_EXIT_USAGE = 2
 
 /**
+ * `hyp session unignore` refused, and removed nothing: a session it was asked
+ * to release is a copy of an ignored session it was not asked to release, so
+ * the release would not last. Its own code, so a script can tell it from a
+ * usage error (2) without `--json`.
+ * @ref LLP 0637#unignore-family [implements]
+ */
+export const SESSION_EXIT_REFUSED = 4
+
+/**
  * The fail-closed exit code: the gateway could not be reached, no endpoint
  * could be resolved, or the session id could not be determined. The verb
  * reports `unknown` and NEVER `ignored: false`.
@@ -180,7 +224,7 @@ const NOT_IN_SESSION_HINT =
   'This shell does not look like an AI session: run the command inside the Claude Code or Codex session you mean.'
 
 const IGNORE_USAGE = 'usage: hyp session ignore [session-id] [--json]'
-const UNIGNORE_USAGE = 'usage: hyp session unignore [session-id] [--json]'
+const UNIGNORE_USAGE = 'usage: hyp session unignore [session-id...] [--json]'
 const STATUS_USAGE = 'usage: hyp session status [session-id] [--json]'
 
 /**
@@ -202,7 +246,7 @@ export async function runSessionIgnore(argv, ctx) {
  * @returns {Promise<number>}
  */
 export async function runSessionUnignore(argv, ctx) {
-  return runMutation(argv, ctx, 'DELETE', UNIGNORE_USAGE)
+  return runUnignore(argv, ctx)
 }
 
 /**
@@ -374,7 +418,151 @@ async function runMutation(argv, ctx, method, usage) {
     ctx.stderr.write(`hyp session: ${resolvedId.error}\n`)
     return SESSION_EXIT_UNKNOWN
   }
+  return mutateSession(ctx, method, parsed.json, resolvedId)
+}
 
+/**
+ * `hyp session unignore [session-id...]`: refuse a release that would not
+ * hold, then remove each id through the same path as a single one.
+ *
+ * A session that is a copy of an ignored conversation (a fork of it, or of a
+ * fork of it) is ignored again by the managed hook on its next prompt, while
+ * the receipt said it was out. So when an ignored ancestor is not among the
+ * ids, the verb names it and removes nothing. Releasing an ancestor is never
+ * refused: its copies stay ignored, each now under a fingerprint of its own.
+ *
+ * @ref LLP 0637#unignore-family [implements]: refuse and name the ignored
+ * ancestors; one command naming them releases the copy
+ * @param {string[]} argv
+ * @param {CommandRunContext} ctx
+ * @returns {Promise<number>}
+ */
+async function runUnignore(argv, ctx) {
+  const parsed = parseArgv(argv, { many: true })
+  if (!parsed.ok) {
+    ctx.stderr.write(`${parsed.error}\n${UNIGNORE_USAGE}\n`)
+    return SESSION_EXIT_USAGE
+  }
+  /** @type {Array<SessionIdResolution & { ok: true }>} */
+  const resolved = []
+  if (parsed.ids.length === 0) {
+    const one = resolveSessionIdForCli({ env: ctx.env, cwd: ctx.cwd })
+    if (!one.ok) {
+      ctx.stderr.write(`hyp session: ${one.error}\n`)
+      return SESSION_EXIT_UNKNOWN
+    }
+    resolved.push(one)
+  } else {
+    for (const id of parsed.ids) resolved.push({ ok: true, sessionId: id, source: 'argument' })
+  }
+  const ids = resolved.map((r) => r.sessionId)
+
+  const stateRoot = readObservabilityEnv(ctx.env).stateDir
+  const transcripts = claudeTranscriptPaths(stateRoot)
+  const ancestors = ignoredAncestors(stateRoot, transcripts, ids)
+  if (ancestors.length > 0) {
+    const command = `hyp session unignore -- ${[...ids, ...ancestors].map(shellArg).join(' ')}`
+    if (parsed.json) {
+      ctx.stdout.write(JSON.stringify({
+        status: 'refused',
+        reason: 'fork_of_ignored_session',
+        session_ids: ids,
+        ignored_ancestors: ancestors,
+        command,
+      }) + '\n')
+    } else {
+      ctx.stderr.write(
+        `hyp session: not unignored: ${ids.length === 1 ? `session ${ids[0]} is a copy` : 'these sessions are copies'} of ${ancestors.length === 1 ? 'ignored session' : 'ignored sessions'} ${ancestors.join(', ')} (a fork of it, or a fork of a fork).\n` +
+        `On its next prompt it would be ignored again, because it carries that conversation. To record it, release them together: ${command}\n`
+      )
+    }
+    return SESSION_EXIT_REFUSED
+  }
+
+  await rehomeForkFingerprints(stateRoot, transcripts, ids)
+  let exit = 0
+  for (const resolvedId of resolved) {
+    const code = await mutateSession(ctx, 'DELETE', parsed.json, resolvedId)
+    if (code > exit) exit = code
+  }
+  return exit
+}
+
+/**
+ * The ignored sessions, outside `ids`, that some session in `ids` is a copy
+ * of, followed up the chain: the managed hook would add a released copy back
+ * on its next prompt while any of them stays ignored. The same match the hook
+ * runs, so the refusal says exactly what the hook would do.
+ *
+ * @param {string} stateRoot
+ * @param {Map<string, string>} transcripts
+ * @param {string[]} ids
+ * @returns {string[]}
+ */
+function ignoredAncestors(stateRoot, transcripts, ids) {
+  try {
+    const requested = new Set(ids)
+    /** @type {string[]} */
+    const found = []
+    const queue = [...ids]
+    while (queue.length > 0) {
+      const id = /** @type {string} */ (queue.pop())
+      const transcript = transcripts.get(id) ?? claudeTranscriptPathForSession(stateRoot, id)
+      if (!transcript) continue
+      for (const ancestor of forkAncestorIds(stateRoot, transcript, id)) {
+        if (requested.has(ancestor) || found.includes(ancestor)) continue
+        found.push(ancestor)
+        queue.push(ancestor)
+      }
+    }
+    return found.sort()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Before the sessions in `ids` are released, give each still-ignored copy of
+ * them a fingerprint of its own. A fork closed by the hook gets none while an
+ * ignored session above it covers its forks; once that one is released, the
+ * copy's own lines are what its later forks carry. A copy that has written
+ * nothing of its own yet holds only the released conversation, so it gets
+ * nothing, and its forks are recorded like the conversation now is.
+ *
+ * @ref LLP 0637#unignore-family [implements]: a release keeps the forks below it closed
+ * @param {string} stateRoot
+ * @param {Map<string, string>} transcripts
+ * @param {string[]} ids
+ * @returns {Promise<void>}
+ */
+async function rehomeForkFingerprints(stateRoot, transcripts, ids) {
+  const released = new Set(ids.filter((id) => hasOwnSessionForkFingerprint(stateRoot, id)))
+  if (released.size === 0) return
+  for (const [sessionId, transcript] of transcripts) {
+    try {
+      if (released.has(sessionId) || ids.includes(sessionId)) continue
+      if (!hasSessionIgnoreMarker(stateRoot, sessionId) || hasOwnSessionForkFingerprint(stateRoot, sessionId)) continue
+      if (!forkAncestorIds(stateRoot, transcript, sessionId).some((id) => released.has(id))) continue
+      const fingerprint = await computeSessionForkFingerprint(transcript)
+      if ('own' in fingerprint) writeSessionForkFingerprint(stateRoot, sessionId, fingerprint)
+    } catch {
+      /* one copy that cannot be read loses its own fork protection, never the release */
+    }
+  }
+}
+
+/**
+ * One resolved id through every recorder: the write, the fork fingerprint on
+ * an ignore, and the receipt.
+ *
+ * @param {CommandRunContext} ctx
+ * @param {'POST' | 'DELETE'} method
+ * @param {boolean} json
+ * @param {SessionIdResolution & { ok: true }} resolvedId
+ * @returns {Promise<number>}
+ */
+async function mutateSession(ctx, method, json, resolvedId) {
+  const parsed = { json }
   const resolvedTargets = resolveRecorderTargetsForCli(ctx)
 
   // NO recorder at all is the old no-gateway error: nothing would hold the
@@ -423,6 +611,13 @@ async function runMutation(argv, ctx, method, usage) {
   // beside it, so a consumer of the old fields loses nothing and a consumer
   // of the new field sees the whole write.
   const primary = confirmed[0]
+
+  // Store the fork fingerprint only after a recorder confirmed the write, so
+  // a fingerprint never outlives an exclusion that was never taken. A DELETE
+  // needs nothing here: each recorder's own `delete` removes the fingerprint
+  // beside the marker it removes.
+  const forkArmed = method === 'POST' ? await recordForkFingerprint(ctx, resolvedId.sessionId) : undefined
+
   if (parsed.json) {
     ctx.stdout.write(
       JSON.stringify({
@@ -436,6 +631,12 @@ async function runMutation(argv, ctx, method, usage) {
         session_id_source: resolvedId.source,
         session_id_evidence: resolvedId.evidence ?? null,
         thread_id: resolvedId.threadId ?? null,
+        // The prose notes' machine-readable twin. A `--json` caller is as
+        // exposed to an unconfirmed fork as a human reader is, so hiding the
+        // answer in the prose branch would leave the automated path believing
+        // the armed case.
+        // @ref LLP 0637#receipt [implements]
+        fork_protection: forkArmed === undefined ? null : (forkArmed ? 'armed' : 'unconfirmed'),
         ignored: primary.ignored,
         total: primary.total,
         endpoint: primary.endpoint,
@@ -479,6 +680,7 @@ async function runMutation(argv, ctx, method, usage) {
   }
   if (primary.ignored) {
     ctx.stdout.write(`${SESSION_IGNORE_NOTE}\n`)
+    ctx.stdout.write(`${forkArmed ? FORK_ARMED_NOTE : FORK_UNCONFIRMED_NOTE}\n`)
     ctx.stdout.write(`${sessionPurgeNote(resolvedId.sessionId)}\n`)
   }
   // The write verbs carry the same provenance caveats as the read: "ignored"
@@ -492,6 +694,50 @@ async function runMutation(argv, ctx, method, usage) {
     ctx.stdout.write(`${note}\n`)
   }
   return allOk ? 0 : SESSION_EXIT_UNKNOWN
+}
+
+/**
+ * Record what a fork of this session will look like, so the managed client
+ * hook can recognise one: Claude rewrites `sessionId` on every line it copies
+ * but leaves each line's `uuid` alone, so the first lines this session wrote
+ * itself identify every later copy of it, and nothing it was copied from.
+ *
+ * Returns whether its forks are closed: a fingerprint was stored, or it has
+ * nothing of its own yet and is itself a copy of an ignored session whose
+ * fingerprint covers its forks. `false` is the ordinary answer for
+ * every id with no Claude transcript on record - a Codex container, an id
+ * typed by hand, a Claude session whose managed hook never ran - and the
+ * caller says so out loud rather than implying protection it does not have.
+ * A failure to store is never a failure to ignore: the marker is already
+ * written and the exclusion stands.
+ *
+ * A confirmed 200 is not on its own proof that a DURABLE exclusion exists:
+ * not every recorder that offers the control route persists one (the Cursor
+ * and OpenCode listeners hold theirs in a process-lifetime Set). A
+ * fingerprint with no marker beside it would be an exclusion nothing can
+ * remove and a fork guard that re-runs the opt-out on every prompt without
+ * ever settling, so the marker is what arms this, not the reply.
+ *
+ * @ref LLP 0637#fingerprint [implements]: fingerprint at ignore time, from the
+ * transcript path the session-context channel already records
+ * @param {CommandRunContext} ctx
+ * @param {string} sessionId
+ * @returns {Promise<boolean>}
+ */
+async function recordForkFingerprint(ctx, sessionId) {
+  try {
+    const stateRoot = readObservabilityEnv(ctx.env).stateDir
+    if (!hasSessionIgnoreMarker(stateRoot, sessionId)) return false
+    const transcript = claudeTranscriptPathForSession(stateRoot, sessionId)
+    if (!transcript) return false
+    const fingerprint = await computeSessionForkFingerprint(transcript)
+    if ('own' in fingerprint) return writeSessionForkFingerprint(stateRoot, sessionId, fingerprint)
+    // Nothing of its own yet (a fork closed at its first SessionStart): its
+    // forks are closed by the ignored session it was copied from.
+    return forkAncestorIds(stateRoot, transcript, sessionId).length > 0
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -711,14 +957,18 @@ function provenanceNotes(args) {
  * terminator such an id would be unreachable and the user would have no way to
  * check or opt out that session at all.
  *
+ * `many` lets `unignore` take several ids, so a fork family can be released in
+ * one command; every other verb still takes at most one.
+ *
  * @param {string[]} argv
- * @returns {{ ok: true, id: string | null, json: boolean } | { ok: false, error: string }}
+ * @param {{ many?: boolean }} [opts]
+ * @returns {{ ok: true, id: string | null, ids: string[], json: boolean } | { ok: false, error: string }}
  */
-function parseArgv(argv) {
+function parseArgv(argv, opts = {}) {
   let json = false
   let literal = false
-  /** @type {string | null} */
-  let id = null
+  /** @type {string[]} */
+  const ids = []
   for (const arg of argv) {
     if (!literal && arg === '--') {
       literal = true
@@ -729,11 +979,11 @@ function parseArgv(argv) {
       continue
     }
     if (!literal && arg.startsWith('-')) return { ok: false, error: `hyp session: unknown flag ${arg}` }
-    if (id !== null) return { ok: false, error: 'hyp session: at most one session id may be given' }
+    if (ids.length > 0 && !opts.many) return { ok: false, error: 'hyp session: at most one session id may be given' }
     if (arg.trim().length === 0) return { ok: false, error: 'hyp session: session id must not be empty' }
-    id = arg
+    if (!ids.includes(arg)) ids.push(arg)
   }
-  return { ok: true, id, json }
+  return { ok: true, id: ids[0] ?? null, ids, json }
 }
 
 /**

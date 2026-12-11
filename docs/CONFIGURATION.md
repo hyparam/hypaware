@@ -28,7 +28,7 @@ An installer that bundles its own copy sets it with `hyp entrypoint claim`;
 every other copy then runs its commands there. It is local only: an
 organization's config cannot set it. See [`hyp entrypoint`](CLI_REFERENCE.md#hyp-entrypoint).
 
-On an enrolled host, a separate central layer under `config-control/` is
+On an enrolled host, a separate central layer in `hypaware/state/managed-config.*` is
 authoritative. Local settings are additive and cannot override central locks.
 `hyp status --verbose` identifies each layer and any rejected local entries.
 Joining does not replace your local configuration; leaving removes central
@@ -173,8 +173,10 @@ All paths below are relative to `HYP_HOME`:
 | Path | Purpose |
 | --- | --- |
 | `hypaware-config.json` | Local configuration |
-| `hypaware/config-control/` | Central enrollment and managed configuration |
 | `hypaware/machine.json` | This machine's random ID, which keeps it one host on your organization's server across updates and re-joins; `hyp leave` keeps it |
+| `hypaware/credentials.json` | Sign-in tokens for enrolled servers (mode `0600`) |
+| `hypaware/state/` | Settings written on a user action or a server sync: the managed configuration (`managed-config.*`), client action markers, the update check record |
+| `hypaware/state/config-backups/` | The newest five timestamped copies of `hypaware-config.json` taken before a rewrite |
 | `hypaware/cache/` | Local query cache |
 | `hypaware/plugins/` | Per-plugin state |
 | `hypaware/sinks/` | Export progress and retained failure diagnostics |
@@ -190,6 +192,9 @@ All paths below are relative to `HYP_HOME`:
 | `hypaware/tls/` | Local proxy certificate authority and certificates |
 | `hypaware/processing/logs/daemon.log` | Processing daemon log |
 | `hypaware/dev-telemetry/` | Local development diagnostics |
+
+An install upgraded from an older release keeps its settings at their old paths
+until the second start of the daemon on the new release.
 
 <!-- @ref LLP 0471#diagnostic-history: prune owned diagnostic evidence without acknowledging cache payload -->
 Each destination's `hypaware/sinks/<instance>/outbox/` holds failure diagnostics,

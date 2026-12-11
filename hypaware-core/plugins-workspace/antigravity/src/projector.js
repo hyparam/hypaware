@@ -209,6 +209,8 @@ export async function projectAntigravityConversation(args) {
       projectedMessages.push({
         message_id: messageId,
         role: 'user',
+        // @ref LLP 0642#others [implements]: `USER_INPUT` is the step type Antigravity logs a submitted request under
+        is_user_input: true,
         message_created_at: normalizeIsoTimestamp(step.created_at, createdAt),
         content: [
           {

@@ -45,7 +45,11 @@ export function deriveIsUserInput(row) {
   const marked = claude ? claudeMarker(claude) : undefined
   if (marked !== undefined) return marked
   const codex = isPlainObject(attrs) && isPlainObject(attrs.codex) ? attrs.codex : undefined
-  if (codex && Array.isArray(codex.content_item_kinds)) return codexKinds(codex.content_item_kinds)
+  if (codex) {
+    const thread = codexThread(row.user_type)
+    if (thread !== undefined) return thread
+    if (Array.isArray(codex.content_item_kinds)) return codexKinds(codex.content_item_kinds)
+  }
   if (claudeLineWithoutMarker(row, attrs)) return false
   return null
 }
@@ -99,6 +103,25 @@ function claudeLineWithoutMarker(row, attrs) {
   if (!versionAtLeast(stringValue(row.client_version), CLAUDE_MARKER_VERSION)) return false
   const gateway = isPlainObject(attrs) && isPlainObject(attrs.gateway) ? attrs.gateway : undefined
   return !gateway || (gateway.source !== 'otel' && gateway.identity_source === undefined)
+}
+
+/**
+ * Codex's thread type (`user_type`, from `thread_source`) says whether the
+ * thread has a driver at all. A `user` thread does, and so does an
+ * `agent_created_thread`: a handoff opens it and it is then driven like any
+ * other, with Codex's own context labeled apart. Those two go on to read the
+ * content kinds. Any other type, one Codex adds later included, has no driver
+ * input: Codex labels the text it puts there `user.text` like a prompt. With
+ * no type, or a ChatGPT handoff, who wrote the text is not known (issue #3172).
+ *
+ * @ref LLP 0642#codex [implements]: only a thread with a driver holds driver input
+ * @param {unknown} userType
+ * @returns {false | null | undefined} undefined for a driven thread, which the content kinds decide
+ */
+function codexThread(userType) {
+  if (userType === 'user' || userType === 'agent_created_thread') return undefined
+  if (typeof userType !== 'string' || userType === '' || userType === 'chatgpt_handoff') return null
+  return false
 }
 
 /**

@@ -88,7 +88,9 @@ export function pathToKey(url) {
  *   metadata-discovery probes can fall through.
  * - `writer(url, options)` collects bytes into a fresh `ByteWriter`
  *   (the same in-memory writer the local-fs resolver uses) and flushes
- *   via `putObject` on `finish()`. When `options.ifNoneMatch === '*'`
+ *   via `putObject` on `finish()`. Its `flush()` keeps the bytes and only
+ *   yields to the event loop, so a Parquet encode pauses between data
+ *   pages. When `options.ifNoneMatch === '*'`
  *   the writer surfaces a 412 on collision so icebird's
  *   `fileCatalogCommit` retry path triggers.
  * - `deleter(url)` issues `deleteObject` and tolerates ENOENT-style
@@ -167,6 +169,16 @@ export async function createBlobStoreIO(blobStore, options) {
       const key = pathToKey(url)
       /** @type {Writer} */
       const writer = new ByteWriter()
+      // hyparquet-writer calls flush() between data pages and after each
+      // row group, and waits when it returns a promise. This one only gives
+      // the event loop a turn: the bytes stay in the buffer, because
+      // finish() uploads the whole file in one put. Without it an export
+      // batch (up to 100,000 rows or 128 MiB) is encoded in one synchronous
+      // run, which froze the server for seconds each night (hypaware-server
+      // #1859). The cache's own writer yields the same way (resolver.js).
+      writer.flush = function () {
+        return new Promise((resolve) => setImmediate(resolve))
+      }
       writer.finish = async function () {
         const bytes = writer.getBytes().slice()
         /** @type {{ key: string, body: Uint8Array, ifNoneMatch?: string }} */

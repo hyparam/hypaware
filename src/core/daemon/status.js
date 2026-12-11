@@ -26,6 +26,7 @@ import { cacheRootOf, daemonLogPath, processingStateRoot } from '../runtime/path
 import { classifyClientProvenance } from '../cli/wizard/provenance.js'
 import { HOSTED_CODEX_PICKS, readHostedCodexPicks } from '../cli/wizard/codex_cloud.js'
 import { describeSelfUpdate } from '../update/self_update.js'
+import { recentServiceRepair } from './service_repair_gate.js'
 import { clientAssetStateRoot, readClientAssetLedger } from '../runtime/client_asset_ledger.js'
 import { sanitizeLabel } from '../util/json_util.js'
 import {
@@ -183,7 +184,7 @@ export async function collectHypAwareStatus(opts = {}) {
 
   // ----- config (LLP 0031: central ⊕ local) -----
   // The user-facing config path is the local layer; the central layer is
-  // resolved read-only from config-control/ (active slot or join seed).
+  // resolved read-only from the managed-config files (active slot or join seed).
   // Reading it never fires a config poll. What's "running" is the merge.
   // @ref LLP 0031#status-provenance [implements]: Restore inspectability: provenance tags + dropped-local section over the merged config
   const configPath = env.HYP_CONFIG
@@ -415,7 +416,7 @@ export async function collectHypAwareStatus(opts = {}) {
       repair: [
         'hyp join <url> <token>',
         'hyp leave, then hyp remote login',
-        'check the ownership and permissions of the config-control directory',
+        'check the ownership and permissions of the hypaware/state directory',
       ],
     })
   }
@@ -1944,7 +1945,7 @@ export async function collectHypAwareStatus(opts = {}) {
   if (remoteConfig?.lastRollback) {
     // The three values in this message are display-only, and none of them is
     // this build's own: the etag is whatever the joined server served, and
-    // all three come back through `config-control/state.json`, which is read
+    // all three come back through `state/config-control.json`, which is read
     // with no validation beyond "is an object". A diagnostic message is prose
     // assembled for a person, so its components are cleaned here, where the
     // prose is assembled, rather than in `readConfigControlStatus`.
@@ -2113,6 +2114,14 @@ export async function collectHypAwareStatus(opts = {}) {
   // declines to. A warning, so it reaches Attention without moving `overall`.
   // @ref LLP 0365#restart-needs-a-supervisor [implements]: the stale daemon the automatic lanes will not restart is a warning, not only a status line
   const selfUpdate = describeSelfUpdate({ stateRoot, env })
+  // A repaired service file is said for a day, beside the self-update line:
+  // auto_update is the switch that let it happen (LLP 0636#visible).
+  // @ref LLP 0636#visible [implements]: one status note for a day after a repair
+  const repaired = recentServiceRepair(stateRoot, Date.now())
+  if (repaired) {
+    selfUpdate.note = `repaired the service file: it named a versioned Node path (${sanitizeLabel(repaired.from) ?? ''} -> ${sanitizeLabel(repaired.to) ?? ''})${repaired.backup ? `; the old file is kept at ${sanitizeLabel(repaired.backup, 240) ?? ''}` : ''}`
+    selfUpdate.json.service_repair = repaired
+  }
   if (selfUpdate.restartOwed) {
     diagnostics.push({
       severity: 'warning',

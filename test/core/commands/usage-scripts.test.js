@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { aiGatewayDatasetRegistration, AI_GATEWAY_SCHEMA_COLUMNS } from '../../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
+import { withIsUserInput } from '../../../hypaware-core/plugins-workspace/ai-gateway/src/is_user_input.js'
 import { appendRowsToSourceTable } from '../../../src/core/cache/partition.js'
 import { cacheRootOf, stateRootOf } from '../../../src/core/runtime/paths.js'
 
@@ -56,7 +57,7 @@ async function seededHome(t) {
   /** @param {number} out */
   const usage = (out) => ({ usage: { input_tokens: 10, output_tokens: out, cache_read_tokens: 5, cache_write_tokens: 1 } })
   const human = { claude: { origin: { kind: 'human' } } }
-  const typed = { codex: { content_item_kinds: '["user.text"]' } }
+  const typed = { codex: { content_item_kinds: ['user.text'] } }
   const rows = [
     row({ session_id: A, conversation_source: 'claude_code', at: '2026-11-18T10:00:00Z', attributes: usage(100) }),
     row({ session_id: A, conversation_source: 'claude_code', at: '2026-11-18T10:01:00Z', attributes: usage(100) }),
@@ -73,9 +74,11 @@ async function seededHome(t) {
   ]
   for (const [sid, out] of /** @type {const} */ ([[C1, 300], [C2, 50]])) {
     rows.push(row({ session_id: sid, provider: 'openai', conversation_source: 'codex', model: 'gpt-5', at: '2026-11-18T12:00:00Z', attributes: usage(out) }))
-    rows.push(row({ session_id: sid, provider: 'openai', conversation_source: 'codex', model: 'gpt-5', role: 'user', content_text: `typed in ${sid.slice(-1)}`, at: '2026-11-18T11:59:00Z', attributes: typed }))
+    rows.push(row({ session_id: sid, provider: 'openai', conversation_source: 'codex', model: 'gpt-5', user_type: 'user', role: 'user', content_text: `typed in ${sid.slice(-1)}`, at: '2026-11-18T11:59:00Z', attributes: typed }))
   }
-  rows.push(row({ session_id: C1, provider: 'openai', conversation_source: 'codex', model: 'codex-auto-review', role: 'user', content_text: 'APPROVAL REVIEW', at: '2026-11-18T12:01:00Z', attributes: typed }))
+  rows.push(row({ session_id: C1, provider: 'openai', conversation_source: 'codex', model: 'codex-auto-review', user_type: 'guardian_review', role: 'user', content_text: 'APPROVAL REVIEW', at: '2026-11-18T12:01:00Z', attributes: typed }))
+  // The flush decides is_user_input from each row's markers, and so does this.
+  withIsUserInput(rows)
   const cacheRoot = cacheRootOf(stateRootOf(hypHome))
   const declaration = aiGatewayDatasetRegistration().cachePartitioning
   /** @type {Map<string, any[]>} */ const bySource = new Map()

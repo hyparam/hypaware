@@ -12,10 +12,9 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
-import { DEFAULT_RETENTION_DAYS } from '../../cache/retention.js'
+import { DEFAULT_RETENTION_DAYS } from '../../cache/maintenance_defaults.js'
 import { cacheTablePath } from '../../cache/paths.js'
 import { resolveIcebergDir } from '../../cache/storage.js'
-import { asyncBufferFromFile, parquetReadObjects } from 'hyparquet'
 import { urlToPath } from '../../cache/iceberg/resolver.js'
 import { listLiveDataFiles, physicalProjection } from '../../cache/iceberg/store.js'
 import { AI_GATEWAY_MESSAGES_DATASET } from '../../backfill/scan_util.js'
@@ -93,6 +92,7 @@ export async function collectCacheFlushFailures(cacheRoot, nowMs = Date.now()) {
  * @returns {Promise<string | null>}
  */
 export async function newestCachedClientRowAt(cacheRoot, clientName) {
+  const { asyncBufferFromFile, parquetReadObjects } = await import('hyparquet')
   const tableDir = resolveIcebergDir(cacheTablePath(cacheRoot, AI_GATEWAY_MESSAGES_DATASET, [`source=${clientName}`]))
   let newestMs = -Infinity
   for (const file of await listLiveDataFiles(tableDir, { newestBy: 'date' })) {

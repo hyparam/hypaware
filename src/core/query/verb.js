@@ -1,7 +1,6 @@
 // @ts-check
 
 import { buildQuerySqlOutput } from './format.js'
-import { executeQuerySql } from './sql.js'
 
 /**
  * @import { VerbRegistration } from '../../../hypaware-plugin-kernel-types.js'
@@ -50,6 +49,7 @@ export const querySqlVerb = {
     positional: ['sql'],
   },
   async operation(params, ctx) {
+    const { executeQuerySql } = await import('./sql.js')
     return executeQuerySql({
       query: String(params.sql),
       registry: ctx.query,

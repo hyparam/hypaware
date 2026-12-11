@@ -48,6 +48,8 @@ export function projectCursorCloudConversation(conversation, connection) {
     messages: [{ role: message.type === 'user_message' ? 'user' : 'assistant',
       message_id: apiMessageId(conversation.id, message.id),
       previous_message_id: [], content: message.text, provider_type: 'conversation-api',
+      // @ref LLP 0642#others [implements]: the API types the prompts sent to the agent `user_message`
+      ...(message.type === 'user_message' ? { is_user_input: true } : {}),
     }],
   }, connection))
 }

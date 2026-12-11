@@ -308,7 +308,28 @@ status report the error. Repair the saved state and restart HypAware before
 relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
-exclusion, except on Grok Build, where a fork or subagent inherits its parent's.
+exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
+parent's. On Claude (`claude --fork-session`, `/branch`), `hyp session ignore`
+records the first lines the session wrote itself (their IDs, not their text).
+A later session that carries one of those lines is a copy of it: where the
+managed Claude hook runs, the copy is ignored before its first exchange, and
+the transcript backfill does not import it whether or not the hook ran (LLP
+0637). Without the hook, the live gateway still records such a copy. If the
+hook recognizes a copy but cannot save its ignore, the copy is recorded, and
+the hook's warning goes only to its error output, which Claude Code does not
+show: run `hyp session status` in a fork to check that it is ignored.
+Ignoring a fork normally leaves the session it was forked from, and that
+session's other forks, recorded. There are two rare exceptions: the fork was
+made within 2 seconds of the last line it copied (a script can do this), or the
+computer's clock was set ahead when those lines were written. Then ignoring the
+fork also stops recording the session it was forked from, and nothing in
+Claude Code says so. `hyp session status` in that session shows it as ignored,
+and `hyp session unignore` there names the fork it was matched to; recording it
+again means releasing that fork too. A fork made before the session was ignored
+is ignored at its next prompt if it carries lines the session wrote; what it
+recorded before that stays. To unignore a fork while the session it was copied
+from stays ignored, `hyp session unignore` refuses and names that session,
+because the fork would be ignored again at its next prompt.
 For attached Claude Desktop Code sessions, the managed SessionStart hook
 supplies the ID to later Bash commands. Hosts without hooks or `CLAUDE_ENV_FILE`
 require an explicitly verified ID; a matching directory or recent transcript is
@@ -448,18 +469,25 @@ AWS CLI's credential cache; a quoted `sessionToken` value, as SDKs print
 credentials; and `X-Amz-Security-Token` in a presigned URL or a request header.
 A secret that follows an access-key ID on the same line, as
 `aws iam create-access-key --output text` prints it, is masked too: the rule
-masks the first 40-character run that starts within 120 characters after the ID.
-If another run of that length comes first on the line, such as a commit SHA, the
-rule masks that run instead, and the secret is left in the clear unless the
-random-token heuristic below catches it. The AWS CLI's credential cache
+masks every 40-character run that starts within 120 characters after the ID, so
+a commit SHA between the ID and the secret is masked along with it. A session
+token is also recognized with no field name next to it: a run of 300 or more
+base64 characters that starts with one of the four known prefixes STS session
+tokens begin with, wherever it appears, such as on a line of its own, in an
+error message, under a generic name in Terraform or CloudFormation output, or
+as an unquoted `SessionToken` value in YAML. The AWS CLI's credential cache
 (`.aws/cli/cache`) also counts as a credential store for file-tool masking; the
-AWS SSO token cache does not. A secret or token with no field name next to it,
-such as one printed on a line of its own, one under a generic name in Terraform
-or CloudFormation output, or an unquoted `SessionToken` value in YAML, is not
-recognized by these rules. The random-token heuristic below catches nearly
-every such secret access key with no `/` or `+` (about 3 in 10 keys have
-neither), and no session token. These AWS rules need the first release after
-HypAware 1.58.0.
+AWS SSO token cache does not. A secret access key with no field name and no
+access-key ID near it, such as one printed on a line of its own or under a
+generic name in Terraform or CloudFormation output, is not recognized by these
+rules. A secret or session token broken across lines is usually missed, and so
+is a session token shorter than 300 characters or one that starts with a prefix
+the rule does not know. The random-token heuristic below catches nearly every
+such secret access key with no `/` or `+` (about 3 in 10 keys have neither).
+These AWS rules need the first release after HypAware 1.58.0. Two of them need
+the first release after HypAware 1.59.0: masking every 40-character run after
+an access-key ID (1.59.0 masks only the first), and recognizing a session token
+by its prefix with no field name next to it.
 
 A heuristic also masks unknown random tokens: a standalone run of 32 to 128
 letters, digits, `-` and `_` that mixes uppercase, lowercase and digits and is

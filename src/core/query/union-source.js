@@ -2,8 +2,6 @@
 
 import { isDeepStrictEqual } from 'node:util'
 
-import { rowsToBatches } from 'squirreling'
-
 import { scanColumnOrNulls } from './scan-column.js'
 
 /**
@@ -499,6 +497,7 @@ function rowFallbackPreparedScan({ union, schema, request }) {
       ...(union.numRows !== undefined ? { maxRows: union.numRows } : {}),
     },
     async *batches({ signal } = {}) {
+      const { rowsToBatches } = await import('squirreling')
       const scan = /** @type {NonNullable<AsyncDataSource['scan']>} */ (union.scan)({
         columns: names,
         where: request.filter,

@@ -527,6 +527,20 @@ export async function runDaemonInstall(argv, ctx, opts = {}) {
     ctx.stderr.write(`hyp daemon install: ${parsed.error}\n`)
     return 2
   }
+  if (parsed.repairPinnedNode) {
+    // The detached repair a hyp process started: it reports through the
+    // daemon log, not to a terminal, and nobody waits on its exit code.
+    // @ref LLP 0636#repair [implements]: the repair runs here, outside the service manager's job
+    const { repairPinnedServiceFile } = await import('../daemon/service_repair.js')
+    const { stateRootFromEnv } = await import('../runtime/paths.js')
+    const result = await repairPinnedServiceFile({
+      platform: process.platform,
+      ...(ctx.env.HOME !== undefined ? { homeDir: ctx.env.HOME } : {}),
+      env: ctx.env,
+      stateRoot: stateRootFromEnv(ctx.env),
+    })
+    return result.action === 'failed' ? 1 : 0
+  }
 
   const { renderDaemonInstall, installDaemon, daemonKindLabel } = await import('../daemon/install.js')
   const homeDir = ctx.env.HOME
@@ -715,7 +729,7 @@ export async function runDaemonStart(argv, ctx) {
 
 /**
  * @param {string[]} argv
- * @returns {{ help?: boolean, error?: string, dryRun?: boolean, json?: boolean, force?: boolean, configPath?: string, binPath?: string, platform?: NodeJS.Platform }}
+ * @returns {{ help?: boolean, error?: string, dryRun?: boolean, json?: boolean, force?: boolean, configPath?: string, binPath?: string, platform?: NodeJS.Platform, repairPinnedNode?: boolean }}
  */
 function parseDaemonInstallArgs(argv) {
   const parsed = parseCommandArgv(argv, {
@@ -727,13 +741,16 @@ function parseDaemonInstallArgs(argv) {
       bin: { type: 'string' },
       platform: { type: 'string', enum: ['darwin', 'linux', 'win32'] },
       force: { type: 'boolean', default: false },
+      // Internal: the detached self-repair a hyp process starts (LLP 0636),
+      // never typed by a person, so the usage line does not show it.
+      'repair-pinned-node': { type: 'boolean', default: false },
     },
   })
   if ('help' in parsed) return { help: true }
   if (!parsed.ok) return { error: parsed.error }
-  const p = /** @type {{ 'dry-run': boolean, json: boolean, force: boolean, config?: string, bin?: string, platform?: NodeJS.Platform }} */ (parsed.params)
+  const p = /** @type {{ 'dry-run': boolean, json: boolean, force: boolean, config?: string, bin?: string, platform?: NodeJS.Platform, 'repair-pinned-node': boolean }} */ (parsed.params)
   if (p.json && !p['dry-run']) return { error: '--json requires --dry-run' }
-  return { dryRun: p['dry-run'], json: p.json, force: p.force, configPath: p.config, binPath: p.bin, platform: p.platform }
+  return { dryRun: p['dry-run'], json: p.json, force: p.force, configPath: p.config, binPath: p.bin, platform: p.platform, repairPinnedNode: p['repair-pinned-node'] }
 }
 
 /**

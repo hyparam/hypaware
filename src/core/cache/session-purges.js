@@ -3,7 +3,6 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readBatchColumn, selectedRowCount, selectBatch, valueAt } from 'squirreling'
 import { atomicWriteFileSync, fsyncDirectorySync } from '../util/fs_atomic.js'
 
 const graphIdentifiers = ['node_id', 'src_id', 'dst_id']
@@ -203,6 +202,7 @@ export function filterPurgedSessions(source, store) {
         residual: { ...inner.residual, limit: request.limit, offset: request.offset },
         properties: { ...inner.properties, exactRows: undefined },
         async *batches(options = {}) {
+          const { readBatchColumn, selectBatch, selectedRowCount, valueAt } = await import('squirreling')
           for await (const batch of inner.batches(options)) {
             options.signal?.throwIfAborted()
             store.refresh()
@@ -240,6 +240,7 @@ export function filterPurgedSessions(source, store) {
         appliedWhere: !scan.residual.filter,
         appliedLimitOffset: false,
         async *chunks() {
+          const { readBatchColumn, valueAt } = await import('squirreling')
           for await (const batch of scan.batches({ signal: options.signal })) {
             const vector = await readBatchColumn({ batch, columnIndex: 0, signal: options.signal })
             yield Array.from({ length: vector.length }, (_, index) => valueAt(vector, index))

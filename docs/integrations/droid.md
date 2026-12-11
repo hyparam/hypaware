@@ -39,9 +39,11 @@ retaining their other settings, prompts, or credentials.
 
 ## Requirements
 
-Run HypAware next to Droid on macOS or Linux, with access to Droid's local
-session files. Capture was validated with Factory CLI 0.245.0 and its version-2
-JSONL transcripts. Hosted Factory sessions without local transcripts are not
+Run HypAware next to Droid, with access to Droid's local session files.
+Capture was validated with Factory CLI 0.245.0 and its version-2 JSONL
+transcripts on macOS, and the installed daemon passed the same capture checks
+with fixture data on Linux; Windows is offered in setup, but no run has
+validated capture there. Hosted Factory sessions without local transcripts are not
 captured by this adapter.
 
 The default paths below are under `~/.factory`. If you use

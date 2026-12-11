@@ -30,8 +30,10 @@ const MAX_PAGES = 50
 /** Same-origin redirects followed before a renamed or transferred repo errors. */
 const MAX_REDIRECTS = 3
 const REDIRECT_STATUSES = new Set([301, 302, 307, 308])
-/** GitHub embeds at most this many entries in a single commit's `files`. */
-const COMMIT_FILES_CAP = 300
+/** GitHub pages a single commit's `files` this many at a time... */
+const COMMIT_FILES_PAGE = 300
+/** ...and lists no more than this many in all. */
+const COMMIT_FILES_CAP = 3000
 
 /**
  * @param {object} opts
@@ -274,21 +276,30 @@ export function createGithubClient({ tokenEnv, env, log, stateDir, fetchImpl, ba
     async listCommitsPage(owner, repo, since, page, budget) {
       const q = sinceQuery(since)
       const url = page ?? `/repos/${enc(owner)}/${enc(repo)}/commits?per_page=${PER_PAGE}${q}`
-      return listingPage(url, commitOf, undefined, budget)
+      try {
+        return await listingPage(url, commitOf, undefined, budget)
+      } catch (err) {
+        // GitHub answers 409 "Git Repository is empty" for a repository with
+        // no commits yet: that is no commits, not a failure to report on
+        // every tick until someone pushes.
+        if (/** @type {HypError} */ (err)?.status === 409) return { items: [], next: null }
+        throw err
+      }
     },
 
-    // Changed files come from the single-commit resource, which is not a
-    // listing: it embeds at most `COMMIT_FILES_CAP` entries, sends no Link
-    // header, and ignores `per_page`. So `next` is always null and a commit
-    // touching more files silently loses the remainder. Say so in the log
-    // rather than reporting a short list as complete, matching the
-    // `github.listing_truncated` signal the all-visible enumeration emits.
+    // Changed files come from the single-commit resource. GitHub pages its
+    // `files` 300 at a time with a Link header, and the capture follows
+    // `next`, but it lists no more than 3,000 in all (issue #3174). Only a
+    // full last page at that cap can have lost files, so only that one says
+    // so, matching the `github.listing_truncated` signal the all-visible
+    // enumeration emits. A full page with a next link, or a full last page
+    // below the cap, is a complete list.
     async listCommitFilesPage(owner, repo, sha, page, budget) {
       const result = await request(page ?? `/repos/${enc(owner)}/${enc(repo)}/commits/${enc(sha)}`, { budget })
       if (result.notModified) return { items: [], next: null, notModified: true }
       const data = /** @type {Record<string, unknown>} */ (result.data)
       const files = Array.isArray(data.files) ? /** @type {Record<string, unknown>[]} */ (data.files) : []
-      if (files.length >= COMMIT_FILES_CAP) {
+      if (files.length >= COMMIT_FILES_PAGE && result.next === null && pageNumber(page) * COMMIT_FILES_PAGE >= COMMIT_FILES_CAP) {
         log.warn('github.listing_truncated', { label: 'commits/files', max_files: COMMIT_FILES_CAP })
       }
       const items = files.map(filename).filter((x) => x !== null)
@@ -531,11 +542,13 @@ function commentOf(row) {
   const createdAt = text(row.created_at)
   const updatedAt = text(row.updated_at)
   const issueUrl = text(row.issue_url)
+  const htmlUrl = text(row.html_url)
   return {
     id,
     ...(createdAt ? { created_at: createdAt } : {}),
     ...(updatedAt ? { updated_at: updatedAt } : {}),
     ...(issueUrl ? { issue_url: issueUrl } : {}),
+    ...(htmlUrl ? { html_url: htmlUrl } : {}),
     user: actorOf(row.user),
   }
 }
@@ -568,6 +581,17 @@ function text(value) {
 /** @param {unknown} value @returns {number | null} */
 function positiveInt(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+/**
+ * The `page` a continuation URL asks for; the first request carries none.
+ *
+ * @param {string | undefined} url
+ * @returns {number}
+ */
+function pageNumber(url) {
+  const n = url ? Number(URL.parse(url, API_BASE)?.searchParams.get('page')) : 1
+  return Number.isInteger(n) && n > 0 ? n : 1
 }
 
 /**

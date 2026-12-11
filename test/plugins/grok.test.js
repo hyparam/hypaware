@@ -80,6 +80,7 @@ test('folds chunks and tool lifecycles into one message per line of origin', asy
   assert.equal(messages[1].model, 'grok-build')
   assert.equal(messages[4].model, 'grok-build')
   assert.equal(messages[0].message_id, grokMessageId(SESSION, 1))
+  assert.deepEqual(messages.map(m => m.is_user_input), [true, undefined, undefined, undefined, undefined])
   assert.equal(cursor.offset, Buffer.byteLength(fixtureText))
   assert.equal(cursor.line, 11)
   // The storage projector accepts every block this folder produces.
@@ -155,6 +156,13 @@ test('consecutive prompts stay separate messages', async t => {
   const prompt = (/** @type {string} */ text, /** @type {number} */ promptIndex) => envelope({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text }, _meta: { promptIndex } })
   const { root, file } = await setup(t, { text: jsonl([prompt('a', 0), prompt('b', 0), prompt('c', 1), { timestamp: 1, params: { update: { sessionUpdate: 'turn_completed' } } }]) })
   assert.deepEqual((await read(file, { root })).messages.map(m => /** @type {any} */ (m.content)[0].text), ['ab', 'c'])
+})
+
+test('a prompt Grok wrote itself is not user input', async t => {
+  const typed = envelope({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'run it in the background' }, _meta: { promptIndex: 0 } }, { agentTimestampMs: 1 })
+  const wake = envelope({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'background task finished' }, _meta: { promptIndex: 1, syntheticPrompt: true, hideFromScrollback: true } }, { agentTimestampMs: 2 })
+  const { root, file } = await setup(t, { text: jsonl([typed, wake, { timestamp: 1, params: { update: { sessionUpdate: 'turn_completed' } } }]) })
+  assert.deepEqual((await read(file, { root })).messages.map(m => [m.role, m.is_user_input]), [['user', true], ['user', false]])
 })
 
 test('session identity survives a missing summary and refuses a mismatched one', async t => {

@@ -181,12 +181,24 @@ submitted. Everything else under the user role (`agents_md.instructions`,
 - no `user.` kind, and one is `unknown`: NULL.
 - no usable list (older rollouts, a provider that strips it): NULL.
 
-One thread is settled before its kinds are read. Codex's approval reviewer
-runs as its own thread (`thread_source = 'guardian_review'`, stored in
-`user_type`) and is handed the agent's history labeled `user.text`. Nothing
-in that thread is the driver's input, so every row of it is `false`. On one
-machine this was 84,134 rows, against 783 real prompts, found by
-running the backfill on a copy of the real cache.
+The thread is settled before its kinds are read. Codex stores who the thread
+belongs to as `thread_source`, kept in `user_type`, and labels text it writes
+into a thread itself `user.text` like any prompt. So only a thread with a
+driver reads its kinds (issue #3172):
+
+- `user_type = 'user'` or `'agent_created_thread'`: the kinds decide, as
+  above. An agent-created thread is a handoff: it is then driven like any
+  other thread (on the team server, Nov 2 to Dec 8, its `user.text` rows were
+  the driver's follow-ups and answers), and its context is labeled apart.
+- `user_type` set to anything else (`thread_title`, `system`,
+  `guardian_review`, a type Codex adds later): `false`.
+- `user_type` missing, or `chatgpt_handoff`: NULL. Who wrote the text is not
+  known.
+
+Codex's approval reviewer is one such thread (`guardian_review`): it is
+handed the agent's history labeled `user.text`, and nothing in it is the
+driver's input. On one machine this was 84,134 rows, against 783 real
+prompts, found by running the backfill on a copy of the real cache.
 
 The list is read for the whole message, not by the part's index. Both
 Codex projectors drop image and empty blocks when they build parts but store
@@ -208,11 +220,44 @@ it in its own projector, and the gateway copies it to the row the way it
 copies `is_sidechain`. An adapter that sets nothing gets the common rules
 (#common) and NULL on the user-role parts they do not settle.
 
-Each adapter is its own small change with its own evidence: Cursor, OpenCode,
-pi, Goose, Grok, Droid, Crush, Hermes, OpenClaw, NanoClaw, Mastra Code,
-Copilot, Antigravity, LangGraph. None of them is worked out here. A rule is
-added only where the client records a marker. An adapter whose format has
-none stays NULL rather than borrowing a text rule.
+A rule is added only where the client records a marker. An adapter whose
+format has none stays NULL rather than borrowing a text rule.
+
+Settled, each in its projector:
+
+| Adapter | `true` | `false` |
+|---|---|---|
+| Cursor (native) | the turn's user record | a subagent thread (#common) |
+| Cursor (cloud API) | message type `user_message` | |
+| OpenCode | a text part not flagged `synthetic` (v1), message type `user` (v2) | a `synthetic` text part, or a session with a `parentID` |
+| pi | a `message` entry with role `user` | a `custom_message` entry |
+| Goose | user text Goose shows the user | the same in a `sub_agent` session |
+| Grok | a `user_message_chunk` run | a run marked `syntheticPrompt` |
+| Crush | a user row's parts in a root session | a task session, or a `!` shell part |
+| Mastra Code | a `signal` of type `user` | |
+| Copilot | a root `invoke_agent` span's input | a child chat's input |
+| Antigravity | step type `USER_INPUT` | a subagent conversation (#common) |
+| Codex cloud | thread item type `userMessage` | |
+| Droid | | a session with a `callingSessionId` |
+| NanoClaw | Claude Code's markers on its transcript lines (#claude) | the same |
+
+Still NULL, because no marker was found: a Droid root session's user text,
+Hermes, OpenClaw, a LangGraph root `human` message, a Cursor cloud hook
+prompt, and a nested Copilot span with no parent chat id.
+
+A row stored before its adapter set the value mostly keeps NULL. The value
+is the projector's knowledge and is not in the stored row, so the backfill
+(#old-rows) cannot recover it, and neither can the server for a day table
+written before the column (#server). The exception is an adapter that
+rewrites a whole session when it changes (Crush, Goose, Mastra Code): an old
+session that changes again gets the value on its old rows.
+
+OpenCode flags harness text part by part, so a part may carry its own
+value, which the gateway prefers to its message's. A typed prompt reads
+`true` and an attached file's text in the same message reads `false`.
+
+Grok records a `!` shell line as an ordinary user chunk with no marker, so
+it reads `true`. Telling it apart would take a rule on the text.
 
 ### One function decides {#derivation}
 
@@ -250,7 +295,9 @@ What the backfill can fill depends on what was stored:
 
 - Claude rows captured from the transcript since PR #2827, with Claude Code
   2.1.241 or later: `true` or `false`.
-- Codex rows captured since PR #2827 with a kinds list: `true` or `false`.
+- Codex rows captured since PR #2827 with a kinds list: `true` or `false` in
+  a `user` or agent-created thread, `false` in any other typed thread, NULL
+  with no thread type (#codex).
 - Every row the common rules settle (assistant rows, tool results,
   sidechains): `false`. This is most rows.
 - Claude CLI user-role text from before the markers, whose session is in
@@ -276,8 +323,10 @@ temporary data dir, in the four combinations:
 
 So on a server with existing data the column is not usable until its tables
 are rewritten, and a query that names it fails rather than reading NULL.
-Nothing is lost in the meantime, because the value is derived from
-`attributes`, which is stored either way.
+For Claude and Codex nothing is lost in the meantime, because the value is
+derived from `attributes`, which is stored either way. A value that came
+from another adapter's projector (#others) is not in the stored row, so a
+day table written before the column cannot get it back.
 
 - The server's catalog entry for `ai_gateway_messages` has to gain the
   column. An upgraded client's registration does not add it.
