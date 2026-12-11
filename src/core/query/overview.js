@@ -18,7 +18,6 @@
 import { compareStrings } from '../util/compare_strings.js'
 import { groupThousands } from '../util/format_number.js'
 import { escapeForDisplay } from '../util/json_util.js'
-import { AUTO_REFRESH_FAILURE_MESSAGE, REFRESH_FAILURE_REASON_PREFIX, executeQuerySql } from './sql.js'
 import { renderLocalOnlyNotice } from './verb.js'
 // @ref LLP 0189#palette [implements]: one ANSI table for the whole CLI
 import { ANSI, displayWidth, paint, widthStepper } from '../cli/style.js'
@@ -369,6 +368,7 @@ export function overviewRunnerFromCtx(ctx, onNotice, opts = {}) {
       }
     },
     async run(sql) {
+      const { AUTO_REFRESH_FAILURE_MESSAGE, REFRESH_FAILURE_REASON_PREFIX, executeQuerySql } = await import('./sql.js')
       const result = await executeQuerySql({
         query: sql,
         registry,

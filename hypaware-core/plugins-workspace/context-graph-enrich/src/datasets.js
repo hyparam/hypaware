@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { discoverCachePartitions } from '../../../../src/core/cache/partition.js'
-import { unionSources, emptySource } from 'hypaware/core/query'
+import { unionSources, emptySource } from '../../../../src/core/query/union-source.js'
 
 /**
  * @import { ColumnSpec, DatasetDataSourceContext, DatasetDiscoveryContext, DatasetRefreshResult, DatasetRegistration, QueryPartition, QueryStorageService, ScannableDataSource } from '../../../../hypaware-plugin-kernel-types.js'

@@ -3,7 +3,7 @@
 import path from 'node:path'
 
 import { discoverCachePartitions } from '../../../../../src/core/cache/partition.js'
-import { unionSources, emptySource } from 'hypaware/core/query'
+import { unionSources, emptySource } from '../../../../../src/core/query/union-source.js'
 import { BODY_EVENT_NAMES } from './bodies.js'
 import { CONTENT_EVENT_NAMES } from './projection.js'
 

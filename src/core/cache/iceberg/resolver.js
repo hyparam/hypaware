@@ -3,7 +3,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { asyncBufferFromFile } from 'hyparquet'
 
 /**
  * @import { Writer } from 'hyparquet-writer/src/types.js'
@@ -20,6 +19,7 @@ import { asyncBufferFromFile } from 'hyparquet'
  * @returns {Promise<{ resolver: Resolver, lister: Lister }>}
  */
 export async function createLocalIcebergIO() {
+  const { asyncBufferFromFile } = await import('hyparquet')
   const { ByteWriter } = await import('hyparquet-writer')
   return {
     resolver: {
