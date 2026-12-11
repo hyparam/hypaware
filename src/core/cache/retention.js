@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { DEFAULT_RETENTION_DAYS } from './maintenance_defaults.js'
 import { parquetReadObjects } from 'hyparquet'
 import { concat } from 'hyparquet/src/utils.js'
 import {
@@ -29,7 +30,6 @@ import { physicalProjection, readRowsFromTable, scanRowsFromTable, tableExists }
  * @import { Manifest, ManifestEntry, Resolver, TableMetadata } from 'icebird/src/types.js'
  */
 
-export const DEFAULT_RETENTION_DAYS = 90
 const DELETE_BATCH_SIZE = 5000
 const DEFAULT_TIMESTAMP_COLUMNS = ['timestamp', 'created_at', 'recorded_at', 'date']
 

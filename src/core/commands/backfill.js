@@ -11,7 +11,7 @@ import { parseCommandArgv, STRICT_SHORT_FLAGS } from '../cli/verb_codec.js'
 
 import { Attr, getLogger, withSpan } from '../observability/index.js'
 import { readObservabilityEnv } from '../observability/env.js'
-import { DEFAULT_RETENTION_DAYS } from '../cache/retention.js'
+import { DEFAULT_RETENTION_DAYS } from '../cache/maintenance_defaults.js'
 import { resolveEntrypointOwners } from '../backfill/entrypoint_owner.js'
 import { resolveConfigPath } from '../runtime/boot.js'
 import { readRecordingStateFromDisk } from '../config/client_recording.js'

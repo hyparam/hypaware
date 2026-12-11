@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { DEFAULT_RETENTION_DAYS } from '../../src/core/cache/retention.js'
+import { DEFAULT_RETENTION_DAYS } from '../../src/core/cache/maintenance_defaults.js'
 import {
   parseRunArgv,
   resolveRetentionDays,
