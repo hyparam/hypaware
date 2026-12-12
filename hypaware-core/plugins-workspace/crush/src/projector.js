@@ -65,15 +65,27 @@ export function mintCrushPartId(sessionId, messageId, index, suffix) {
   return `crush-${sessionId}-${messageId}-${index}${suffix ? `-${suffix}` : ''}`
 }
 
+/** The terminal tool's geometry line, up to where it names the working dir. */
+const TERMINAL_GEOMETRY = /^Screen is \d+ columns by \d+ rows(\. Cursor at row \d+, column \d+( \(the program hid its cursor\))?)?$/
+
 /**
  * Remove Crush's last `<cwd>...</cwd>` element, preserving any hook text
- * appended after it. Earlier elements belong to the command's output.
+ * appended after it. Earlier elements belong to the command's output. Also
+ * remove the `. Working dir: <dir>` sentence from the last geometry line of
+ * a terminal tool result (Crush v1.0.0), keeping the sentences after it.
  *
  * @ref LLP 0573#owner-decisions [implements]: D5, the working directory is stripped before a row is built.
  * @param {string} text
  * @returns {string}
  */
 export function stripCwd(text) {
+  const marker = text.lastIndexOf('. Working dir: ')
+  if (marker !== -1 && TERMINAL_GEOMETRY.test(text.slice(text.lastIndexOf('\n', marker) + 1, marker))) {
+    const lineEnd = text.indexOf('\n', marker)
+    const line = text.slice(marker, lineEnd === -1 ? text.length : lineEnd)
+    const next = line.indexOf('. The program ')
+    text = text.slice(0, marker) + (next === -1 ? '' : line.slice(next)) + text.slice(marker + line.length)
+  }
   const end = text.lastIndexOf('</cwd>')
   if (end === -1) return text
   const start = text.lastIndexOf('<cwd>', end)
