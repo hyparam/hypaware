@@ -8,6 +8,7 @@
 **Related:** LLP 0006, LLP 0012, LLP 0015
 **Extended-by:** LLP 0234, decryption follows the routing table and recording follows the path anchor (proxy mode qualifies the pure-passthrough claim: the gateway now holds a name-constrained local CA per LLP 0235, but still adds no credential of its own and stays byte-transparent to the upstream)
 **Extended-by:** LLP 0468 (direct Ollama text API capture and exchange-scoped projection lifetime, designed in LLP 0469; provider projection stays adapter-owned)
+**Extended-by:** [LLP 0646](./0646-recorded-exchanges-accept-only-decodable-codings.decision.md#accept-only-decodable) (a recorded exchange forwards only the `accept-encoding` codings the recorder can decode; pass-through stays byte for byte)
 
 > The load-bearing capability for client adapters. Decomposed from
 > `hypaware-design.md` (AI Gateway as a Plugin).
