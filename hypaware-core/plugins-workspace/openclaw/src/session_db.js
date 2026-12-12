@@ -149,28 +149,27 @@ function eventText(row, budget) {
   return bytes.toString('utf8')
 }
 
+const ARCHIVE_NAME = /^[a-f0-9]{64}\.jsonl\.zst$/
+
 /**
- * @ref LLP 0444#archives [implements]: verify immutable archive identity,
- * digest, counts, and bounded decompression without restoring into OpenClaw.
- * @param {Record<string, any>} archive
+ * Read one archive file or embedded blob and verify its length and SHA-256.
+ * @param {Record<string, any>} file a parent or chunk row (archive_name, archive_bytes, archive_sha256)
+ * @param {unknown} storage the parent row's storage, which its chunks share
+ * @param {unknown} blob the embedded bytes when storage is 'sqlite'
  * @param {OpenclawSessionSource} source
- * @param {number} maxBytes
- * @returns {string[]}
+ * @returns {Uint8Array}
  */
-function coldEvents(archive, source, maxBytes) {
-  if (!/^[a-f0-9]{64}\.jsonl\.zst$/.test(archive.archive_name) ||
-      !Number.isSafeInteger(archive.archive_bytes) || archive.archive_bytes < 1 || archive.archive_bytes > maxBytes ||
-      !Number.isSafeInteger(archive.raw_bytes) || archive.raw_bytes > maxBytes) throw new OpenclawStorageError('invalid_or_oversized_archive')
+function archiveBytes(file, storage, blob, source) {
   let bytes
-  if (archive.storage === 'sqlite') {
-    bytes = archive.archive_blob
-  } else if (archive.storage === 'file') {
-    const file = path.join(path.dirname(path.dirname(source.sqlitePath ?? '')), 'sessions', 'cold', archive.archive_name)
+  if (storage === 'sqlite') {
+    bytes = blob
+  } else if (storage === 'file') {
+    const name = path.join(path.dirname(path.dirname(source.sqlitePath ?? '')), 'sessions', 'cold', file.archive_name)
     // Open and bound the same descriptor, rather than stat then an unbounded read.
-    const fd = fs.openSync(file, 'r')
+    const fd = fs.openSync(name, 'r')
     try {
-      if (fs.fstatSync(fd).size !== archive.archive_bytes) throw new OpenclawStorageError('archive_size_mismatch')
-      bytes = Buffer.alloc(archive.archive_bytes)
+      if (fs.fstatSync(fd).size !== file.archive_bytes) throw new OpenclawStorageError('archive_size_mismatch')
+      bytes = Buffer.alloc(file.archive_bytes)
       let offset = 0
       while (offset < bytes.length) {
         const count = fs.readSync(fd, bytes, offset, bytes.length - offset, offset)
@@ -179,9 +178,22 @@ function coldEvents(archive, source, maxBytes) {
       }
     } finally { fs.closeSync(fd) }
   } else throw new OpenclawStorageError('unsupported_archive_storage')
-  if (!(bytes instanceof Uint8Array) || bytes.length !== archive.archive_bytes || createHash('sha256').update(bytes).digest('hex') !== archive.archive_sha256) throw new OpenclawStorageError('archive_digest_mismatch')
+  if (!(bytes instanceof Uint8Array) || bytes.length !== file.archive_bytes || createHash('sha256').update(bytes).digest('hex') !== file.archive_sha256) throw new OpenclawStorageError('archive_digest_mismatch')
+  return bytes
+}
+
+/**
+ * Decode one archive envelope and append its event payloads to `events`.
+ * @param {Uint8Array} bytes
+ * @param {Record<string, any>} file a parent or chunk row (event_count, last_seq, raw_bytes, and first_seq on a chunk)
+ * @param {unknown} generation
+ * @param {OpenclawSessionSource} source
+ * @param {number} maxBytes
+ * @param {string[]} events
+ */
+function appendArchiveEvents(bytes, file, generation, source, maxBytes, events) {
   const text = decompress(bytes, maxBytes).toString('utf8')
-  const events = []
+  const start = events.length
   let previous = -1
   let rawBytes = 0
   let first = true
@@ -191,16 +203,69 @@ function coldEvents(archive, source, maxBytes) {
     catch { throw new OpenclawStorageError('invalid_archive_event') }
     if (first) {
       first = false
-      if (record.kind !== 'header' || record.version !== 1 || record.sessionId !== source.sessionId || record.generation !== archive.generation) throw new OpenclawStorageError('archive_identity_mismatch')
+      if (record.kind !== 'header' || record.version !== 1 || record.sessionId !== source.sessionId || record.generation !== generation) throw new OpenclawStorageError('archive_identity_mismatch')
     } else if (record.kind === 'header') throw new OpenclawStorageError('archive_identity_mismatch')
     else if (record.kind === 'event') {
       if (!Number.isSafeInteger(record.row?.seq) || record.row.seq <= previous || typeof record.row.event_json !== 'string') throw new OpenclawStorageError('invalid_archive_event')
+      if (events.length === start && file.first_seq !== undefined && record.row.seq !== file.first_seq) throw new OpenclawStorageError('archive_metadata_mismatch')
       previous = record.row.seq
       rawBytes += Buffer.byteLength(record.row.event_json)
       events.push(record.row.event_json)
     }
   }
-  if (events.length !== archive.event_count || previous !== archive.last_seq || rawBytes + events.length - 1 !== archive.raw_bytes) throw new OpenclawStorageError('archive_metadata_mismatch')
+  const count = events.length - start
+  if (count !== file.event_count || previous !== file.last_seq || rawBytes + count - 1 !== file.raw_bytes) throw new OpenclawStorageError('archive_metadata_mismatch')
+}
+
+/**
+ * A chunked parent names no file: its digest hashes the ordered chunk
+ * metadata, which binds every chunk and its sequence range to the parent.
+ * @param {Record<string, any>} archive
+ * @param {Record<string, any>[]} chunks
+ */
+function verifyChunkManifest(archive, chunks) {
+  const hash = createHash('sha256').update(JSON.stringify(chunks.map(chunk => [chunk.chunk_index, chunk.archive_name, chunk.archive_sha256, chunk.first_seq, chunk.last_seq, chunk.event_count, chunk.raw_bytes, chunk.archive_bytes]))).digest('hex')
+  let events = 0
+  let rawBytes = chunks.length - 1
+  let archiveBytes = 0
+  for (const [index, chunk] of chunks.entries()) {
+    if (chunk.chunk_index !== index || typeof chunk.archive_name !== 'string' || !ARCHIVE_NAME.test(chunk.archive_name) ||
+        !Number.isSafeInteger(chunk.first_seq) || (index > 0 && chunk.first_seq <= chunks[index - 1].last_seq)) throw new OpenclawStorageError('archive_metadata_mismatch')
+    events += chunk.event_count
+    rawBytes += chunk.raw_bytes
+    archiveBytes += chunk.archive_bytes
+  }
+  if (events !== archive.event_count || rawBytes !== archive.raw_bytes || archiveBytes !== archive.archive_bytes ||
+      chunks[chunks.length - 1].last_seq !== archive.last_seq || hash !== archive.archive_sha256 || `${hash}.jsonl.zst` !== archive.archive_name) throw new OpenclawStorageError('archive_metadata_mismatch')
+}
+
+/**
+ * @ref LLP 0444#archives [implements]: verify immutable archive identity,
+ * digest, counts, and bounded decompression without restoring into OpenClaw.
+ * OpenClaw 2026.11.5+ splits a large archive into chunks; each is verified
+ * the same way, and one decompressed chunk is held at a time.
+ * @param {Record<string, any>} archive
+ * @param {OpenclawSessionSource} source
+ * @param {number} maxBytes
+ * @param {Record<string, any>[]} chunks chunk metadata in chunk_index order, empty for a single-file archive
+ * @param {(chunkIndex: number) => unknown} chunkBlob embedded chunk bytes, read only for 'sqlite' storage
+ * @returns {string[]}
+ */
+function coldEvents(archive, source, maxBytes, chunks, chunkBlob) {
+  if (!ARCHIVE_NAME.test(archive.archive_name) ||
+      !Number.isSafeInteger(archive.archive_bytes) || archive.archive_bytes < 1 || archive.archive_bytes > maxBytes ||
+      !Number.isSafeInteger(archive.raw_bytes) || archive.raw_bytes > maxBytes) throw new OpenclawStorageError('invalid_or_oversized_archive')
+  /** @type {string[]} */
+  const events = []
+  if (chunks.length === 0) {
+    appendArchiveEvents(archiveBytes(archive, archive.storage, archive.archive_blob, source), archive, archive.generation, source, maxBytes, events)
+    return events
+  }
+  verifyChunkManifest(archive, chunks)
+  for (const chunk of chunks) {
+    const blob = archive.storage === 'sqlite' ? chunkBlob(chunk.chunk_index) : undefined
+    appendArchiveEvents(archiveBytes(chunk, archive.storage, blob, source), chunk, archive.generation, source, maxBytes, events)
+  }
   return events
 }
 
@@ -221,7 +286,17 @@ export async function readSqliteSession(source, opts = {}) {
       const size = db.prepare('SELECT archive_bytes, raw_bytes, length(archive_blob) AS blob_bytes FROM session_transcript_cold_archives WHERE session_id = ?').get(source.sessionId ?? '')
       if (size && (Number(size.archive_bytes) > maxBytes || Number(size.raw_bytes) > maxBytes || Number(size.blob_bytes) > maxBytes)) throw new OpenclawStorageError('transcript_limit')
       const archive = size ? db.prepare('SELECT * FROM session_transcript_cold_archives WHERE session_id = ?').get(source.sessionId ?? '') : undefined
-      if (archive) return coldEvents(archive, source, maxBytes)
+      if (archive) {
+        // Older OpenClaw has no chunk table; there every archive is one file.
+        // A chunk holds at least one event, so the event bound caps the rows.
+        const chunks = columns(db, 'session_transcript_cold_archive_chunks').size > 0
+          ? db.prepare('SELECT chunk_index, archive_name, archive_sha256, first_seq, last_seq, event_count, raw_bytes, archive_bytes FROM session_transcript_cold_archive_chunks WHERE session_id = ? ORDER BY chunk_index LIMIT 100001').all(source.sessionId ?? '')
+          : []
+        if (chunks.length > 100000) throw new OpenclawStorageError('transcript_limit')
+        // Size-gated in SQL so an oversized blob is never transferred to JS.
+        const chunkBlob = (/** @type {number} */ index) => db.prepare('SELECT archive_blob FROM session_transcript_cold_archive_chunks WHERE session_id = ? AND chunk_index = ? AND length(archive_blob) <= ?').get(source.sessionId ?? '', index, maxBytes)?.archive_blob
+        return coldEvents(archive, source, maxBytes, chunks, chunkBlob)
+      }
     }
     const selected = schema.compressed ? 'event_json, event_zstd, event_utf8_bytes' : 'event_json'
     // `octet_length` answers from the value header, so a size pre-pass never
