@@ -146,8 +146,12 @@ With automatic updates on, HypAware may rewrite its background service file
 and restart the service once, so it keeps working after a Homebrew Node.js
 upgrade. `brew upgrade node` removes the versioned path a service file
 may name (`.../Cellar/node/<version>/bin/node`), and a service that starts a
-removed program never starts again. So, at most once an hour, when you run a
-`hyp` command, HypAware checks the service file. If it is one HypAware wrote
+removed program never starts again. So, at most once an hour, any `hyp`
+process checks the service file: a command you run, and also the Claude Code
+hooks HypAware installs, which run when a session starts or changes folder,
+on every prompt and after every Bash tool call. A rewrite and one restart can
+therefore start while you work in Claude Code, without your typing `hyp`. If
+the service file is one HypAware wrote
 and it names a versioned Homebrew Node path, HypAware rewrites that path to
 the formula's stable path (and brings a file in an older shape up to the
 current one) and restarts the background service once. It keeps the old file

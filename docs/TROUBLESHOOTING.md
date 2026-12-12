@@ -52,11 +52,13 @@ hyp cache status
    rewrite the service file with the node and hyp on this machine now. On
    HypAware 1.60.0 or later, with automatic updates on, a running daemon
    whose service file names a versioned Homebrew Node.js path is repaired
-   before a Homebrew upgrade breaks it
-   ([Update HypAware](CLI.md#update-hypaware)); look for
-   `daemon.service_repair` lines in `~/.hyp/hypaware/logs/daemon.log`.
-   `hyp daemon install` is still the fix for a daemon that has already
-   stopped, and for Node.js from a version manager.
+   the next time any `hyp` process makes its hourly check
+   ([Update HypAware](CLI.md#update-hypaware)). That is in time if the check
+   comes before the daemon next restarts, even when it comes after the
+   upgrade; look for `daemon.service_repair` lines in
+   `~/.hyp/hypaware/logs/daemon.log`. `hyp daemon install` is still the fix
+   for a daemon that stopped or restarted first, and for Node.js from a
+   version manager.
 4. Start a new client process and complete a turn so it uses the managed settings.
    Ollama attach enables recording and prints recipes without editing client files
    or shell/service `OLLAMA_HOST`; use its
