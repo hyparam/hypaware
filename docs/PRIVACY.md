@@ -153,9 +153,12 @@ setting only changes who can read: every row is still synced and kept.
 HypAware checks each row's git remote on its own, so if a session moved from
 an org repository into a personal one, other members see only the part in
 the org repository. The narrower settings also limit Claude Code telemetry
-events to their uploader. OpenTelemetry data, usage totals, GitHub, Linear,
-and Bitbucket activity, and published reports and recommendations stay
-visible to every member under every setting.
+events to their uploader. The organization's graph stays visible to every
+member under every setting, and it shows details from every session, such as
+repository names, branch names, file paths, and session IDs. OpenTelemetry
+data, usage totals, and GitHub, Linear, and Bitbucket activity also stay
+visible to every member. The setting does not change who can read published
+reports and recommendations.
 
 Enrollment also enables [product telemetry](#product-telemetry) for the
 organization unless you saved a preference. It is separate from session recordings.
