@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib'
 
-import { createRecorder } from '../../hypaware-core/plugins-workspace/ai-gateway/src/recorder.js'
+import { brotliDecodeIsPatched, createRecorder, decodeBody } from '../../hypaware-core/plugins-workspace/ai-gateway/src/recorder.js'
 
 /**
  * @param {{ responseHeaders?: Record<string, string | string[]>, responseBody?: Buffer, requestHeaders?: Record<string, string>, requestBody?: Buffer, redactHeaders?: string[] }} opts
@@ -250,4 +250,21 @@ test('a foreign SSE shape cannot amplify bounded Ollama bytes into event objects
   assert.equal(row.is_sse, true)
   assert.equal(row.stream_events?.length, 0)
   assert.equal(row.response_body, null)
+})
+
+test('knows which Node releases carry the Brotli decoder fix (CVE-2026-111497)', () => {
+  for (const version of ['22.23.4', '22.24.0', '24.22.1', '24.24.0', '26.12.1', '26.15.0', '27.0.0']) {
+    assert.equal(brotliDecodeIsPatched(version), true, version)
+  }
+  for (const version of ['22.12.0', '22.23.3', '23.11.0', '24.22.0', '25.9.0', '26.10.0', '26.12.0']) {
+    assert.equal(brotliDecodeIsPatched(version), false, version)
+  }
+})
+
+test('keeps a brotli body raw instead of decoding it on an unpatched Node', () => {
+  const compressed = brotliCompressSync(Buffer.from(payload))
+  assert.equal(decodeBody(compressed, 'br', undefined, undefined, false), compressed.toString('utf8'))
+  assert.equal(decodeBody(compressed, 'br', undefined, undefined, true), payload)
+  // gzip still decodes on that runtime; only the Brotli decoder is skipped
+  assert.equal(decodeBody(gzipSync(Buffer.from(payload)), 'gzip', undefined, undefined, false), payload)
 })
