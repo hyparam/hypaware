@@ -34,3 +34,5 @@ export const MAINTENANCE_DEFAULTS = Object.freeze({
   compact_batch_bytes: 32 * 1024 * 1024,
   max_tick_ms: 30_000,
 })
+
+export const DEFAULT_RETENTION_DAYS = 90

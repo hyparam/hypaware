@@ -3,7 +3,7 @@
 import path from 'node:path'
 
 import { discoverCachePartitions } from '../../../../src/core/cache/partition.js'
-import { emptySource, unionSources } from 'hypaware/core/query'
+import { emptySource, unionSources } from '../../../../src/core/query/union-source.js'
 
 /**
  * @import { ColumnSpec, DatasetDataSourceContext, DatasetDiscoveryContext, DatasetRefreshResult, DatasetRegistration, QueryPartition, QueryStorageService, ExtendedQueryStorageService, ScannableDataSource } from './types.js'

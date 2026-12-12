@@ -1,7 +1,5 @@
 // @ts-check
 
-import { executeQuerySql } from './sql.js'
-
 /**
  * @import { CommandRunContext } from '../../../hypaware-plugin-kernel-types.js'
  * @import { ExtendedQueryStorageService } from '../../../src/core/cache/types.js'
@@ -39,6 +37,7 @@ export async function listRecordedFolders(ctx) {
     }
     return []
   }
+  const { executeQuerySql } = await import('./sql.js')
   const out = await executeQuerySql({
     query: `SELECT cwd FROM ${CHAT_DATASET} GROUP BY cwd`,
     registry: ctx.query,

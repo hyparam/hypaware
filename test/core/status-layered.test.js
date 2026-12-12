@@ -37,8 +37,8 @@ function env(hypHome) {
  * @param {string} slotName
  */
 async function writeActivePointer(controlDir, slotName) {
-  if (process.platform === 'win32') await fs.writeFile(path.join(controlDir, 'active'), `${slotName}\n`)
-  else await fs.symlink(slotName, path.join(controlDir, 'active'))
+  if (process.platform === 'win32') await fs.writeFile(path.join(controlDir, 'managed-config.active'), `${slotName}\n`)
+  else await fs.symlink(slotName, path.join(controlDir, 'managed-config.active'))
 }
 
 test('a never-joined host reports no layering (V1 surface unchanged)', async () => {
@@ -246,11 +246,11 @@ test('a joined host whose central seed cannot be parsed names the file', async (
 test('an unparseable applied slot is named through the active pointer', async () => {
   const hypHome = await makeHome()
   const stateRoot = path.join(hypHome, 'hypaware')
-  const controlDir = path.join(stateRoot, 'config-control')
+  const controlDir = path.join(stateRoot, 'state')
   await fs.mkdir(controlDir, { recursive: true })
-  const slotPath = path.join(controlDir, 'config.a.json')
+  const slotPath = path.join(controlDir, 'managed-config.a.json')
   await fs.writeFile(slotPath, 'truncated-garbage')
-  await writeActivePointer(controlDir, 'config.a.json')
+  await writeActivePointer(controlDir, 'managed-config.a.json')
   await fs.writeFile(defaultConfigPath(hypHome), JSON.stringify({
     version: 2,
     plugins: [{ name: '@hypaware/ai-gateway' }],
@@ -284,13 +284,13 @@ test('a readable central layer reports no unreadable-layer diagnostic', async ()
 test('an active-slot pointer naming a slot file that is gone reports the central layer unreadable', async () => {
   const hypHome = await makeHome()
   const stateRoot = path.join(hypHome, 'hypaware')
-  const controlDir = path.join(stateRoot, 'config-control')
+  const controlDir = path.join(stateRoot, 'state')
   await fs.mkdir(controlDir, { recursive: true })
-  const missingSlotPath = path.join(controlDir, 'config.b.json')
+  const missingSlotPath = path.join(controlDir, 'managed-config.b.json')
   // The pointer resolves (by name) to a slot the apply engine never wrote
   // here, or already rotated away - `readActiveSlot` only checks the target
   // name, not that the file exists.
-  await writeActivePointer(controlDir, 'config.b.json')
+  await writeActivePointer(controlDir, 'managed-config.b.json')
   await fs.writeFile(defaultConfigPath(hypHome), JSON.stringify({
     version: 2,
     plugins: [{ name: '@hypaware/ai-gateway' }],
@@ -309,18 +309,18 @@ test('an active-slot pointer naming a slot file that is gone reports the central
 test('an active pointer replaced by a regular file reports the central layer unreadable', async () => {
   const hypHome = await makeHome()
   const stateRoot = path.join(hypHome, 'hypaware')
-  const controlDir = path.join(stateRoot, 'config-control')
+  const controlDir = path.join(stateRoot, 'state')
   await fs.mkdir(controlDir, { recursive: true })
   // The slot file still holds a central sink, but the pointer that would
   // name it cannot be followed: on POSIX a plain file where the symlink
   // belongs (any content), on win32 - where a plain pointer file is the
   // written representation (LLP 0580) - one whose content names no slot.
-  await fs.writeFile(path.join(controlDir, 'config.a.json'), JSON.stringify({
+  await fs.writeFile(path.join(controlDir, 'managed-config.a.json'), JSON.stringify({
     version: 2,
     plugins: [{ name: '@hypaware/central' }],
     sinks: { central: { plugin: '@hypaware/central', config: {} } },
   }) + '\n')
-  await fs.writeFile(path.join(controlDir, 'active'), process.platform === 'win32' ? 'not-a-slot' : 'config.a.json')
+  await fs.writeFile(path.join(controlDir, 'managed-config.active'), process.platform === 'win32' ? 'not-a-slot' : 'managed-config.a.json')
   await fs.writeFile(defaultConfigPath(hypHome), JSON.stringify({
     version: 2,
     plugins: [{ name: '@hypaware/ai-gateway' }],
@@ -341,9 +341,9 @@ test('an active pointer replaced by a regular file reports the central layer unr
 test('a central config directory that cannot be listed reports the central layer unreadable', { skip: process.platform === 'win32' && 'chmod 0o000 does not make a directory unlistable on win32' }, async () => {
   const hypHome = await makeHome()
   const stateRoot = path.join(hypHome, 'hypaware')
-  const controlDir = path.join(stateRoot, 'config-control')
+  const controlDir = path.join(stateRoot, 'state')
   await fs.mkdir(controlDir, { recursive: true })
-  await fs.writeFile(path.join(controlDir, 'seed.json'), JSON.stringify({ version: 2 }))
+  await fs.writeFile(path.join(controlDir, 'managed-config.seed.json'), JSON.stringify({ version: 2 }))
   await fs.writeFile(defaultConfigPath(hypHome), JSON.stringify({
     version: 2,
     plugins: [{ name: '@hypaware/ai-gateway' }],
@@ -372,9 +372,9 @@ test('a central config directory that cannot be listed reports the central layer
 test('config_missing does not claim "neither a central layer" when the central layer is unreadable', async () => {
   const hypHome = await makeHome()
   const stateRoot = path.join(hypHome, 'hypaware')
-  const controlDir = path.join(stateRoot, 'config-control')
+  const controlDir = path.join(stateRoot, 'state')
   await fs.mkdir(controlDir, { recursive: true })
-  await writeActivePointer(controlDir, 'config.b.json')
+  await writeActivePointer(controlDir, 'managed-config.b.json')
   // No local config at all, and the central layer resolves to a slot file
   // that is gone: both `config_missing` and `config_central_unreadable` fire.
 
@@ -396,19 +396,19 @@ test('config_missing does not claim "neither a central layer" when the central l
 /** @type {Array<[string, (controlDir: string) => Promise<void>, (string | false)?]>} */
 const UNREADABLE_CENTRAL_STATES = [
   ['an unparseable seed', async (controlDir) => {
-    await fs.writeFile(path.join(controlDir, 'seed.json'), '{ not json at all\n')
+    await fs.writeFile(path.join(controlDir, 'managed-config.seed.json'), '{ not json at all\n')
   }],
   ['an active pointer naming a gone slot', async (controlDir) => {
-    await writeActivePointer(controlDir, 'config.b.json')
+    await writeActivePointer(controlDir, 'managed-config.b.json')
   }],
   ['an active pointer that is a regular file', async (controlDir) => {
     // On win32 a regular pointer file is the written representation
     // (LLP 0580), so the unfollowable shape there is one naming no slot.
-    await fs.writeFile(path.join(controlDir, 'config.a.json'), JSON.stringify({ version: 2 }) + '\n')
-    await fs.writeFile(path.join(controlDir, 'active'), process.platform === 'win32' ? 'not-a-slot' : 'config.a.json')
+    await fs.writeFile(path.join(controlDir, 'managed-config.a.json'), JSON.stringify({ version: 2 }) + '\n')
+    await fs.writeFile(path.join(controlDir, 'managed-config.active'), process.platform === 'win32' ? 'not-a-slot' : 'managed-config.a.json')
   }],
   ['a control directory that cannot be listed', async (controlDir) => {
-    await fs.writeFile(path.join(controlDir, 'seed.json'), JSON.stringify({ version: 2 }))
+    await fs.writeFile(path.join(controlDir, 'managed-config.seed.json'), JSON.stringify({ version: 2 }))
     await fs.chmod(controlDir, 0o000)
   }, process.platform === 'win32' && 'chmod 0o000 does not make a directory unlistable on win32'],
 ]
@@ -431,7 +431,7 @@ function renderBothViews(report) {
 for (const [label, arrange, skip] of UNREADABLE_CENTRAL_STATES) {
   test(`${label} renders Unknown sharing in the compact and verbose views`, { skip: skip ?? false }, async () => {
     const hypHome = await makeHome()
-    const controlDir = path.join(hypHome, 'hypaware', 'config-control')
+    const controlDir = path.join(hypHome, 'hypaware', 'state')
     await fs.mkdir(controlDir, { recursive: true })
     await fs.writeFile(defaultConfigPath(hypHome), JSON.stringify({
       version: 2,

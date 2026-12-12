@@ -176,9 +176,10 @@ test('standalone connect requires a scope for multiple teams and preserves other
     { name: '@hypaware/context-graph' },
     { name: '@hypaware/linear', config: { teams: ['eng', 'hyp'] } },
   ])
-  const backups = () => fs.readdirSync(f.dir).filter(name => name.startsWith(`${path.basename(targetPath)}.bak-`))
+  const backupsDir = path.join(f.dir, 'hypaware', 'state', 'config-backups')
+  const backups = () => fs.readdirSync(backupsDir).filter(name => name.startsWith(`${path.basename(targetPath)}.bak-`))
   assert.equal(backups().length, 1)
-  assert.equal(fs.readFileSync(path.join(f.dir, backups()[0]), 'utf8'), original)
+  assert.equal(fs.readFileSync(path.join(backupsDir, backups()[0]), 'utf8'), original)
   assert.equal(await dispatch(['linear', 'connect'], opts), 0)
   assert.equal(backups().length, 1)
   assert.equal(fs.readFileSync(configPath, 'utf8'), saved)

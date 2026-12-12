@@ -150,8 +150,7 @@ test('recovers a detached worktree only from one exact branch push just before o
   assert.match(queries[1], /tool_name in/)
   assert.match(queries[1], /fix\/v1\[\.\]2/)
   assert.match(queries[1], /limit 2/)
-  assert.match(queries[3], /claude\.origin\.kind/)
-  assert.match(queries[3], /lower\(trim\(content_text\)\) not like '\{%'/)
+  assert.match(queries[3], /is_user_input = true/)
   assert.deepEqual(result.sessions[0].candidates.map(c => c.turn.message_id), ['request', 'clarification'])
 
   const ambiguous = [[], [{ session_id: 'one' }, { session_id: 'two' }]]
@@ -327,7 +326,7 @@ test('a session that worked on two PRs seeds each one on its own request (#3051)
   const row = (/** @type {string} */ id, /** @type {string} */ role, /** @type {string} */ time, /** @type {string} */ branch, /** @type {string} */ text) => ({
     session_id: 'one-session', message_id: id, role, message_created_at: at(time), date: '2026-11-20', part_type: 'text',
     is_sidechain: false, agent_id: null, conversation_id: null, git_remote: 'https://github.com/org/repo', git_branch: branch,
-    attributes: '{"claude":{"origin":{"kind":"human"}}}', user_type: 'user', entrypoint: 'cli', content_text: text,
+    is_user_input: true, attributes: '{}', user_type: 'user', entrypoint: 'cli', content_text: text,
     tool_name: null, tool_args: null })
   const rows = [
     row('a-request', 'user', '09:00', 'work/picks', 'Apply the wording picks to the codex setup page'),
@@ -353,7 +352,7 @@ test('a session that worked on two PRs seeds each one on its own request (#3051)
 // first push.
 const at = (/** @type {string} */ time) => new Date(`2026-11-20T${time}:00Z`)
 const fields = { session_id: 'seat', date: '2026-11-20', is_sidechain: false, agent_id: null, conversation_id: null,
-  git_remote: 'https://github.com/org/repo', git_branch: 'seat', attributes: '{"claude":{"origin":{"kind":"human"}}}', user_type: 'user', entrypoint: 'cli' }
+  git_remote: 'https://github.com/org/repo', git_branch: 'seat', is_user_input: true, attributes: '{}', user_type: 'user', entrypoint: 'cli' }
 const text = (/** @type {string} */ id, /** @type {string} */ role, /** @type {string} */ time, /** @type {string} */ content) =>
   ({ ...fields, part_type: 'text', message_id: id, role, message_created_at: at(time), content_text: content, tool_name: null, tool_args: null })
 const push = (/** @type {string} */ id, /** @type {string} */ time, /** @type {string} */ ref, command = `git push -q -u origin ${ref} 2>&1 | tail -2`) =>
