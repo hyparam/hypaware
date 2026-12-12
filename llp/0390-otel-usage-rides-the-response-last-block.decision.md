@@ -10,7 +10,9 @@ LLP 0252, LLP 0262, LLP 0389
 **Tracker:** hyparam/hypaware#1470
 **Extended-by:** LLP 0430 (manual acceptance procedures are retired; references to them are removed);
 [LLP 0559](./0559-claude-recording-identity-and-usage.spec.md#usage-carrier)
-(a committed carrier wins when a partial transcript later grows)
+(a committed carrier wins when a partial transcript later grows);
+[LLP 0645](./0645-tool-relayed-assistant-text-is-not-a-reply.decision.md#relayed-text-is-not-a-reply)
+(an `assistant_response` for text relayed through a tool projects no row, so a text-less response keeps one carrier)
 
 > LLP 0035 #one-carrier puts a response's `usage` on the LAST assistant row of
 > that response. The transcript sweep does. The OTEL lane did not: it stamped
