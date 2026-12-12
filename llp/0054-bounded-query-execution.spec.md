@@ -6,6 +6,7 @@
 **Author:** Phil / Claude
 **Date:** 2026-06-30
 **Related:** LLP 0015, LLP 0034, LLP 0055, LLP 0056, LLP 0057, LLP 0038
+**Extended-by:** LLP 0643 (#memory-invariant: a cache scan reads variant columns in measured, byte-sized reads)
 
 > The execution-side memory contract for the intrinsic SQL surface: no single
 > query may grow intermediate state without bound. Extends [LLP 0015](./0015-query-and-datasets.spec.md).
