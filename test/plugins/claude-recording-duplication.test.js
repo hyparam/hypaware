@@ -300,6 +300,8 @@ test('a real reply that repeats a tool call\'s text is still stored', async () =
   const entries = parse([native(REPLY_UUID, { type: 'text', text: RELAYED }), native(RELAY_UUID, SEND)])
   const env = stage(entries)
   const live = projectBatches([[API_REQUEST, RESPONSE_BODY, assistantEvent(REPLY_UUID, RELAYED)]], responseBody([{ type: 'text', text: RELAYED }, SEND]))
+  // The live lane itself keeps the reply: the transcript sweep would re-supply it below either way.
+  assert.deepEqual(live.map(row => row.part_type).sort(), ['text', 'tool_call'], 'the live lane stores the reply')
   await env.flush(live)
   await env.flush(await env.backfill(entries))
   assert.deepEqual(env.committed.map(row => [row.part_type, row.part_id]).sort(), [
