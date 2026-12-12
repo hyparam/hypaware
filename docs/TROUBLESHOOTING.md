@@ -49,8 +49,8 @@ hyp cache status
    or follow [headless setup](integrations/ci-and-headless.md) when there is no service manager.
    If `hyp status` says the installed service starts a program that no longer
    exists, for example after a Node.js upgrade, run `hyp daemon install` to
-   rewrite the service file with the node and hyp on this machine now. From
-   the release after 1.59.0, with automatic updates on, a running daemon
+   rewrite the service file with the node and hyp on this machine now. On
+   HypAware 1.60.0 or later, with automatic updates on, a running daemon
    whose service file names a versioned Homebrew Node.js path is repaired
    before a Homebrew upgrade breaks it
    ([Update HypAware](CLI.md#update-hypaware)); look for

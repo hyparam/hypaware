@@ -153,7 +153,7 @@ the formula's stable path (and brings a file in an older shape up to the
 current one) and restarts the background service once. It keeps the old file
 and puts it back if the restart fails.
 
-- It runs only for a global install, from the release after 1.59.0.
+- It runs only for a global install, on HypAware 1.60.0 or later.
 - It never changes a file edited by hand, a Node.js from a version manager
   (nvm, fnm, volta, asdf or mise), or a system Node.js.
 - A daemon that has already stopped cannot update itself to a release with
