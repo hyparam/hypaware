@@ -10,19 +10,18 @@
 // `self_update.js`) may do so because they pass only fixed bare tokens;
 // the launchers this module serves carry free text - `hyp ask`'s framed
 // question, `hyp fix`'s server-fetched recommendation title - so
-// the line is escaped here instead, the way cross-spawn escapes it, and
-// handed to `ComSpec /d /s /c` with `windowsVerbatimArguments` so Node
+// the line is escaped here instead, the way cross-spawn 7.1.0 escapes a
+// batch file's line, and handed to `ComSpec /d /e:on /v:off /s /c` with
+// `windowsVerbatimArguments` so Node
 // adds no quoting of its own on top.
 //
 // @ref LLP 0581#decision [implements]: the one escaped cmd.exe transport for .cmd client launches
 
 /**
- * The characters cmd.exe gives meaning to outside of its (unreliable)
- * quoting, each defeated with a caret. The caret before `%` is also what
- * defeats `%NAME%` expansion: the variable cmd looks up ends in the caret,
- * matches nothing, and the caret pass then removes the caret.
+ * A trailing run of dots and spaces, which Windows drops from a file name:
+ * cmd.exe runs `claude.cmd. ` as `claude.cmd` (the CVE-2024-36138 shape).
  */
-const CMD_METACHARS = /([()\][%!^"`<>&|;, *?])/g
+const TRAILING_DOTS_AND_SPACES = /[. ]+$/
 
 /**
  * Is this a target only cmd.exe can run?
@@ -30,18 +29,36 @@ const CMD_METACHARS = /([()\][%!^"`<>&|;, *?])/g
  * @param {string} file
  */
 export function isCmdFile(file) {
-  return /\.(cmd|bat)$/i.test(file)
+  return /\.(cmd|bat)$/i.test(String(file).replace(TRAILING_DOTS_AND_SPACES, ''))
+}
+
+/**
+ * `%NAME%` expands inside double quotes and after a caret alike (a caret
+ * only moves the lookup to `NAME^`, which an environment can define), so
+ * each `%` becomes `%%cd:~,%`: an empty substring of the `%cd%` dynamic
+ * variable sits between the percent and anything after it, and the
+ * expansion never forms. Needs command extensions, which the plan turns on
+ * with `/e:on`.
+ *
+ * @param {string} text
+ */
+function escapePercent(text) {
+  return text.replace(/%/g, '%%cd:~,%')
 }
 
 /**
  * One argument, escaped to survive cmd.exe's double parse of a script's
  * command line.
  *
- * First the MSVCRT argv rules the script's eventual interpreter reads
- * (backslashes double before a quote, the quote itself is escaped, trailing
- * backslashes double, the whole wrapped in quotes), then every cmd
- * metacharacter caret-escaped twice - once per parse, since `%*` inside the
- * script is batch text parsed again.
+ * A script reads its arguments as `%*` or `"%~1"`, so cmd parses them a
+ * second time after the first parse has already spent any caret, and a
+ * caret-escaped metacharacter comes back bare there. Quoting holds in both
+ * parses instead: the argument is wrapped in double quotes by the MSVCRT
+ * rules the script's eventual interpreter reads (backslashes double only
+ * before a quote and at the end), with each inner quote written as `""`
+ * so cmd's quote state stays balanced and every metacharacter stays inside
+ * a quoted run. This is the cross-spawn 7.1.0 fix for CVE-2026-137199, the
+ * same approach Rust took after BatBadBut (CVE-2024-24576).
  *
  * A line break cannot be carried at all: cmd ends a command at it, quoted
  * or not, and the script's `%*` re-parse ends a batch line there too, so
@@ -53,11 +70,20 @@ export function isCmdFile(file) {
  * @param {string} arg
  */
 function escapeCmdArgument(arg) {
-  let out = String(arg).replace(/[\r\n]+/g, ' ')
-  out = out.replace(/(\\*)"/g, '$1$1\\"')
-  out = out.replace(/(\\*)$/, '$1$1')
-  out = `"${out}"`
-  return out.replace(CMD_METACHARS, '^$1').replace(CMD_METACHARS, '^$1')
+  const text = String(arg).replace(/[\r\n]+/g, ' ')
+  let quoted = '"'
+  let backslashes = 0
+  for (const char of text) {
+    if (char === '\\') {
+      backslashes += 1
+      continue
+    }
+    quoted += char === '"'
+      ? '\\'.repeat(backslashes * 2) + '""'
+      : '\\'.repeat(backslashes) + char
+    backslashes = 0
+  }
+  return escapePercent(`${quoted}${'\\'.repeat(backslashes * 2)}"`)
 }
 
 /**
@@ -65,8 +91,12 @@ function escapeCmdArgument(arg) {
  * the argv to hand it, and the spawn options that keep Node from quoting
  * the line a second time. `binPath` may be a bare name - cmd.exe resolves
  * it over PATH and PATHEXT exactly as a typed command - or an absolute
- * script path; it is caret-escaped once, since only cmd parses the command
- * position.
+ * script path; it is quoted, with `%` neutralized, and a quote or a line
+ * break in it is refused, since no command name can carry either.
+ *
+ * `/e:on` keeps command extensions on for the `%cd:~,%` trick even where
+ * the registry turns them off, and `/v:off` keeps `!NAME!` from expanding
+ * where the registry turns delayed expansion on.
  *
  * A NUL byte is refused outright: no Windows command line can carry one,
  * and truncating at it would launch the client on a prompt silently cut
@@ -82,10 +112,11 @@ export function cmdFileSpawnPlan(binPath, args, env = process.env) {
   for (const arg of [binPath, ...args]) {
     if (arg.includes('\0')) throw new Error('cannot launch through cmd.exe: an argument carries a NUL byte')
   }
-  const line = [String(binPath).replace(CMD_METACHARS, '^$1'), ...args.map(escapeCmdArgument)].join(' ')
+  if (/["\r\n]/.test(binPath)) throw new Error('cannot launch through cmd.exe: the command carries a quote or a line break')
+  const line = [`"${escapePercent(String(binPath))}"`, ...args.map(escapeCmdArgument)].join(' ')
   return {
     command: env.ComSpec ?? process.env.ComSpec ?? 'cmd.exe',
-    args: ['/d', '/s', '/c', `"${line}"`],
+    args: ['/d', '/e:on', '/v:off', '/s', '/c', `"${line}"`],
     options: { windowsVerbatimArguments: true },
   }
 }
