@@ -9,6 +9,7 @@ import { isMisdirectedHost, listenAndResolve, requestUrlOf } from '../../../../s
 import { createUsagePolicyResolver } from '../../../../src/core/usage-policy/index.js'
 import { declaresBodyOverDrainCap, drainRequestBody } from '../../../../src/core/util/reject_body.js'
 import { createProjectedExchangeWriter } from '../../ai-gateway/src/exchange_writer.js'
+import { createOpenCodeCommandRunner, exportOpenCodeSession, isMissingBinary } from './backfill.js'
 import { opencodeListenPort } from './config.js'
 import { openCodeSessionCwd, projectOpenCodeSnapshot } from './projector.js'
 
@@ -29,9 +30,15 @@ const UNSUPPORTED_CONTENT_TYPE_LOG_INTERVAL_MS = 60 * 1000
 // The logged content-type is attacker-chosen and bounded only by Node header
 // budget; a real one is short.
 const LOGGED_CONTENT_TYPE_MAX_CHARS = 128
+// Sessions waiting for a compaction export, and sessions whose newest
+// compaction is remembered, are each capped like the managed asset's snapshot
+// queue (128 sessions, oldest evicted), so neither grows with uptime.
+const MAX_COMPACTION_SESSIONS = 128
 
 /**
- * @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string> }} deps
+ * `runCommand` replaces the `opencode` command runner, for tests.
+ *
+ * @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string>, runCommand?: (args: string[], timeoutMs: number) => Promise<string> }} deps
  */
 export function createStartOpenCodeSource(deps) {
   /** @param {PluginActivationContext} ctx @returns {Promise<StartedSource>} */
@@ -56,6 +63,15 @@ export function createStartOpenCodeSource(deps) {
       reconciliationCursor: undefined,
       lastError: undefined,
     }
+
+    const reconciler = createCompactionReconciler({
+      ctx,
+      state,
+      ignoredSessions,
+      resolver,
+      writer,
+      runCommand: deps.runCommand,
+    })
 
     const control = createControlHandler({
       ignoredSessions,
@@ -134,7 +150,7 @@ export function createStartOpenCodeSource(deps) {
         })
         return
       }
-      void receiveSnapshot(req, res, { ctx, state, ignoredSessions, resolver, writer })
+      void receiveSnapshot(req, res, { ctx, state, ignoredSessions, resolver, writer, reconciler })
     })
     const bound = await listenAndResolve(server, HOST, opencodeListenPort(ctx.config), 'hypaware/opencode')
 
@@ -158,6 +174,7 @@ export function createStartOpenCodeSource(deps) {
             unknown_entrypoints: state.unknownEntrypoints,
             store_activity_gaps: state.storeActivityGaps,
             unsupported_content_types: state.unsupportedContentTypes,
+            ...reconciler.details(),
             ignored_sessions: ignoredSessions.size,
             last_event_at: state.lastEventAt ?? null,
             listener_started_at: startedAt,
@@ -168,6 +185,7 @@ export function createStartOpenCodeSource(deps) {
         return status
       },
       async stop() {
+        reconciler.stop()
         await new Promise((resolve, reject) => {
           server.close((err) => (err ? reject(err) : resolve(undefined)))
           // The OpenCode plugin posts with fetch (undici keep-alive), so a
@@ -184,7 +202,7 @@ export function createStartOpenCodeSource(deps) {
 /**
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
- * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter> }} deps
+ * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter>, reconciler: ReturnType<typeof createCompactionReconciler> }} deps
  */
 async function receiveSnapshot(req, res, deps) {
   await withSpan(
@@ -237,15 +255,8 @@ async function receiveSnapshot(req, res, deps) {
         }
         const entrypoint = typeof raw.entrypoint === 'string' ? raw.entrypoint : 'unknown'
         if (entrypoint === 'unknown') deps.state.unknownEntrypoints += 1
-        const projection = projectOpenCodeSnapshot(
-          { session, messages: raw.messages },
-          {
-            entrypoint,
-            entrypointSource: typeof raw.entrypoint_source === 'string'
-              ? raw.entrypoint_source
-              : 'plugin-process',
-          }
-        )
+        const entrypointSource = typeof raw.entrypoint_source === 'string' ? raw.entrypoint_source : 'plugin-process'
+        const projection = projectOpenCodeSnapshot({ session, messages: raw.messages }, { entrypoint, entrypointSource })
         if (!projection) {
           deps.state.storeActivityGaps += 1
           sendJson(res, 202, { status: 'skipped', reason: 'snapshot_incomplete' })
@@ -270,6 +281,7 @@ async function receiveSnapshot(req, res, deps) {
         span.setAttribute('rows_written', result.rowsWritten)
         span.setAttribute('rows_skipped', result.rowsSkipped)
         sendJson(res, 200, { status: 'ok', ...result })
+        deps.reconciler.observe(projection.session_id, raw.messages, { entrypoint, entrypointSource })
       } catch (err) {
         deps.state.lastError = err instanceof Error ? err.message : String(err)
         span.setAttribute('status', 'failed')
@@ -285,6 +297,182 @@ async function receiveSnapshot(req, res, deps) {
     },
     { component: 'plugin.opencode' }
   )
+}
+
+/**
+ * Recover what an OpenCode 2 compaction hid from live capture (#3195).
+ *
+ * `session.context`, the only history the V2 plugin API offers, starts at the
+ * newest completed compaction, and 2.3.1 swaps a background compaction in
+ * right after an assistant message settles. A live snapshot can then miss
+ * that message for good. When a snapshot shows a completed compaction this
+ * listener has not seen for the session, it exports the session once by its
+ * exact id and writes the export through the same writer as live capture, so
+ * part-id dedupe drops everything already stored and only the missed rows
+ * land.
+ *
+ * Bounded: one export at a time, at most MAX_COMPACTION_SESSIONS sessions
+ * waiting and remembered (oldest evicted), the export's own timeout and
+ * output ceiling, and no retry. A machine without the `opencode` CLI (a
+ * Desktop-only install) is reported once and the recovery stops for the
+ * listener's lifetime. The telemetry carries ids, counts and dispositions,
+ * never content or paths.
+ *
+ * @ref LLP 0644#decision [implements]: the listener exports a session once per
+ *   new completed compaction, bounded, through the live writer
+ * @ref LLP 0306#recovery-lane [constrained-by]: exact-session export behind the
+ *   same privacy gates as every other producer
+ * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter>, runCommand?: (args: string[], timeoutMs: number) => Promise<string> }} deps
+ */
+function createCompactionReconciler(deps) {
+  /** @type {Map<string, { compactionId: string, entrypoint: string, entrypointSource: string }>} */
+  const pending = new Map()
+  /** @type {Map<string, string>} session id to the newest compaction id queued for it */
+  const seen = new Map()
+  let running = false
+  let stopped = false
+  let unavailable = false
+  let exported = 0
+  let failures = 0
+  let evicted = 0
+
+  /**
+   * @param {string} sessionId
+   * @param {{ compactionId: string, entrypoint: string, entrypointSource: string }} job
+   */
+  async function reconcile(sessionId, job) {
+    const fields = {
+      [Attr.PLUGIN]: PLUGIN_NAME,
+      [Attr.COMPONENT]: 'sources',
+      [Attr.OPERATION]: 'compaction.reconcile',
+      session_id: sessionId,
+      compaction_id: job.compactionId,
+    }
+    await withSpan('opencode.compaction.reconcile', fields, async (span) => {
+      /** @param {'info' | 'warn'} level @param {Record<string, unknown>} outcome */
+      const report = (level, outcome) => {
+        for (const [key, value] of Object.entries(outcome)) span.setAttribute(key, /** @type {any} */ (value))
+        deps.ctx.log[level]('opencode.compaction.reconcile', { ...fields, ...outcome })
+      }
+      // Read the gates now, not when the job was queued: a session opted
+      // out while it waited is not exported at all.
+      if (sessionIgnoreLoadError(deps.ignoredSessions) || deps.ignoredSessions.has(sessionId)) {
+        report('info', { status: 'skipped', reason: 'session_ignored' })
+        return
+      }
+      try {
+        const result = await exportOpenCodeSession(sessionId, {
+          resolver: deps.resolver,
+          // A fresh runner per export: it reads `opencode --version` once, so
+          // an upgrade or a transient failure is never pinned for the
+          // listener's lifetime.
+          runCommand: deps.runCommand ?? createOpenCodeCommandRunner(),
+          ignoredSessions: deps.ignoredSessions,
+        }, { entrypoint: job.entrypoint, entrypointSource: job.entrypointSource })
+        if (stopped) return
+        if (result.status === 'failed') {
+          if (isMissingBinary(result.error)) {
+            unavailable = true
+            pending.clear()
+            report('warn', { status: 'disabled', error_kind: 'opencode_cli_absent' })
+            return
+          }
+          failures += 1
+          report('warn', { status: 'failed', error_kind: 'export_failed' })
+          return
+        }
+        if (result.status === 'skipped') {
+          report('info', { status: 'skipped', reason: result.reason })
+          return
+        }
+        const written = await deps.writer.record(result.projection, {
+          gatewayAttributes: { gateway: { source: 'opencode-export' } },
+        })
+        exported += 1
+        deps.state.rowsWritten += written.rowsWritten
+        deps.state.rowsSkipped += written.rowsSkipped
+        report('info', { status: 'ok', rows_written: written.rowsWritten, rows_skipped: written.rowsSkipped })
+      } catch {
+        failures += 1
+        report('warn', { status: 'failed', error_kind: 'reconcile_write_failed' })
+      }
+    }, { component: 'plugin.opencode' })
+  }
+
+  async function drain() {
+    running = true
+    try {
+      while (!stopped && !unavailable && pending.size > 0) {
+        const [sessionId, job] = /** @type {[string, { compactionId: string, entrypoint: string, entrypointSource: string }]} */ (pending.entries().next().value)
+        pending.delete(sessionId)
+        await reconcile(sessionId, job)
+      }
+    } finally {
+      running = false
+    }
+  }
+
+  return {
+    /**
+     * @param {string} sessionId
+     * @param {unknown} messages
+     * @param {{ entrypoint: string, entrypointSource: string }} origin
+     */
+    observe(sessionId, messages, origin) {
+      if (stopped || unavailable) return
+      const compactionId = newestCompletedCompaction(messages)
+      if (!compactionId || seen.get(sessionId) === compactionId) return
+      seen.delete(sessionId)
+      seen.set(sessionId, compactionId)
+      if (seen.size > MAX_COMPACTION_SESSIONS) seen.delete(/** @type {string} */ (seen.keys().next().value))
+      pending.delete(sessionId)
+      pending.set(sessionId, { compactionId, ...origin })
+      if (pending.size > MAX_COMPACTION_SESSIONS) {
+        const oldest = /** @type {string} */ (pending.keys().next().value)
+        pending.delete(oldest)
+        // Forget it too, so its next snapshot queues it again.
+        seen.delete(oldest)
+        evicted += 1
+      }
+      if (!running) void drain()
+    },
+    details() {
+      return {
+        compaction_exports: exported,
+        compaction_export_failures: failures,
+        compaction_export_pending: pending.size,
+        compaction_export_evicted: evicted,
+        compaction_export_unavailable: unavailable,
+      }
+    },
+    stop() {
+      // An export already running is left to finish or time out on its own
+      // budget; its result is discarded rather than written after stop.
+      stopped = true
+      pending.clear()
+    },
+  }
+}
+
+/**
+ * The id of the newest completed compaction in an OpenCode 2 context window.
+ * Usually the first message, but when the newest window cannot replay
+ * OpenCode reads from the compaction before it, so the whole array is
+ * searched and the last match wins. OpenCode 1 messages (an `info` wrapper)
+ * never match.
+ *
+ * @param {unknown} messages
+ * @returns {string | undefined}
+ */
+function newestCompletedCompaction(messages) {
+  if (!Array.isArray(messages)) return undefined
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message && typeof message === 'object' && message.type === 'compaction' && message.status === 'completed' && typeof message.id === 'string') {
+      return message.id
+    }
+  }
+  return undefined
 }
 
 /** @param {http.IncomingMessage} req */

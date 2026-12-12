@@ -78,7 +78,11 @@ function snapshot(id, directory, entrypoint = 'cli') {
   }
 }
 
-async function startListener(damagedExclusions = false) {
+/**
+ * @param {boolean} [damagedExclusions]
+ * @param {{ runCommand?: (args: string[], timeoutMs: number) => Promise<string> }} [opts]
+ */
+async function startListener(damagedExclusions = false, opts = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-opencode-listener-'))
   const policyPath = path.join(root, 'usage-policy', 'local-only.json')
   const storage = makeStorage()
@@ -92,7 +96,7 @@ async function startListener(damagedExclusions = false) {
     await fs.writeFile(marker, 'broken json')
     assert.throws(() => ignoredSessions.refresh())
   }
-  const start = createStartOpenCodeSource({ localOnlyListPath: policyPath, ignoredSessions })
+  const start = createStartOpenCodeSource({ localOnlyListPath: policyPath, ignoredSessions, runCommand: opts.runCommand })
   const source = await start(/** @type {any} */ ({
     config: { listen_port: 0 },
     storage,
@@ -839,4 +843,277 @@ test('invalid exclusions disable OpenCode capture while its listener remains ava
     assert.deepEqual(env.storage.appended, [])
     assert.match((await env.source.status?.())?.lastError ?? '', /capture is disabled/)
   } finally { await env.cleanup() }
+})
+
+// OpenCode 2.3.1 swaps a background compaction in right after an assistant
+// message settles, and `session.context` starts at the newest completed
+// compaction, so a live snapshot can miss that message entirely (#3195). A
+// snapshot that shows a new completed compaction makes the listener export the
+// session once and write it through the same writer, so part-id dedupe drops
+// everything live capture already stored.
+
+/** @param {string} id @param {number} n */
+const v2User = (id, n) => ({ id: `${id}-u${n}`, type: 'user', text: `prompt ${n}`, time: { created: 1000 + n * 10 } })
+/** @param {string} id @param {number} n */
+const v2Assistant = (id, n) => ({
+  id: `${id}-a${n}`,
+  type: 'assistant',
+  model: { id: 'model', providerID: 'openai' },
+  finish: 'stop',
+  time: { created: 1001 + n * 10, completed: 1002 + n * 10 },
+  content: [{ type: 'text', text: `answer ${n}` }],
+})
+/** @param {string} id @param {number} n @param {string} [status] */
+const v2Compaction = (id, n, status = 'completed') => ({
+  id: `${id}-c${n}`,
+  type: 'compaction',
+  status,
+  reason: 'auto',
+  summary: `summary ${n}`,
+  time: { created: 1005 + n * 10 },
+})
+/** @param {string} id @param {string | undefined} cwd */
+const v2Session = (id, cwd) => ({ id, ...(cwd ? { location: { directory: cwd } } : {}), version: '2.3.1', time: { created: 1000 } })
+/** @param {string} id @param {string} cwd @param {unknown[]} messages */
+const v2Snapshot = (id, cwd, messages) => ({
+  session: v2Session(id, cwd),
+  messages,
+  entrypoint: 'cli',
+  entrypoint_source: 'plugin-process',
+  trigger: 'message.updated',
+})
+
+/** @param {() => boolean} predicate */
+async function until(predicate) {
+  const deadline = Date.now() + 5000
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('condition not reached')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+/**
+ * A fake `opencode` command runner. Every export of a session answers from
+ * `exports`, and `hold()` parks the next export until `release()`, so a test
+ * can keep one export in flight while it queues more.
+ *
+ * @param {Record<string, unknown>} exports
+ */
+function fakeOpenCode(exports) {
+  /** @type {string[][]} */
+  const calls = []
+  /** @type {(() => void) | undefined} */
+  let release
+  /** @type {Promise<void> | undefined} */
+  let held
+  return {
+    calls,
+    hold() { held = new Promise((resolve) => { release = () => resolve(undefined) }) },
+    release() { release?.(); held = undefined },
+    /** @param {string[]} args */
+    async runCommand(args) {
+      calls.push(args)
+      assert.equal(args[0], 'export', 'only an exact-session export is run')
+      if (held) await held
+      const out = exports[args[1]]
+      if (out === undefined) throw new Error(`no export fixture for ${args[1]}`)
+      return JSON.stringify(out)
+    },
+  }
+}
+
+/** @param {Array<{ event: string, fields: Record<string, unknown> }>} logs */
+const reconcileLogs = (logs) => logs.filter((entry) => entry.event === 'opencode.compaction.reconcile')
+
+test('a new completed compaction triggers one exact-session export that recovers the missed reply with no duplicates', async () => {
+  const id = 'ses_compact'
+  /** @type {Record<string, unknown>} */
+  const exports = {}
+  const opencode = fakeOpenCode(exports)
+  const listener = await startListener(false, { runCommand: opencode.runCommand })
+  const cwd = path.join(listener.root, 'compacting')
+  await fs.mkdir(cwd, { recursive: true })
+  try {
+    // Live capture saw turn 1 and turn 2's prompt, but never saw a2: it
+    // settled and was compacted away before the next snapshot.
+    assert.equal((await listener.post(v2Snapshot(id, cwd, [v2User(id, 1), v2Assistant(id, 1), v2User(id, 2)]))).status, 200)
+    assert.equal(listener.storage.appended.length, 3)
+
+    // No compaction yet: nothing is exported. A running compaction is not one.
+    assert.equal((await listener.post(v2Snapshot(id, cwd, [v2User(id, 1), v2Assistant(id, 1), v2User(id, 2), v2Compaction(id, 1, 'running')]))).status, 200)
+    assert.deepEqual(opencode.calls, [])
+
+    exports[id] = { info: v2Session(id, cwd), messages: [v2User(id, 1), v2Assistant(id, 1), v2User(id, 2), v2Assistant(id, 2), v2Compaction(id, 1)] }
+    const compacted = await listener.post(v2Snapshot(id, cwd, [v2Compaction(id, 1)]))
+    assert.equal(compacted.status, 200)
+    await until(() => reconcileLogs(listener.logs).length === 1)
+    assert.deepEqual(opencode.calls, [['export', id]])
+
+    // Exactly the missed reply landed; nothing live capture stored is repeated.
+    const ids = listener.storage.appended.map((row) => row.message_id)
+    assert.equal(ids.filter((message) => message === `${id}-a2`).length, 1)
+    const partIds = listener.storage.appended.map((row) => row.part_id)
+    assert.equal(new Set(partIds).size, partIds.length)
+    const [line] = reconcileLogs(listener.logs)
+    assert.equal(line.fields.status, 'ok')
+    assert.equal(line.fields.rows_written, 1)
+    assert.equal(line.fields.session_id, id)
+    // The recovered row keeps the live lane's entrypoint.
+    assert.equal(listener.storage.appended.find((row) => row.message_id === `${id}-a2`)?.entrypoint, 'cli')
+
+    // The same compaction again exports nothing; a newer one exports once more.
+    await listener.post(v2Snapshot(id, cwd, [v2Compaction(id, 1), v2User(id, 3)]))
+    await listener.post(v2Snapshot(id, cwd, [v2Compaction(id, 1), v2User(id, 3), v2Assistant(id, 3), v2Compaction(id, 2)]))
+    await until(() => reconcileLogs(listener.logs).length === 2)
+    assert.equal(opencode.calls.length, 2)
+    // The second export overlaps live capture entirely: zero rows.
+    assert.equal(reconcileLogs(listener.logs)[1].fields.rows_written, 0)
+
+    // An older compaction ahead of the newest one (OpenCode's fallback replay
+    // window) still keys on the newest.
+    await listener.post(v2Snapshot(id, cwd, [v2Compaction(id, 1), v2User(id, 3), v2Assistant(id, 3), v2Compaction(id, 2)]))
+    assert.equal(opencode.calls.length, 2)
+
+    const status = await listener.source.status?.()
+    assert.equal(status?.details?.compaction_exports, 2)
+    assert.equal(status?.details?.compaction_export_pending, 0)
+
+    // The telemetry carries ids and counts only: no content, paths or prompts.
+    for (const entry of reconcileLogs(listener.logs)) {
+      const text = JSON.stringify(entry.fields)
+      assert.doesNotMatch(text, /answer|prompt|summary/)
+      assert.equal(text.includes(cwd), false)
+    }
+  } finally {
+    await listener.cleanup()
+  }
+})
+
+test('the reconcile path applies the session-ignore, .hypignore, missing-cwd and local-only gates', async () => {
+  /** @type {Record<string, unknown>} */
+  const exports = {}
+  const opencode = fakeOpenCode(exports)
+  const listener = await startListener(false, { runCommand: opencode.runCommand })
+  const open = path.join(listener.root, 'open')
+  const later = path.join(listener.root, 'later-ignored')
+  const localOnly = path.join(listener.root, 'local-only')
+  for (const dir of [open, later, localOnly]) await fs.mkdir(dir, { recursive: true })
+  await fs.mkdir(path.dirname(listener.policyPath), { recursive: true })
+  await fs.writeFile(listener.policyPath, JSON.stringify({ version: 2, entries: [{ dir: localOnly, class: 'local-only' }] }), 'utf8')
+  // The export's own session directory is what the gate reads, as on the
+  // backfill path: here it carries a .hypignore the live snapshot's did not.
+  await fs.writeFile(path.join(later, '.hypignore'), 'ignore\n', 'utf8')
+  /** @param {string} id @param {string | undefined} cwd */
+  const full = (id, cwd) => ({ info: v2Session(id, cwd), messages: [v2User(id, 1), v2Assistant(id, 1), v2Compaction(id, 1)] })
+  exports.ses_blocker = full('ses_blocker', open)
+  exports.ses_optout = full('ses_optout', open)
+  exports.ses_dot = full('ses_dot', later)
+  exports.ses_nocwd = full('ses_nocwd', undefined)
+  exports.ses_local = full('ses_local', localOnly)
+  try {
+    // Hold the first export so the rest queue behind it, then opt one session
+    // out while they wait: the gates are read again at export time.
+    opencode.hold()
+    await listener.post(v2Snapshot('ses_blocker', open, [v2Compaction('ses_blocker', 1)]))
+    await until(() => opencode.calls.length === 1)
+    for (const [id, cwd] of [['ses_optout', open], ['ses_dot', open], ['ses_nocwd', open], ['ses_local', localOnly]]) {
+      assert.equal((await listener.post(v2Snapshot(id, cwd, [v2Compaction(id, 1)]))).status, 200)
+    }
+    const ignored = await fetch(`${listener.endpoint}/_hypaware/ignore/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: 'ses_optout' }),
+    })
+    assert.equal(ignored.status, 200)
+    const before = listener.storage.appended.length
+    opencode.release()
+    await until(() => reconcileLogs(listener.logs).length === 5)
+
+    // An ignored session is not even exported.
+    assert.equal(opencode.calls.some(([, id]) => id === 'ses_optout'), false)
+    const bySession = Object.fromEntries(reconcileLogs(listener.logs).map((entry) => [entry.fields.session_id, entry.fields]))
+    assert.equal(bySession.ses_optout.status, 'skipped')
+    assert.equal(bySession.ses_optout.reason, 'session_ignored')
+    assert.equal(bySession.ses_dot.status, 'skipped')
+    assert.equal(bySession.ses_dot.reason, 'usage_policy')
+    assert.equal(bySession.ses_nocwd.status, 'skipped')
+    assert.equal(bySession.ses_nocwd.reason, 'missing_cwd')
+    assert.equal(bySession.ses_local.status, 'ok')
+
+    const recovered = listener.storage.appended.slice(before)
+    assert.equal(recovered.some((row) => ['ses_optout', 'ses_dot', 'ses_nocwd'].includes(String(row.session_id))), false)
+    // local-only is written with its cwd, exactly as the live lane writes it,
+    // so the export seam withholds it the same way.
+    const local = recovered.filter((row) => row.session_id === 'ses_local')
+    assert.equal(local.length > 0, true)
+    assert.equal(local.every((row) => row.cwd === localOnly), true)
+  } finally {
+    opencode.release()
+    await listener.cleanup()
+  }
+})
+
+test('a missing opencode binary is reported once and disables compaction recovery', async () => {
+  let calls = 0
+  const listener = await startListener(false, {
+    async runCommand() {
+      calls += 1
+      throw Object.assign(new Error('spawn opencode ENOENT'), { code: 'ENOENT' })
+    },
+  })
+  const cwd = path.join(listener.root, 'desktop-only')
+  await fs.mkdir(cwd, { recursive: true })
+  try {
+    await listener.post(v2Snapshot('ses_a', cwd, [v2Compaction('ses_a', 1)]))
+    await until(() => reconcileLogs(listener.logs).length === 1)
+    await listener.post(v2Snapshot('ses_a', cwd, [v2Compaction('ses_a', 1), v2Compaction('ses_a', 2)]))
+    await listener.post(v2Snapshot('ses_b', cwd, [v2Compaction('ses_b', 1)]))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(calls, 1)
+    const lines = reconcileLogs(listener.logs)
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0].fields.error_kind, 'opencode_cli_absent')
+    assert.equal(lines[0].fields.status, 'disabled')
+    const status = await listener.source.status?.()
+    assert.equal(status?.details?.compaction_export_unavailable, true)
+    // Live capture is unaffected, so the source does not report an error.
+    assert.equal(status?.lastError, undefined)
+  } finally {
+    await listener.cleanup()
+  }
+})
+
+test('compaction recovery stays bounded: one export in flight, capped pending set and seen map', async () => {
+  /** @type {Record<string, unknown>} */
+  const exports = {}
+  const opencode = fakeOpenCode(exports)
+  const listener = await startListener(false, { runCommand: opencode.runCommand })
+  const cwd = path.join(listener.root, 'many')
+  await fs.mkdir(cwd, { recursive: true })
+  const ids = Array.from({ length: 300 }, (_, n) => `ses_${String(n).padStart(3, '0')}`)
+  for (const id of ids) exports[id] = { info: v2Session(id, cwd), messages: [v2Compaction(id, 1)] }
+  try {
+    opencode.hold()
+    for (const id of ids) await listener.post(v2Snapshot(id, cwd, [v2Compaction(id, 1)]))
+    assert.equal(opencode.calls.length, 1, 'one export in flight')
+    const status = await listener.source.status?.()
+    assert.equal(status?.details?.compaction_export_pending, 128)
+    opencode.release()
+    await until(() => reconcileLogs(listener.logs).length === 129)
+    // Only the first export plus the capped pending set ever ran.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(opencode.calls.length, 129)
+    assert.equal((await listener.source.status?.())?.details?.compaction_export_pending, 0)
+    // The oldest sessions were evicted from the seen map, so a repeat
+    // snapshot of one queues one more export; a recent one does not.
+    const runs = opencode.calls.length
+    await listener.post(v2Snapshot(ids.at(-1) ?? '', cwd, [v2Compaction(ids.at(-1) ?? '', 1)]))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(opencode.calls.length, runs)
+    await listener.post(v2Snapshot(ids[5], cwd, [v2Compaction(ids[5], 1)]))
+    await until(() => opencode.calls.length === runs + 1)
+  } finally {
+    opencode.release()
+    await listener.cleanup()
+  }
 })
