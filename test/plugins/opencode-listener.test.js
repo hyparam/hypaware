@@ -1053,6 +1053,54 @@ test('the reconcile path applies the session-ignore, .hypignore, missing-cwd and
   }
 })
 
+test('an opt-out during the export, or an export of another session, writes nothing', async () => {
+  /** @type {Record<string, unknown>} */
+  const exports = {}
+  const opencode = fakeOpenCode(exports)
+  const listener = await startListener(false, { runCommand: opencode.runCommand })
+  const open = path.join(listener.root, 'open')
+  await fs.mkdir(open, { recursive: true })
+  /** @param {string} id */
+  const full = (id) => ({ info: v2Session(id, open), messages: [v2User(id, 1), v2Assistant(id, 1), v2Compaction(id, 1)] })
+  exports.ses_during = full('ses_during')
+  // The CLI answers the request for ses_asked with a different session.
+  exports.ses_asked = full('ses_other')
+  try {
+    // The export is already running when the session is ignored: ignore does
+    // not purge, so the rows must not be written after the opt-out.
+    opencode.hold()
+    await listener.post(v2Snapshot('ses_during', open, [v2Compaction('ses_during', 1)]))
+    await until(() => opencode.calls.length === 1)
+    const before = listener.storage.appended.length
+    const ignored = await fetch(`${listener.endpoint}/_hypaware/ignore/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: 'ses_during' }),
+    })
+    assert.equal(ignored.status, 200)
+    opencode.release()
+    await until(() => reconcileLogs(listener.logs).length === 1)
+    const [during] = reconcileLogs(listener.logs)
+    assert.equal(during.fields.status, 'skipped')
+    assert.equal(during.fields.reason, 'session_ignored')
+    assert.equal(listener.storage.appended.length, before)
+
+    await listener.post(v2Snapshot('ses_asked', open, [v2Compaction('ses_asked', 1)]))
+    await until(() => reconcileLogs(listener.logs).length === 2)
+    const mismatch = reconcileLogs(listener.logs)[1]
+    assert.equal(mismatch.fields.session_id, 'ses_asked')
+    assert.equal(mismatch.fields.status, 'failed')
+    assert.equal(mismatch.fields.error_kind, 'export_session_mismatch')
+    assert.equal(listener.storage.appended.some((row) => row.session_id === 'ses_other'), false)
+    const status = await listener.source.status?.()
+    assert.equal(status?.details?.compaction_export_failures, 1)
+    assert.equal(status?.details?.compaction_exports, 0)
+  } finally {
+    opencode.release()
+    await listener.cleanup()
+  }
+})
+
 test('a missing opencode binary is reported once and disables compaction recovery', async () => {
   let calls = 0
   const listener = await startListener(false, {

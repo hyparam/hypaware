@@ -385,6 +385,20 @@ function createCompactionReconciler(deps) {
           report('info', { status: 'skipped', reason: result.reason })
           return
         }
+        // The export can run for its whole timeout, and ignore does not purge,
+        // so read the opt-out again with nothing left to wait on before the
+        // write. The usage policy needs no second read: the export step read
+        // it from the exported directory after the export returned.
+        if (sessionIgnoreLoadError(deps.ignoredSessions) || deps.ignoredSessions.has(sessionId)) {
+          report('info', { status: 'skipped', reason: 'session_ignored' })
+          return
+        }
+        // Rows land only under the session that was asked for.
+        if (result.projection.session_id !== sessionId) {
+          failures += 1
+          report('warn', { status: 'failed', error_kind: 'export_session_mismatch' })
+          return
+        }
         const written = await deps.writer.record(result.projection, {
           gatewayAttributes: { gateway: { source: 'opencode-export' } },
         })
