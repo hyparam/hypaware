@@ -368,6 +368,40 @@ test('stripCwd removes the last cwd element even before hook text', () => {
   assert.equal(stripCwd('no element'), 'no element')
 })
 
+test('stripCwd removes the terminal tool working dir from its geometry line', () => {
+  // Shapes from Crush v1.0.0 internal/agent/tools/terminal.go sessionGeometry.
+  const read = '<screen>\n>>> print(1)\n1\n>>>\n</screen>\n\nSession t1: running. You hold the keyboard.\n\n'
+  assert.equal(
+    stripCwd(`${read}Screen is 80 columns by 24 rows. Cursor at row 3, column 5. Working dir: /home/u/proj`),
+    `${read}Screen is 80 columns by 24 rows. Cursor at row 3, column 5`
+  )
+  assert.equal(
+    stripCwd(`${read}Screen is 120 columns by 40 rows. Cursor at row 1, column 1 (the program hid its cursor). Working dir: /home/u/my proj. The program is drawing a full-screen TUI (alternate screen)\nnote from hook`),
+    `${read}Screen is 120 columns by 40 rows. Cursor at row 1, column 1 (the program hid its cursor). The program is drawing a full-screen TUI (alternate screen)\nnote from hook`
+  )
+  assert.equal(stripCwd('Screen is 80 columns by 24 rows. Working dir: /a/b'), 'Screen is 80 columns by 24 rows')
+  // Ordinary text naming a working dir is content.
+  assert.equal(stripCwd('build ok. Working dir: /a/b'), 'build ok. Working dir: /a/b')
+  assert.equal(stripCwd('echo hi. Working dir: /a\nScreen is 80 columns by 24 rows'), 'echo hi. Working dir: /a\nScreen is 80 columns by 24 rows')
+})
+
+test('a terminal tool result does not carry the project path', async () => {
+  const parts = contentParts(await project({
+    messages: [message('m-term', 'tool', [{
+      type: 'tool_result',
+      data: {
+        tool_call_id: 'call-term',
+        name: 'terminal',
+        content: `<screen>\n$ python3\n>>>\n</screen>\n\nSession t1: running.\n\nScreen is 80 columns by 24 rows. Cursor at row 2, column 5. Working dir: ${PROJECT_DIR}`,
+        metadata: JSON.stringify({ action: 'read', session_id: 't1' }),
+      },
+    }])],
+  }))
+  const text = JSON.stringify(parts)
+  assert.ok(!text.includes(PROJECT_DIR), 'project path leaked')
+  assert.ok(text.includes('Cursor at row 2, column 5'))
+})
+
 test('hook context and feedback survive projection without the tool working directory', async () => {
   for (const feedback of ['pre-hook context', 'post-hook context', 'failure context', 'Hook feedback: blocked', 'pre-hook context\npost-hook context\nHook feedback: blocked']) {
     const isError = feedback === 'failure context'
