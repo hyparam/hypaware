@@ -12,7 +12,7 @@ import { isLoopbackHost } from '../../../../src/core/util/loopback.js'
 import { drainRequestBody } from '../../../../src/core/util/reject_body.js'
 import { parseListen } from './config.js'
 import { attachConnectFrontDoor, connectHostOf, connectPortOf, openUpstream } from './connect.js'
-import { createNullExchange } from './recorder.js'
+import { canDecodeEncoding, createNullExchange } from './recorder.js'
 
 export { isControlPath }
 
@@ -560,6 +560,13 @@ function handleRequest(upstreams, opts, pendingFinalizers, lifecycle, req, res) 
     : isHttps ? 443 : 80
 
   const forwardedHeaders = forwardHeaders(req.headers, upstreamHost)
+  // Only a recorded exchange is narrowed: pass-through keeps the client's
+  // header byte for byte.
+  // @ref LLP 0646#accept-only-decodable [implements]: never invite a reply the recorder cannot decode
+  if (recording) {
+    const acceptEncoding = narrowAcceptEncoding(forwardedHeaders['accept-encoding'], canDecodeEncoding)
+    if (acceptEncoding !== undefined) forwardedHeaders['accept-encoding'] = acceptEncoding
+  }
   // The door the request arrived at and the wire it leaves on are two
   // different facts once an upstream declares a rewrite. Only the outbound
   // path moves; the recorded `path` below stays the inbound one, because a
@@ -632,6 +639,19 @@ function handleRequest(upstreams, opts, pendingFinalizers, lifecycle, req, res) 
     const responseHeaders = sanitizeResponseHeaders(upstreamRes.headers)
     res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.statusMessage, responseHeaders)
     exchange.setResponseStart({ status: upstreamRes.statusCode, headers: upstreamRes.headers })
+    if (recording) {
+      const coding = undecodableCoding(upstreamRes.headers['content-encoding'])
+      // The recorder keeps such a body as raw bytes, so its turn projects
+      // nothing. Say so; the codec name, route and status carry no payload.
+      if (coding !== undefined) {
+        opts.log?.warn?.('aigw.response_encoding_undecodable', {
+          upstream: upstream.name,
+          path: parsedUrl.pathname,
+          status: upstreamRes.statusCode,
+          encoding: coding,
+        })
+      }
+    }
     upstreamRes.on('data', (chunk) => {
       if (exchange.isSse) exchange.consumeStreamChunk(chunk)
       else exchange.appendResponseChunk(chunk)
@@ -924,6 +944,86 @@ function errorDetail(err) {
   }
   if (err instanceof Error) return err.message || err.name
   return String(err)
+}
+
+/**
+ * Narrow a recorded request's `accept-encoding` to the codings the recorder
+ * can decode, so the upstream never answers in one it cannot read
+ * (hyparam/hypaware#3196: Codex 0.171 asks for zstd, which Node decodes only
+ * from 22.15). Each kept token keeps the client's own text, and no coding the
+ * client did not list is added.
+ *
+ * - A coding the recorder cannot decode is dropped, and so is `*`, which
+ *   would let the upstream pick any coding.
+ * - A refusal (`;q=0`) is kept: it advertises nothing.
+ * - When no acceptable coding is left, `identity` is sent rather than no
+ *   header, because a request without `accept-encoding` lets the server use
+ *   any coding (RFC 9110 section 12.5.3). Every client can read identity
+ *   unless it refused it.
+ * - When the client also refused identity, its header is forwarded as it
+ *   came: the client must get a body it can read, and the recorder then
+ *   keeps the raw bytes, as before.
+ *
+ * @param {string | string[] | undefined} value
+ * @param {(coding: string) => boolean} canDecode
+ * @returns {string | string[] | undefined} the value to forward; undefined when the client sent none
+ */
+export function narrowAcceptEncoding(value, canDecode) {
+  if (typeof value !== 'string') return value
+  /** @type {string[]} */
+  const kept = []
+  let dropped = false
+  let advertised = false
+  let identityListed = false
+  let identityRefused = false
+  let wildcardRefused = false
+  for (const part of value.split(',')) {
+    const token = part.trim()
+    if (token === '') continue
+    const semi = token.indexOf(';')
+    const coding = (semi === -1 ? token : token.slice(0, semi)).trim().toLowerCase()
+    const refused = semi !== -1 && isZeroWeight(token.slice(semi + 1))
+    if (coding === 'identity') {
+      identityListed = true
+      if (refused) identityRefused = true
+    }
+    if (coding === '*' && refused) wildcardRefused = true
+    if (refused || (coding !== '*' && canDecode(coding))) {
+      kept.push(token)
+      if (!refused) advertised = true
+    } else {
+      dropped = true
+    }
+  }
+  if (!dropped) return value
+  if (advertised) return kept.join(', ')
+  if (identityRefused || (wildcardRefused && !identityListed)) return value
+  return 'identity'
+}
+
+/**
+ * @param {string} params the text after a coding's first `;`
+ * @returns {boolean} true when the token carries `q=0`
+ */
+function isZeroWeight(params) {
+  const match = /(?:^|;)\s*q\s*=\s*([0-9.]+)/i.exec(params)
+  return match !== null && Number(match[1]) === 0
+}
+
+/**
+ * The first response coding the recorder cannot decode, if any.
+ *
+ * @param {string | string[] | undefined} header
+ * @returns {string | undefined}
+ */
+function undecodableCoding(header) {
+  if (header === undefined) return undefined
+  const raw = Array.isArray(header) ? header.join(',') : header
+  for (const part of raw.split(',')) {
+    const coding = part.trim().toLowerCase()
+    if (coding !== '' && !canDecodeEncoding(coding)) return coding.slice(0, 32)
+  }
+  return undefined
 }
 
 /**

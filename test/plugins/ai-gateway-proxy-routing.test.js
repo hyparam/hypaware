@@ -12,6 +12,7 @@ import {
   interceptsHost,
   matchUpstream,
   matchUpstreamByHost,
+  narrowAcceptEncoding,
   pathMatchesPrefix,
   startProxy,
 } from '../../hypaware-core/plugins-workspace/ai-gateway/src/proxy.js'
@@ -490,6 +491,130 @@ test('an unknown /_hypaware/* path with no control handler is 404ed locally, not
     const res = await fetch(`http://${proxy.host}:${proxy.port}/_hypaware/ignore/session`, { method: 'POST', body: '{}' })
     assert.equal(res.status, 404)
     assert.equal(upstreamHit, false, 'the reserved prefix is never proxied even without a handler')
+  } finally {
+    await proxy.stop()
+    await new Promise((resolve, reject) => {
+      upstream.close((err) => (err ? reject(err) : resolve(undefined)))
+    })
+  }
+})
+
+/** @param {string} coding */
+const decodesWithoutZstd = coding => ['identity', 'gzip', 'x-gzip', 'br', 'deflate'].includes(coding)
+/** @param {string} coding */
+const decodesWithZstd = coding => decodesWithoutZstd(coding) || coding === 'zstd'
+
+test('narrowAcceptEncoding keeps only codings the recorder decodes, in the client\'s own text', () => {
+  /** @type {[string | undefined, string | undefined, string | undefined][]} [header, without zstd, with zstd] */
+  const cases = [
+    // Codex 0.171 (reqwest gzip + zstd features).
+    ['gzip, zstd', 'gzip', 'gzip, zstd'],
+    ['gzip, deflate, br, zstd', 'gzip, deflate, br', 'gzip, deflate, br, zstd'],
+    // q-values ride with their token; mixed case and spaces are kept as sent.
+    ['GZip ;q=0.8,  ZSTD;q=1.0', 'GZip ;q=0.8', 'GZip ;q=0.8,  ZSTD;q=1.0'],
+    ['  gzip ,  zstd  ', 'gzip', '  gzip ,  zstd  '],
+    // A refusal advertises nothing, so it stays and changes nothing.
+    ['gzip, zstd;q=0', 'gzip, zstd;q=0', 'gzip, zstd;q=0'],
+    ['zstd;Q=0.000, br', 'zstd;Q=0.000, br', 'zstd;Q=0.000, br'],
+    // The star token would let the upstream choose any coding.
+    ['gzip, *', 'gzip', 'gzip'],
+    ['*', 'identity', 'identity'],
+    ['gzip, *;q=0', 'gzip, *;q=0', 'gzip, *;q=0'],
+    // Nothing acceptable left: identity, not a dropped header, which would
+    // let the server pick any coding (RFC 9110 section 12.5.3).
+    ['zstd', 'identity', 'zstd'],
+    ['xz', 'identity', 'identity'],
+    ['zstd, identity', 'identity', 'zstd, identity'],
+    // The client refused identity too: its header goes as it came.
+    ['zstd, identity;q=0', 'zstd, identity;q=0', 'zstd, identity;q=0'],
+    ['zstd, *;q=0', 'zstd, *;q=0', 'zstd, *;q=0'],
+    ['identity', 'identity', 'identity'],
+    // No header: none added.
+    [undefined, undefined, undefined],
+  ]
+  for (const [header, without, withZstd] of cases) {
+    assert.equal(narrowAcceptEncoding(header, decodesWithoutZstd), without, `without zstd: ${header}`)
+    assert.equal(narrowAcceptEncoding(header, decodesWithZstd), withZstd, `with zstd: ${header}`)
+  }
+})
+
+test('a recorded exchange forwards a narrowed accept-encoding; a pass-through one forwards the client\'s header byte for byte', async () => {
+  /** @type {Record<string, string | undefined>} */
+  const seen = {}
+  const upstream = http.createServer((req, res) => {
+    seen[/** @type {string} */ (req.url)] = req.headers['accept-encoding']
+    req.resume()
+    if (req.url?.endsWith('/xz')) {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'xz' })
+      res.end('opaque')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('ok')
+  })
+  await new Promise((resolve, reject) => {
+    upstream.once('error', reject)
+    upstream.listen(0, '127.0.0.1', () => resolve(undefined))
+  })
+  const upstreamAddr = upstream.address()
+  assert.ok(upstreamAddr && typeof upstreamAddr === 'object')
+  const upstreamUrl = `http://127.0.0.1:${upstreamAddr.port}`
+  /** @type {[string, Record<string, unknown> | undefined][]} */
+  const warnings = []
+  const proxy = await startProxy({
+    listen: '127.0.0.1:0',
+    upstreams: [
+      { name: 'unrecorded', base_url: upstreamUrl, path_prefix: '/pass', captureMatch: () => false },
+      { name: 'recorded', base_url: upstreamUrl, path_prefix: '/' },
+    ],
+    log: { warn: (message, fields) => { warnings.push([message, fields]) } },
+    startExchange: () => /** @type {any} */ ({
+      isSse: false,
+      response: undefined,
+      setResponseStart() {},
+      appendResponseChunk() {},
+      appendRequestChunk() {},
+      consumeStreamChunk() {},
+      setError() {},
+    }),
+    onExchangeFinished: () => {},
+  })
+  /**
+   * node:http adds no accept-encoding of its own, unlike fetch.
+   * @param {string} path
+   * @param {string} [acceptEncoding]
+   * @returns {Promise<{ body: string, encoding: string | undefined }>}
+   */
+  const get = (path, acceptEncoding) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: proxy.host, port: proxy.port, path, method: 'GET',
+      headers: acceptEncoding === undefined ? {} : { 'accept-encoding': acceptEncoding },
+    }, (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => { body += chunk })
+      res.on('end', () => resolve({ body, encoding: res.headers['content-encoding'] }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+  try {
+    const sent = 'gzip, XZ;q=0.5 ,  br'
+    assert.equal((await get('/v1/recorded', sent)).body, 'ok')
+    assert.equal(seen['/v1/recorded'], 'gzip, br', 'a coding the recorder cannot decode is not advertised')
+    await get('/v1/only-xz', 'xz')
+    assert.equal(seen['/v1/only-xz'], 'identity', 'nothing decodable left: identity, which the client can read')
+    await get('/v1/none')
+    assert.equal(seen['/v1/none'], undefined, 'no header in, none added')
+    await get('/pass/through', sent)
+    assert.equal(seen['/pass/through'], sent, 'pass-through keeps the client\'s header byte for byte')
+    assert.deepEqual(warnings, [], 'no undecodable response yet')
+
+    // An upstream that answers in a coding the recorder cannot decode is
+    // named in one warning carrying the codec, route and status only.
+    assert.deepEqual(await get('/v1/xz', 'gzip'), { body: 'opaque', encoding: 'xz' })
+    await get('/pass/xz', 'gzip')
+    assert.deepEqual(warnings, [['aigw.response_encoding_undecodable', { upstream: 'recorded', path: '/v1/xz', status: 200, encoding: 'xz' }]])
   } finally {
     await proxy.stop()
     await new Promise((resolve, reject) => {

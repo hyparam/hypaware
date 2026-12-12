@@ -2,9 +2,15 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib'
+import zlib, { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib'
 
-import { createRecorder } from '../../hypaware-core/plugins-workspace/ai-gateway/src/recorder.js'
+import { canDecodeEncoding, createRecorder } from '../../hypaware-core/plugins-workspace/ai-gateway/src/recorder.js'
+
+// zstd is in node:zlib from Node 22.15 / 23.8 only.
+const zstdCompress = /** @type {((buf: Buffer) => Buffer) | undefined} */ (
+  /** @type {Record<string, unknown>} */ (zlib).zstdCompressSync
+)
+const hasZstd = typeof (/** @type {Record<string, unknown>} */ (zlib).zstdDecompressSync) === 'function'
 
 /**
  * @param {{ responseHeaders?: Record<string, string | string[]>, responseBody?: Buffer, requestHeaders?: Record<string, string>, requestBody?: Buffer, redactHeaders?: string[] }} opts
@@ -250,4 +256,36 @@ test('a foreign SSE shape cannot amplify bounded Ollama bytes into event objects
   assert.equal(row.is_sse, true)
   assert.equal(row.stream_events?.length, 0)
   assert.equal(row.response_body, null)
+})
+
+test('canDecodeEncoding names exactly the codings decodeBody undoes on this runtime', () => {
+  for (const coding of ['identity', 'gzip', 'x-gzip', 'br', 'deflate']) assert.equal(canDecodeEncoding(coding), true, coding)
+  for (const coding of ['xz', 'snappy', 'compress', '*', '']) assert.equal(canDecodeEncoding(coding), false, coding)
+  assert.equal(canDecodeEncoding('zstd'), hasZstd, 'zstd only where node:zlib has zstdDecompressSync')
+})
+
+test('decodes a zstd-encoded response body', { skip: zstdCompress ? false : 'node:zlib has no zstd on this runtime' }, () => {
+  const row = finishExchange({
+    responseHeaders: { 'content-encoding': 'zstd' },
+    responseBody: /** @type {(buf: Buffer) => Buffer} */ (zstdCompress)(Buffer.from(payload)),
+  })
+  assert.equal(row.response_body, payload)
+})
+
+test('parses SSE events from a zstd-encoded stream split mid-frame at finalize', { skip: zstdCompress ? false : 'node:zlib has no zstd on this runtime' }, () => {
+  const sse = [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"the answer"}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","id":"resp_1","status":"completed"}\n\n',
+  ].join('')
+  const compressed = /** @type {(buf: Buffer) => Buffer} */ (zstdCompress)(Buffer.from(sse))
+  const recorder = createRecorder({})
+  const exchange = recorder.startExchange({
+    upstream: 'openai', provider: 'openai', method: 'POST', path: '/v1/responses', requestHeaders: {},
+  })
+  exchange.setResponseStart({ status: 200, headers: { 'content-type': 'text/event-stream', 'content-encoding': 'zstd' } })
+  exchange.consumeStreamChunk(compressed.subarray(0, 10))
+  exchange.consumeStreamChunk(compressed.subarray(10))
+  const row = exchange.finalize()
+  assert.equal(row.stream_event_count, 2)
+  assert.equal(row.stream_events[1].event, 'response.completed')
 })

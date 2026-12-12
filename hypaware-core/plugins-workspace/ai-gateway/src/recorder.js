@@ -12,6 +12,33 @@ const zstdDecompress = /** @type {((buf: Buffer, opts?: { maxOutputLength: numbe
 import { isSseHeaders, SseParser } from './sse.js'
 
 /**
+ * The content codings `decodeBody` can undo on this runtime, and the one
+ * list the proxy narrows a recorded request's `accept-encoding` to, so an
+ * upstream is never invited to send a body the recorder cannot read.
+ *
+ * @ref LLP 0646#accept-only-decodable [implements]: one codec list for decoding and for the forwarded accept-encoding
+ * @type {Map<string, (buf: Buffer, opts?: { maxOutputLength: number }) => Buffer>}
+ */
+const DECODERS = new Map([
+  ['gzip', gunzipSync],
+  ['x-gzip', gunzipSync],
+  ['br', brotliDecompressSync],
+  ['deflate', inflateOrRaw],
+  ...(zstdDecompress ? /** @type {const} */ ([['zstd', zstdDecompress]]) : []),
+])
+
+/**
+ * Can the recorder decode a body sent with this content coding? `identity`
+ * (no coding) always can.
+ *
+ * @param {string} coding a lowercased coding name, without parameters
+ * @returns {boolean}
+ */
+export function canDecodeEncoding(coding) {
+  return coding === 'identity' || DECODERS.has(coding)
+}
+
+/**
  * Headers always redacted in stored rows. Operators can extend the set
  * per-config (see `compileConfig.redactHeaders`) but cannot shrink it
  * because every name below carries a credential or session token that
@@ -470,12 +497,10 @@ function decodeBody(buf, encodingHeader, limit, onLimit) {
   // decode in reverse to undo them.
   for (let i = encodings.length - 1; i >= 0; i--) {
     const enc = encodings[i]
+    const decoder = DECODERS.get(enc)
+    if (!decoder) return current.toString('utf8') // unknown codec: stop, keep what we have
     try {
-      if (enc === 'gzip' || enc === 'x-gzip') current = gunzipSync(current, opts)
-      else if (enc === 'br') current = brotliDecompressSync(current, opts)
-      else if (enc === 'deflate') current = inflateOrRaw(current, opts)
-      else if (enc === 'zstd' && zstdDecompress) current = zstdDecompress(current, opts)
-      else return current.toString('utf8') // unknown codec: stop, keep what we have
+      current = decoder(current, opts)
     } catch (err) {
       if (limit && /** @type {NodeJS.ErrnoException} */ (err).code === 'ERR_BUFFER_TOO_LARGE') { onLimit?.(); return '' }
       return buf.toString('utf8') // undecodable: fall back to the raw bytes
