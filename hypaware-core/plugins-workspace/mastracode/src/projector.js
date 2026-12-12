@@ -108,9 +108,10 @@ const BRANCH_PARENT_KEY = '__mastra_thread_branch_parent'
 const MAX_BRANCH_DEPTH = 64
 
 /**
- * The nearest ancestor's `projectPath` for a branch thread, or undefined
- * when no ancestor in reach names one (a missing parent, a cycle, or no
- * reader).
+ * The nearest ancestor's `projectPath` for a branch thread. `''` when the
+ * branch traces to a root thread that has no `projectPath` either, so the
+ * branch is treated like that root. Undefined when the trace breaks (a
+ * missing parent, a cycle, the depth cap, or no reader).
  *
  * @param {JsonObject} metadata
  * @param {((threadId: string) => Promise<MastraThreadRow | null>) | undefined} readThread
@@ -127,6 +128,7 @@ async function branchProjectPath(metadata, readThread) {
     const projectPath = stringValue(parentMetadata.projectPath)
     if (projectPath) return projectPath
     parentId = stringValue(parentMetadata[BRANCH_PARENT_KEY])
+    if (!parentId) return ''
   }
   return undefined
 }
@@ -333,10 +335,11 @@ export async function projectMastracodeThread(args) {
   let projectPath = stringValue(metadata.projectPath)
   if (!projectPath && metadata[BRANCH_PARENT_KEY] !== undefined) {
     // A branch inherits its parent's project, so the policy below sees it.
-    // One that cannot be traced to a project is withheld like an ignored
-    // one, so a branch of an ignored directory is never captured.
+    // One whose trace breaks is withheld like an ignored one, so a branch of
+    // an ignored directory is never captured. A branch of an untagged root
+    // is captured like that root.
     projectPath = await branchProjectPath(metadata, args.readThread)
-    if (!projectPath) {
+    if (projectPath === undefined) {
       log?.warn('plugin.mastracode.project_path_unresolved', {
         component: 'mastracode',
         operation: 'usage_policy_drop',

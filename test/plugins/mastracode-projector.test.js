@@ -453,6 +453,13 @@ test('a branch whose project cannot be found is withheld, and the log names no p
   assert.ok(await project({ thread: thread({}, { projectPath: undefined }) }))
 })
 
+test('a branch of a root with no project is captured like that root', async () => {
+  const untaggedRoot = async (/** @type {string} */ id) => (id === 'root' ? thread({ id: 'root' }, { projectPath: undefined }) : null)
+  const item = await project({ thread: branchThread('branch-4', 'root'), readThread: untaggedRoot })
+  assert.ok(item)
+  assert.equal(item.value.cwd, undefined)
+})
+
 test('an empty transcript is still an item, so a pruned thread reconciles its parts away', async () => {
   const item = await project({ messages: [] })
   assert.ok(item)
