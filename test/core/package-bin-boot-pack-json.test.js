@@ -2,10 +2,11 @@
 
 // The package_bin_boot smoke reads its file list from `npm pack --dry-run
 // --json`, whose shape changed in npm 12 (issue #3188). The two fixtures below
-// are the real outputs of `npm pack --dry-run --json --ignore-scripts` at
-// master 27d69edb, trimmed to three files: npm 11.3.0 printed the array, npm
-// 12.2.3 the object keyed by package name. The other entry fields are kept as
-// printed.
+// follow `npm pack --dry-run --json --ignore-scripts` at master 27d69edb: npm
+// 11.3.0 printed the array, npm 12.2.3 the object keyed by package name, and
+// both printed one entry with these field names. The id, name, version,
+// filename, bundled and file paths are the printed values, trimmed to three
+// files; the sizes, modes, checksums and entryCount are placeholders.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
