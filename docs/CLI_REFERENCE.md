@@ -1526,7 +1526,7 @@ Enables the Bitbucket collector and its graph dependency, runs the token
 sign-in below, and restarts a running service daemon after sign-in. `--email`
 is passed to the sign-in. Re-run the command to finish an interrupted
 connection. The capture scope remains the repositories seen in recorded AI
-sessions. This command needs the first release after HypAware 1.59.0.
+sessions. This command needs HypAware 1.60.0 or later.
 
 ### `hyp bitbucket login`
 
