@@ -12,6 +12,38 @@ const zstdDecompress = /** @type {((buf: Buffer, opts?: { maxOutputLength: numbe
 import { isSseHeaders, SseParser } from './sse.js'
 
 /**
+ * The first release on each supported Node line whose bundled Brotli
+ * decoder carries the CVE-2026-111497 fix (Node's October 2026 security
+ * release). The odd lines (23, 25) are end of life and got no fix.
+ */
+const BROTLI_PATCHED_FLOORS = Object.freeze({ 22: [22, 23, 4], 24: [24, 22, 1], 26: [26, 12, 1] })
+
+/**
+ * Is this Node's bundled Brotli decoder safe to hand untrusted input?
+ * Below a patched release a crafted stream can write out of bounds
+ * (CVE-2026-111497, actively exploited), and the gateway decodes bodies
+ * that come from upstreams and local clients. Lines after 26 shipped
+ * after the fix.
+ *
+ * @param {string} [version] a `process.versions.node` string
+ * @returns {boolean}
+ */
+export function brotliDecodeIsPatched(version = process.versions.node) {
+  const parts = version.split('.').map((part) => Number.parseInt(part, 10))
+  const major = parts[0]
+  if (major > 26) return true
+  const floor = /** @type {Record<number, number[]>} */ (BROTLI_PATCHED_FLOORS)[major]
+  if (!floor) return false
+  for (let i = 1; i < 3; i++) {
+    const have = parts[i] || 0
+    if (have !== floor[i]) return have > floor[i]
+  }
+  return true
+}
+
+const BROTLI_DECODE_PATCHED = brotliDecodeIsPatched()
+
+/**
  * Headers always redacted in stored rows. Operators can extend the set
  * per-config (see `compileConfig.redactHeaders`) but cannot shrink it
  * because every name below carries a credential or session token that
@@ -458,9 +490,11 @@ function looksLikeSse(body) {
  * @param {string | string[] | undefined} encodingHeader
  * @param {number} [limit]
  * @param {() => void} [onLimit]
+ * @param {boolean} [brotliPatched] false on a Node whose Brotli decoder is
+ *   unpatched: a `br` body is then kept raw, like an unknown codec
  * @returns {string}
  */
-function decodeBody(buf, encodingHeader, limit, onLimit) {
+export function decodeBody(buf, encodingHeader, limit, onLimit, brotliPatched = BROTLI_DECODE_PATCHED) {
   if (buf.byteLength === 0) return ''
   const encodings = parseEncodings(encodingHeader)
   if (encodings.length === 0) return buf.toString('utf8')
@@ -472,7 +506,7 @@ function decodeBody(buf, encodingHeader, limit, onLimit) {
     const enc = encodings[i]
     try {
       if (enc === 'gzip' || enc === 'x-gzip') current = gunzipSync(current, opts)
-      else if (enc === 'br') current = brotliDecompressSync(current, opts)
+      else if (enc === 'br' && brotliPatched) current = brotliDecompressSync(current, opts)
       else if (enc === 'deflate') current = inflateOrRaw(current, opts)
       else if (enc === 'zstd' && zstdDecompress) current = zstdDecompress(current, opts)
       else return current.toString('utf8') // unknown codec: stop, keep what we have
