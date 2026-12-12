@@ -135,6 +135,31 @@ its owner's email and host name, including revoked collectors and those of
 people who were removed from the organization. See
 [collectors and who owns them](TEAM_SETUP.md#collectors-and-who-owns-them).
 
+### Who in your organization can read synced sessions
+
+An organization admin picks a sharing setting on the dashboard's
+Configuration page:
+
+- **Share all** (the default): every member reads every synced session.
+- **Share org-owned**: members read sessions from repositories owned by a
+  GitHub account the organization has linked, plus their own. Sessions in
+  other repositories or outside any repository stay with the person who
+  uploaded them. Until the organization links a GitHub account, nothing
+  counts as org-owned.
+- **Share none**: members read only their own sessions.
+
+Admins and operators read every session under every setting. Narrowing the
+setting only changes who can read: every row is still synced and kept.
+HypAware checks each row's git remote on its own, so if a session moved from
+an org repository into a personal one, other members see only the part in
+the org repository. The narrower settings also limit Claude Code telemetry
+events to their uploader. The organization's graph stays visible to every
+member under every setting, and it shows details from every session, such as
+repository names, branch names, file paths, and session IDs. OpenTelemetry
+data, usage totals, and GitHub, Linear, and Bitbucket activity also stay
+visible to every member. The setting does not change who can read published
+reports and recommendations.
+
 Enrollment also enables [product telemetry](#product-telemetry) for the
 organization unless you saved a preference. It is separate from session recordings.
 
