@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { isPlainObject, parseMaybeJson, stringValue } from 'hypaware/core/util'
 import { anthropicConversationFields, anthropicMessageAttributes } from '../anthropic.js'
+import { matchKey } from '../transcripts.js'
 
 /**
  * @import { AiGatewayProjectedMessage, JsonObject } from '../../../../../hypaware-plugin-kernel-types.js'
@@ -372,6 +373,44 @@ export function spooledBodyGapMessages(spooled, ctx) {
   return spooled.kind === 'request'
     ? requestGapMessages(spooled, ctx.event)
     : responseGapMessages(spooled, ctx)
+}
+
+/**
+ * The match-keys of assistant text a response body carries only as a tool
+ * call's input, never as a text block of its own.
+ *
+ * Claude Code 2.1.332 emits an `assistant_response` event for text Claude
+ * sends through a tool (SendUserMessage, Cowork's message tool), and the API
+ * response holds that text only as the tool_use block's `input` (issue
+ * #3198). Such an event describes no text block, so it is not a reply: the
+ * tool call row already stores the text. A string that also appears as one of
+ * the body's text blocks is left out, so a real reply that repeats a tool's
+ * input is still a reply. Only top-level string inputs are read: the tool is
+ * not named, so no list of tool names has to keep up with the client.
+ *
+ * @ref LLP 0645#body-classifies-the-event [implements]: the one read of a
+ *   body beyond LLP 0252's gaps
+ * @param {SpooledClaudeBody} spooled
+ * @returns {Set<string>}
+ */
+export function toolRelayedTextKeys(spooled) {
+  /** @type {Set<string>} */
+  const keys = new Set()
+  if (spooled.kind !== 'response') return keys
+  const content = Array.isArray(spooled.body.content) ? spooled.body.content : []
+  for (const block of content) {
+    if (!isPlainObject(block) || block.type !== 'tool_use' || !isPlainObject(block.input)) continue
+    for (const value of Object.values(block.input)) {
+      if (typeof value === 'string' && value.length > 0) keys.add(matchKey('assistant', value))
+    }
+  }
+  if (keys.size === 0) return keys
+  for (const block of content) {
+    if (isPlainObject(block) && block.type === 'text' && typeof block.text === 'string') {
+      keys.delete(matchKey('assistant', block.text))
+    }
+  }
+  return keys
 }
 
 /**

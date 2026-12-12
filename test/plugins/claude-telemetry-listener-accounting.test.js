@@ -536,3 +536,53 @@ test('a malformed event.timestamp does not pin last_event_at', async () => {
     await listener.cleanup()
   }
 })
+
+// Claude Code 2.1.332 emits an `assistant_response` for text sent through a
+// tool (issue #3198), and the exporter can flush the response body and that
+// event in different POSTs. The listener has to carry what the body showed
+// across them, or the second POST stores the tool's input a second time as a
+// reply nobody wrote, and lets that phantom claim the turn's tokens and cost.
+// @ref LLP 0645#body-classifies-the-event [tests]: the body's verdict outlives one POST
+test('text relayed through a tool, with its body in an earlier POST, writes no reply row', async () => {
+  /** @type {any[]} */
+  const seen = []
+  const listener = await startListener({
+    recordProjectedExchange: async (projection) => {
+      seen.push(projection)
+      return { rowsWritten: projection.messages.length, rowsSkipped: 0 }
+    },
+  })
+  try {
+    await appendSessionContext(listener.stateFile, {
+      session_id: SESSION,
+      transcript_path: undefined,
+      git_branch: undefined,
+      cwd: listener.hypHome,
+      ts: '2026-08-17T19:30:00.000Z',
+    })
+    const relayed = 'Build finished: 12 tests passed.'
+    const bodyFile = path.join(listener.spoolDir, 'relay.response.json')
+    await fsp.writeFile(bodyFile, JSON.stringify({
+      id: 'msg_relay', role: 'assistant', model: 'claude-haiku-4-5-20251001', stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: 'toolu_relay', name: 'SendUserMessage', input: { message: relayed } }],
+      usage: { input_tokens: 73, output_tokens: 113 },
+    }), 'utf8')
+
+    const first = await listener.post(envelope([
+      record('api_request', { input_tokens: 73, output_tokens: 113, cost_usd: 0.0047732, request_id: REQUEST_ID }, '2026-08-17T19:30:31.000Z'),
+      record('api_response_body', { body_ref: bodyFile, request_id: REQUEST_ID }, '2026-08-17T19:30:31.005Z'),
+    ]))
+    assert.equal(first.status, 200)
+    const second = await listener.post(envelope([
+      record('assistant_response', { response: relayed, request_id: REQUEST_ID, 'message.uuid': ASSISTANT_UUID }, '2026-08-17T19:30:31.009Z'),
+    ]))
+    assert.equal(second.status, 200)
+
+    const messages = seen.flatMap((projection) => projection.messages)
+    assert.deepEqual(messages.map((m) => m.content?.[0]?.type ?? typeof m.content), ['tool_use'], 'one row: the tool call')
+    assert.equal(messages[0].attributes?.usage?.output_tokens, 113)
+    assert.equal(messages[0].attributes?.claude?.cost_usd, 0.0047732, 'the cost rides the tool call row')
+  } finally {
+    await listener.cleanup()
+  }
+})
