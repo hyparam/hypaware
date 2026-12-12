@@ -98,6 +98,42 @@ function parseObject(raw) {
 }
 
 /**
+ * The metadata key `@mastra/memory` (1.88.0, `branching/core-compat.ts`)
+ * writes on a `/branch` child with its parent thread's id. The child gets no
+ * `projectPath` of its own.
+ */
+const BRANCH_PARENT_KEY = '__mastra_thread_branch_parent'
+
+/** Most ancestors read to find a branch's `projectPath`. */
+const MAX_BRANCH_DEPTH = 64
+
+/**
+ * The nearest ancestor's `projectPath` for a branch thread. `''` when the
+ * branch traces to a root thread that has no `projectPath` either, so the
+ * branch is treated like that root. Undefined when the trace breaks (a
+ * missing parent, a cycle, the depth cap, or no reader).
+ *
+ * @param {JsonObject} metadata
+ * @param {((threadId: string) => Promise<MastraThreadRow | null>) | undefined} readThread
+ * @returns {Promise<string | undefined>}
+ */
+async function branchProjectPath(metadata, readThread) {
+  let parentId = stringValue(metadata[BRANCH_PARENT_KEY])
+  const seen = new Set()
+  while (readThread && parentId && !seen.has(parentId) && seen.size < MAX_BRANCH_DEPTH) {
+    seen.add(parentId)
+    const parent = await readThread(parentId)
+    if (!parent) return undefined
+    const parentMetadata = parseObject(parent.metadata)
+    const projectPath = stringValue(parentMetadata.projectPath)
+    if (projectPath) return projectPath
+    parentId = stringValue(parentMetadata[BRANCH_PARENT_KEY])
+    if (!parentId) return ''
+  }
+  return undefined
+}
+
+/**
  * A part's own epoch-ms `createdAt` as ISO 8601, else the row's.
  *
  * @param {JsonObject} part
@@ -264,8 +300,9 @@ function assistantParts(row, parts, counts) {
 /**
  * Project one whole Mastra Code thread into a ready-to-yield `BackfillItem`.
  * Returns `undefined` only when the thread's project is usage-policy
- * dropped; an empty transcript is still an item, so a thread whose messages
- * were pruned reconciles its parts away.
+ * dropped, or the thread is a branch whose project cannot be found through
+ * `readThread`; an empty transcript is still an item, so a thread whose
+ * messages were pruned reconciles its parts away.
  *
  * @ref LLP 0050 [implements]: capture-seam usage-policy skip over `projectPath` before any row is built.
  * @param {{
@@ -275,6 +312,7 @@ function assistantParts(row, parts, counts) {
  *   clientName?: string,
  *   deriveRepo?: (cwd: string | undefined) => Promise<{ git_remote?: string, repo_root?: string }>,
  *   resolver?: UsagePolicyResolver,
+ *   readThread?: (threadId: string) => Promise<MastraThreadRow | null>,
  *   localOnlyListPath?: string,
  *   log?: PluginLogger,
  *   skipped?: MastraSkipCounts,
@@ -294,7 +332,23 @@ export async function projectMastracodeThread(args) {
   } = args
 
   const metadata = parseObject(thread.metadata)
-  const projectPath = stringValue(metadata.projectPath)
+  let projectPath = stringValue(metadata.projectPath)
+  if (!projectPath && metadata[BRANCH_PARENT_KEY] !== undefined) {
+    // A branch inherits its parent's project, so the policy below sees it.
+    // One whose trace breaks is withheld like an ignored one, so a branch of
+    // an ignored directory is never captured. A branch of an untagged root
+    // is captured like that root.
+    projectPath = await branchProjectPath(metadata, args.readThread)
+    if (projectPath === undefined) {
+      log?.warn('plugin.mastracode.project_path_unresolved', {
+        component: 'mastracode',
+        operation: 'usage_policy_drop',
+        session_id: thread.id,
+        error_kind: 'project_path_unresolved',
+      })
+      return undefined
+    }
+  }
   if (projectPath) {
     const policy = resolver.resolve(projectPath)
     if (policy.class === 'ignore') {
