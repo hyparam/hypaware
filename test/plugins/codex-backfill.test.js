@@ -615,6 +615,79 @@ test('modern rollout projects into canonical ai_gateway_messages rows', async ()
   }
 })
 
+// Codex 0.169 replaced `turn_context.sandbox_policy` with `permission_profile`
+// and an optional `active_permission_profile` (#3197). Only the four labels
+// `sandbox_policy.type` carried may come out; anything else stays unset.
+test('a Codex 0.169+ permission profile fills permission_mode with a legacy sandbox label, or nothing', async () => {
+  const managed = (/** @type {unknown} */ id) => ({
+    type: 'managed',
+    file_system: { entries: [{ path: '/secret/profile-path', access: 'write' }] },
+    network: { enabled: false },
+    ...(id === undefined ? {} : { active: id }),
+  })
+  /** @param {Record<string, unknown>} profile */
+  const turn = (profile) => {
+    const { active, ...permission_profile } = profile
+    return {
+      turn_id: 't-1', cwd: '/work/repo', model: 'gpt-5.5', permission_profile,
+      ...(active === undefined ? {} : { active_permission_profile: active }),
+    }
+  }
+  /** @type {Array<[string, Array<Record<string, unknown>>, string | undefined]>} */
+  const cases = [
+    // Before 0.169: exactly today's value.
+    ['sandbox_policy only', [{ turn_id: 't-1', sandbox_policy: { type: 'workspace-write' } }], 'workspace-write'],
+    ['sandbox_policy wins over a profile', [{ turn_id: 't-1', sandbox_policy: { type: 'read-only' }, permission_profile: { type: 'disabled' } }], 'read-only'],
+    ['legacy sandbox string only', [{ turn_id: 't-1', sandbox: 'workspace-write' }], 'workspace-write'],
+    ['legacy sandbox string beside an unmapped profile', [{ ...turn(managed({ id: 'my-team-profile' })), sandbox: 'read-only' }], 'read-only'],
+    // Built-in active profile ids (inferred from the names).
+    ['managed :workspace', [turn(managed({ id: ':workspace' }))], 'workspace-write'],
+    ['managed :read-only', [turn(managed({ id: ':read-only' }))], 'read-only'],
+    ['managed :danger-full-access', [turn(managed({ id: ':danger-full-access' }))], 'danger-full-access'],
+    // Profile types Codex's own legacy label maps without file system entries.
+    ['disabled', [turn({ type: 'disabled' })], 'danger-full-access'],
+    ['external', [turn({ type: 'external', network: { enabled: true } })], 'external-sandbox'],
+    // Everything else stays unset, never a raw string.
+    ['managed, no active profile', [turn(managed(undefined))], undefined],
+    ['managed, user-defined id', [turn(managed({ id: 'my-team-profile' }))], undefined],
+    ['managed, user id extending a built-in', [turn(managed({ id: 'my-team-profile', extends: ':workspace' }))], undefined],
+    ['unknown type', [turn({ type: 'sandboxed' })], undefined],
+    ['unknown type, user-defined id', [turn({ type: 'sandboxed', active: { id: 'my-team-profile' } })], undefined],
+    ['missing type', [turn({})], undefined],
+    ['non-string type and id', [turn({ type: 7, active: { id: 42 } })], undefined],
+    ['active profile not an object', [turn(managed(':workspace'))], undefined],
+    ['profile not an object', [{ turn_id: 't-1', permission_profile: 'disabled', active_permission_profile: { id: 'x' } }], undefined],
+    ['empty-string id and type', [turn({ type: '', active: { id: '' } })], undefined],
+    // The first turn carrying a profile decides, as the first sandbox_policy does.
+    ['first profile turn decides', [turn(managed({ id: 'my-team-profile' })), turn(managed({ id: ':workspace' }))], undefined],
+    ['type and id come from the same turn', [turn({ type: 'disabled' }), turn(managed({ id: ':read-only' }))], 'danger-full-access'],
+  ]
+  for (const [name, turns, expected] of cases) {
+    const env = await stageEnv()
+    try {
+      const doc = { ...modernConversation('sess-profile'), turns }
+      await writeModernRollout(env, '2026/05/25/rollout-profile.jsonl', doc)
+      const provider = createCodexBackfillProvider({ homeDir: env.homeDir })
+      const { items } = await collect(provider.run(runContext().ctx))
+      assert.equal(items.length, 1, name)
+      const item = items[0]
+      assert.ok(item)
+      const exchange = value(item)
+      assert.equal(exchange.permission_mode, expected, name)
+      assert.equal(exchange.attributes.codex.sandbox, expected, name)
+      const rows = await materialize(item)
+      assert.ok(rows.length > 0, name)
+      for (const row of rows) assert.equal(row.permission_mode ?? undefined, expected, name)
+      // Nothing else from the profile is kept: no file system entry, no id.
+      const text = JSON.stringify([exchange, rows])
+      assert.ok(!text.includes('/secret/profile-path'), name)
+      assert.ok(!text.includes('my-team-profile'), name)
+    } finally {
+      await env.cleanup()
+    }
+  }
+})
+
 // @ref LLP 0050 [tests]: capture-seam drop for backfill: a session whose
 // recorded cwd is .hypignore-ignored is skipped before projecting or yielding
 // any row, so `hyp backfill` never re-imports sessions ignored live (R1).
