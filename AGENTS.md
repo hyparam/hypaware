@@ -286,15 +286,36 @@ to keep the first import small also caps every later recovery. Nothing is
 removed from disk, and widening or dropping the window lets the next sweep
 take the older history.
 
-<!-- neutral:llp-conventions -->
-## LLP conventions
+<!-- hypforge:llp-flow -->
+## LLP steps and status
 
-Design rationale lives in numbered **LLP** documents under `llp/`, driven by neutral.
+A feature goes through four steps, each with its own document: request, design,
+plan, build. A bug fix needs none of them unless it makes a real design choice.
 
-- **Immutable docs; change is a new request.** An Accepted/Active LLP is a
-  *record*, not a worksheet: do not edit what it decided or required. To change
-  intent, mint a **new request** (`rfc`/`spec`/`issue`) that `@ref`s what it
-  supersedes, and append a `Superseded-by:`/`Extended-by: LLP NNNN` forward-ref to
-  the applicable parts of the old doc. Trivial editorial fixes (typos, links,
-  forward-refs) are fine; Drafts are still editable.
-<!-- /neutral:llp-conventions -->
+- **A document leaves `Draft` before the next step builds on it.** Do not write
+  a design on a `Draft` request, a plan on a `Draft` design, or code from a
+  `Draft` plan. If the document you would build on says `Draft`, stop and ask
+  its owner.
+- **`Accepted` means the next step may start.** A new document starts `Draft`.
+  Its writer sets `Accepted` in the document's own PR, once it has passed its
+  review and before the PR merges.
+- **`Active` means built and merged.** The PR that lands the last of a plan's
+  code sets the request, design and plan to `Active`. A decision or spec
+  written during a fix becomes `Active` in the PR that merges the code citing
+  it.
+- **Six status words only:** `Draft`, `Review`, `Accepted`, `Active`,
+  `Superseded`, `Tombstoned`. No other word and no trailing note.
+- **The request is not written by whoever designs the answer.** In HypForge a
+  request writer writes the request, a designer the design and plan, and an
+  implementer the code. A different seat passes each step.
+- **Accepted and Active documents are records.** Do not edit what one decided
+  or required. To change intent, write a new document that `@ref`s what it
+  supersedes, and add a `Superseded-by:` or `Extended-by: LLP NNNN` line to
+  the old one. Typos, links, status changes and those forward lines are fine.
+- **CI checks the status rules.** `node scripts/check-llp-status.js` fails
+  when a status is not one of the six words, when a design or plan cites a
+  `Draft` document, or when anything outside `llp/` cites one. Documents that
+  were already wrong on 2026-12-09 are excused by
+  `scripts/llp-status-baseline.json`. That list only shrinks: correct the
+  document's status, never add a number to the list.
+<!-- /hypforge:llp-flow -->
