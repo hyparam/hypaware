@@ -394,6 +394,65 @@ test('an ignored project drops the thread before any row is built, and the log n
   assert.ok(!text.includes('Fixture thread'), 'the title is content')
 })
 
+/**
+ * A `/branch` child as `@mastra/memory` 1.88.0 writes it: lineage keys and
+ * no `projectPath`.
+ *
+ * @param {string} id
+ * @param {string} parentId
+ * @returns {MastraThreadRow}
+ */
+function branchThread(id, parentId) {
+  return thread({ id }, {
+    projectPath: undefined,
+    __mastra_thread_branch: { parentThreadId: parentId, branchPointMessageId: 'm-asst-1', state: 'ready' },
+    __mastra_thread_branch_parent: parentId,
+    __mastra_thread_branch_state: 'ready',
+  })
+}
+
+/**
+ * Reads a root thread in PROJECT_DIR and a branch of it; any other id is gone.
+ *
+ * @param {string} threadId
+ * @returns {Promise<MastraThreadRow | null>}
+ */
+async function readLineage(threadId) {
+  if (threadId === THREAD) return thread()
+  if (threadId === 'branch-1') return branchThread('branch-1', THREAD)
+  return null
+}
+
+test('a branch thread takes its ancestor project, so an ignored project drops its branches', async () => {
+  for (const child of [branchThread('branch-1', THREAD), branchThread('branch-2', 'branch-1')]) {
+    const kept = await project({ thread: child, readThread: readLineage })
+    assert.equal(kept.value.cwd, PROJECT_DIR)
+    assert.equal(kept.value.git_remote, 'https://fixture.invalid/repo.git')
+    const dropped = await project({ thread: child, readThread: readLineage, resolver: fakeResolver([PROJECT_DIR]) })
+    assert.equal(dropped, undefined)
+  }
+})
+
+test('a branch whose project cannot be found is withheld, and the log names no path', async () => {
+  /** @type {Array<[string, Record<string, unknown>]>} */
+  const logged = []
+  const log = /** @type {any} */ ({
+    info: (/** @type {string} */ name, /** @type {Record<string, unknown>} */ attrs) => logged.push([name, attrs]),
+    warn: (/** @type {string} */ name, /** @type {Record<string, unknown>} */ attrs) => logged.push([name, attrs]),
+  })
+  const orphan = branchThread('branch-3', 'gone')
+  assert.equal(await project({ thread: orphan, readThread: readLineage, log }), undefined)
+  assert.equal(await project({ thread: orphan, log }), undefined)
+  const cycle = async (/** @type {string} */ id) => branchThread(id, id === 'a' ? 'b' : 'a')
+  assert.equal(await project({ thread: branchThread('a', 'b'), readThread: cycle, log }), undefined)
+  assert.equal(logged.length, 3)
+  assert.equal(logged[0][0], 'plugin.mastracode.project_path_unresolved')
+  assert.equal(logged[0][1].session_id, 'branch-3')
+  assert.ok(!JSON.stringify(logged).includes(PROJECT_DIR))
+  // A thread that is not a branch keeps today's handling without a project.
+  assert.ok(await project({ thread: thread({}, { projectPath: undefined }) }))
+})
+
 test('an empty transcript is still an item, so a pruned thread reconciles its parts away', async () => {
   const item = await project({ messages: [] })
   assert.ok(item)

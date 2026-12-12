@@ -258,6 +258,7 @@ async function* runMastracodeBackfill(ctx, opts, resolver) {
           clientName: MASTRACODE_CLIENT_NAME,
           deriveRepo,
           resolver,
+          readThread: db.readThread.bind(db),
           log,
           skipped,
         })
