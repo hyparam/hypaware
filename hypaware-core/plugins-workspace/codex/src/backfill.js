@@ -810,6 +810,15 @@ async function* parseRolloutFile(filePath, window, ctx) {
         if (!context.sandbox_policy && isPlainObject(payload.sandbox_policy)) {
           context.sandbox_policy = { type: payload.sandbox_policy.type }
         }
+        // Codex 0.169+ writes `permission_profile` (and an optional
+        // `active_permission_profile`) instead of `sandbox_policy`. Keep only
+        // the profile's `type` and the active `id`, taken from the same turn,
+        // never its file system or network entries.
+        if (!context.permission_profile && isPlainObject(payload.permission_profile)) {
+          context.permission_profile = { type: stringValue(payload.permission_profile.type) }
+          const active = payload.active_permission_profile
+          context.active_permission_profile = { id: isPlainObject(active) ? stringValue(active.id) : undefined }
+        }
       }
       if (row.type === 'response_item') {
         if (isDeliveredAssistantEvidence(row.metadata, payload)) {
@@ -1105,7 +1114,11 @@ function buildSession(args) {
     gitCommit: git ? firstString(stringValue(git.commit_hash), stringValue(git.commit)) : undefined,
     gitBranch: git ? stringValue(git.branch) : undefined,
     gitDirty: git ? firstBool(boolValue(git.dirty), boolValue(git.is_dirty)) : undefined,
-    sandbox: firstString(sandboxPolicy ? stringValue(sandboxPolicy.type) : undefined, firstTurnString(turnPayloads, 'sandbox')),
+    sandbox: firstString(
+      sandboxPolicy ? stringValue(sandboxPolicy.type) : undefined,
+      permissionProfileLabel(turnPayloads),
+      firstTurnString(turnPayloads, 'sandbox'),
+    ),
     entrypoint: stringValue(metaPayload.originator),
     clientVersion: stringValue(metaPayload.cli_version),
     threadSource: stringValue(metaPayload.thread_source),
@@ -1435,6 +1448,46 @@ function firstTurnCwd(turns) {
     if (cwd) return cwd
   }
   return undefined
+}
+
+/**
+ * Built-in `active_permission_profile.id` values, mapped to the labels
+ * `sandbox_policy.type` used before Codex 0.169. Inferred from the id names
+ * and their doc comments; Codex has no function that maps these ids.
+ */
+const BUILT_IN_PROFILE_LABELS = new Map([
+  [':read-only', 'read-only'],
+  [':workspace', 'workspace-write'],
+  [':danger-full-access', 'danger-full-access'],
+])
+
+/**
+ * `permission_profile.type` values whose label does not depend on the
+ * profile's file system entries. Matches Codex's own
+ * `PermissionProfile::legacy_sandbox_policy_label`.
+ */
+const PROFILE_TYPE_LABELS = new Map([
+  ['disabled', 'danger-full-access'],
+  ['external', 'external-sandbox'],
+])
+
+/**
+ * The legacy sandbox label for a Codex 0.169+ turn: a built-in active profile
+ * id first, then the profile type. Anything else (a `managed` profile with a
+ * user-defined id or none, an unknown type) is undefined, so only a label
+ * `sandbox_policy.type` could also have produced reaches `permission_mode`.
+ *
+ * @param {Record<string, unknown>[]} turns
+ * @returns {string | undefined}
+ */
+function permissionProfileLabel(turns) {
+  const active = firstTurnObject(turns, 'active_permission_profile')
+  const id = active ? stringValue(active.id) : undefined
+  const fromId = id ? BUILT_IN_PROFILE_LABELS.get(id) : undefined
+  if (fromId) return fromId
+  const profile = firstTurnObject(turns, 'permission_profile')
+  const type = profile ? stringValue(profile.type) : undefined
+  return type ? PROFILE_TYPE_LABELS.get(type) : undefined
 }
 
 /** @param {Record<string, unknown>[]} turns @param {string} key */
