@@ -15,6 +15,7 @@ import {
   loadAgentMeta,
   loadTranscriptFile,
   walkTranscriptRoots,
+  withoutForkSpawnCopies,
   withToolUseResult,
   withTurnOrigin,
 } from './transcripts.js'
@@ -424,6 +425,8 @@ async function* runClaudeBackfill(args) {
       filesFailed += 1
       continue
     }
+    // A fork's transcript replays the call that spawned it; the parent's file holds the call (#3056).
+    entries = withoutForkSpawnCopies(entries, agentMeta)
 
     // Evidence rows such as `api-request-shape` carry no entrypoint, so read
     // the session's the way the entrypoint gate below does.
@@ -720,7 +723,7 @@ function groupBySession(entries) {
  *   entries: TranscriptEntry[],
  *   clientName: string,
  *   record: SessionContextRecord | undefined,
- *   agentMeta: Map<string, { tool_use_id: string }>,
+ *   agentMeta: Map<string, { tool_use_id: string, fork?: boolean }>,
  *   deriveRepo: (cwd: string | undefined) => Promise<{ git_remote?: string, repo_root?: string }>,
  *   usageCarrier?: 'first' | 'last',
  * }} args
@@ -820,7 +823,7 @@ export async function projectedExchangeFromEntries(args) {
  * timestamp the live wire capture recovers elsewhere.
  *
  * @param {TranscriptEntry} entry
- * @param {Map<string, { tool_use_id: string }>} agentMeta
+ * @param {Map<string, { tool_use_id: string, fork?: boolean }>} agentMeta
  * @param {boolean} stampUsage  fold attributes.usage onto this block (true only
  *   for the last block of an API message, so usage lands once per response)
  * @returns {AiGatewayProjectedMessage | undefined}

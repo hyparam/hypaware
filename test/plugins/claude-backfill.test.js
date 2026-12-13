@@ -12,6 +12,7 @@ import {
   aiGatewayBackfillMaterializer,
 } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
 import { createClaudeBackfillProvider } from '../../hypaware-core/plugins-workspace/claude/src/backfill.js'
+import { indexTranscriptEntries, loadTranscript } from '../../hypaware-core/plugins-workspace/claude/src/transcripts.js'
 import { appendSessionContext } from '../../hypaware-core/plugins-workspace/claude/src/session_context.js'
 import { projectOpenCodeSnapshot } from '../../hypaware-core/plugins-workspace/opencode/src/projector.js'
 import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
@@ -1174,6 +1175,86 @@ test('subagent rows carry the spawning tool call from the meta sidecar', async (
     assert.ok(mainRow, 'main-loop spawning tool_call row present')
     assert.equal(mainRow.agent_id, undefined)
     assert.equal(/** @type {any} */ (mainRow.attributes)?.claude?.spawned_by_tool_use_id, undefined)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+/**
+ * A session that spawns a fork subagent, laid out the way Claude Code writes
+ * one: the parent's spawning call and its result in the main transcript, and
+ * a fork transcript that opens with its own copy of both (new uuids,
+ * `isSidechain`, the fork's `agentId`, the parent's timestamps) before the
+ * fork's own work. The copied result line is `[tool_result, text]`.
+ *
+ * @param {{ homeDir: string }} env
+ */
+async function writeForkSession(env) {
+  const transcriptPath = await writeTranscript(env, 'repo-a', 'sess-fork', [
+    {
+      sessionId: 'sess-fork', uuid: 'p-call', parentUuid: null, type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_fork', name: 'Agent', input: { prompt: 'do it' } }] },
+      timestamp: '2026-05-20T10:00:00.000Z',
+    },
+    {
+      sessionId: 'sess-fork', uuid: 'p-result', parentUuid: 'p-call', type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fork', content: 'the fork finished' }] },
+      timestamp: '2026-05-20T10:00:00.006Z',
+    },
+  ])
+  await writeSubagent(env, 'repo-a', 'sess-fork', 'afork1', [
+    {
+      sessionId: 'sess-fork', uuid: 'f-call', parentUuid: null, type: 'assistant', isSidechain: true, agentId: 'afork1',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_fork', name: 'Agent', input: { prompt: 'do it' } }] },
+      timestamp: '2026-05-20T10:00:00.000Z',
+    },
+    {
+      sessionId: 'sess-fork', uuid: 'f-result', parentUuid: 'f-call', type: 'user', isSidechain: true, agentId: 'afork1',
+      message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'toolu_fork', content: 'fork started' },
+        { type: 'text', text: 'You are a worker fork.' },
+      ] },
+      timestamp: '2026-05-20T10:00:00.002Z',
+    },
+    {
+      sessionId: 'sess-fork', uuid: 'f-work', parentUuid: 'f-result', type: 'assistant', isSidechain: true, agentId: 'afork1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'working on it' }] },
+      timestamp: '2026-05-20T10:00:01.000Z',
+    },
+  ], { agentType: 'fork', isFork: true, description: 'Do it', toolUseId: 'toolu_fork' })
+  return transcriptPath
+}
+
+test('a fork subagent\'s copy of its spawning call is not stored a second time (#3056)', async () => {
+  const env = await stageEnv()
+  try {
+    await writeForkSession(env)
+    const provider = createClaudeBackfillProvider({ homeDir: env.homeDir, stateFile: env.stateFile })
+    const items = await collectItems(provider.run(runContext().ctx))
+    const rows = (await Promise.all(items.map(materialize))).flat()
+
+    // One call and one result, both the parent's lines.
+    const spawnRows = rows.filter((r) => r.tool_call_id === 'toolu_fork')
+    assert.deepEqual(spawnRows.map((r) => r.part_id).sort(), ['p-call#0', 'p-result#0'])
+    // The fork's own text keeps the part id its position gave it before.
+    const forkText = rows.find((r) => r.message_id === 'f-result')
+    assert.equal(forkText?.part_id, 'f-result#1')
+    assert.equal(rows.filter((r) => r.message_id === 'f-result').length, 1)
+    // The fork's own work is untouched.
+    assert.ok(rows.some((r) => r.part_id === 'f-work#0'))
+    assert.equal(rows.some((r) => r.message_id === 'f-call'), false)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('the tool-id index hands a lookup the parent\'s spawning lines, not the fork\'s copies (#3056)', async () => {
+  const env = await stageEnv()
+  try {
+    const transcriptPath = await writeForkSession(env)
+    const index = indexTranscriptEntries(await loadTranscript({ transcriptPath, projectsDir: path.join(env.homeDir, '.claude', 'projects'), sessionId: 'sess-fork' }))
+    assert.equal(index.byToolCallId.get('toolu_fork')?.provider_uuid, 'p-call')
+    assert.equal(index.byToolUseId.get('toolu_fork')?.provider_uuid, 'p-result')
   } finally {
     await env.cleanup()
   }
