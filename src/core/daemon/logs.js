@@ -5,6 +5,9 @@ import fsp from 'node:fs/promises'
 
 import { daemonLogDir, daemonLogPath } from '../runtime/paths.js'
 
+/** How long a failed daemon log waits before the next line tries to reopen it. */
+const REOPEN_INTERVAL_MS = 60_000
+
 /**
  * Persist rare CLI/policy transitions in the same local log as daemon events.
  * Callers supply only curated scalar fields, never credentials or payloads.
@@ -44,14 +47,83 @@ export function openDaemonLog({ stateRoot, runId, mode }) {
   const dir = daemonLogDir(stateRoot)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const logPath = daemonLogPath(stateRoot)
-  const stream = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 })
   // A failed write (a full disk, a detached device) does not throw from
   // `stream.write`: the stream reports it later as an 'error' event and
   // destroys itself. With no listener that event ends the process (#3071),
-  // so one stands for the stream's whole life. A destroyed stream writes
-  // nothing more, so later lines are dropped rather than written.
-  let failed = false
-  stream.on('error', () => { failed = true })
+  // so each stream holds one for its whole life. While the log is down,
+  // lines are counted and dropped. The next line at least
+  // REOPEN_INTERVAL_MS after the failure or the last attempt opens a new
+  // stream and writes one error-level `daemon.log_resumed` line naming the
+  // count and when the failure began, so `hyp status` counts the gap
+  // (#3207). No timer: a log nobody writes to is not reopened.
+  let down = false
+  let closed = false
+  let dropped = 0
+  let failedAtMs = 0
+  /** @type {string | null} */
+  let failureCode = null
+  let lastAttemptMs = 0
+
+  /** @param {Error | null | undefined} error */
+  function markFailed(error) {
+    down = true
+    if (failedAtMs === 0) {
+      failedAtMs = Date.now()
+      const code = /** @type {NodeJS.ErrnoException | null | undefined} */ (error)?.code
+      failureCode = typeof code === 'string' ? code : null
+    }
+  }
+
+  // One shared callback, so a written line allocates nothing extra. A line
+  // the stream could not write, buffered lines included, reaches it with an
+  // error and is counted.
+  /** @param {Error | null | undefined} error */
+  function lineWritten(error) {
+    if (!error) return
+    dropped += 1
+    markFailed(error)
+  }
+
+  function open() {
+    const opened = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 })
+    opened.on('error', (error) => { if (opened === stream) markFailed(error) })
+    return opened
+  }
+  let stream = open()
+
+  /** @param {Record<string, unknown>} record @param {(error?: Error | null) => void} callback */
+  function write(record, callback) {
+    try {
+      stream.write(JSON.stringify(record) + '\n', callback)
+    } catch {
+      // best-effort. Daemon must not crash because the log device is
+      // full or detached.
+    }
+  }
+
+  /** @param {number} now */
+  function reopen(now) {
+    lastAttemptMs = now
+    stream = open()
+    down = false
+    const reported = dropped
+    write({
+      ts: new Date(now).toISOString(),
+      level: 'error',
+      event: 'daemon.log_resumed',
+      pid: process.pid,
+      dev_run_id: runId,
+      mode,
+      dropped_lines: reported,
+      failed_at: new Date(failedAtMs).toISOString(),
+      error_code: failureCode,
+    }, (error) => {
+      if (error) return markFailed(error)
+      dropped -= reported
+      failedAtMs = 0
+      failureCode = null
+    })
+  }
 
   /**
    * @param {'info'|'warn'|'error'} level
@@ -59,8 +131,16 @@ export function openDaemonLog({ stateRoot, runId, mode }) {
    * @param {Record<string, unknown>} [fields]
    */
   function emit(level, event, fields) {
-    if (failed) return
-    const record = {
+    if (closed) return
+    if (down) {
+      const now = Date.now()
+      if (now - Math.max(failedAtMs, lastAttemptMs) < REOPEN_INTERVAL_MS) {
+        dropped += 1
+        return
+      }
+      reopen(now)
+    }
+    write({
       ts: new Date().toISOString(),
       level,
       event,
@@ -68,13 +148,7 @@ export function openDaemonLog({ stateRoot, runId, mode }) {
       dev_run_id: runId,
       mode,
       ...(fields ?? {}),
-    }
-    try {
-      stream.write(JSON.stringify(record) + '\n')
-    } catch {
-      // best-effort. Daemon must not crash because the log device is
-      // full or detached.
-    }
+    }, lineWritten)
   }
 
   return {
@@ -89,6 +163,10 @@ export function openDaemonLog({ stateRoot, runId, mode }) {
       // lost to a half-flushed buffer. Under load, `stream.end()` alone
       // returns before the writes land, which intermittently dropped the
       // `daemon.degraded` line the #138 regression reads back.
+      // Close never reopens: shutdown does not wait on a device that failed.
+      // It ends whichever stream is current, a reopened one included, so a
+      // resume line already handed to it is flushed or fails like any line.
+      closed = true
       return new Promise((resolve) => {
         try {
           stream.once('error', () => resolve())
