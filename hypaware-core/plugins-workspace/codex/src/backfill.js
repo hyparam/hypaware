@@ -146,6 +146,10 @@ export function createCodexBackfillProvider(opts) {
   // capped at MAX_READ_FAILURES.
   /** @type {Map<string, string>} */
   const readFailures = new Map()
+  // The title revision each thread was last captured under, by thread id
+  // (#3068). Pruned to the threads the title sources still list.
+  /** @type {Map<string, { name: string, revision: string }>} */
+  const titleRevisions = new Map()
   // One `.hypignore` resolver per backfill run, holding its per-cwd cache for
   // the whole scan (LLP 0049 R6).
   // @ref LLP 0103 [implements]: the machine-local list is the resolver's second
@@ -206,7 +210,7 @@ export function createCodexBackfillProvider(opts) {
         }
       }
       yield* runCodexBackfill({
-        ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures,
+        ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures, titleRevisions,
         ignoredSessions: opts.ignoredSessions,
         ...(ctx.sweep && sweepFloorMs !== undefined ? { floorMs: sweepFloorMs } : {}),
       })
@@ -292,6 +296,7 @@ function defaultUnsupportedLocations(homeDir, gatewayCapture = false) {
  *   fingerprints: Map<string, { ino: number, size: number, mtimeMs: number, threadIds?: string[], titleRevision?: string }>,
  *   deferrals: Map<string, number>,
  *   readFailures: Map<string, string>,
+ *   titleRevisions: Map<string, { name: string, revision: string }>,
  *   floorMs?: number,
  * }} args
  * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
@@ -319,8 +324,11 @@ async function* runCodexBackfill(args) {
       error_kind: 'title_database_unavailable',
     })
   }
+  for (const id of args.titleRevisions.keys()) if (!titles.has(id)) args.titleRevisions.delete(id)
+  // A file is re-read for its title only when a thread's name changes: Codex
+  // moves `updated_at` on ordinary thread activity (#3068).
   const titleRevision = (/** @type {string[] | undefined} */ ids) =>
-    JSON.stringify((ids ?? []).map(id => titles.get(id) ?? null))
+    JSON.stringify((ids ?? []).map(id => titles.get(id)?.title ?? null))
   const window = resolveWindow(ctx)
   if (args.floorMs !== undefined && (window.sinceMs === undefined || window.sinceMs < args.floorMs)) {
     window.sinceMs = args.floorMs
@@ -455,7 +463,9 @@ async function* runCodexBackfill(args) {
         })
         if (!exchange) continue
         const title = titles.get(session.threadId)
-        const titleCaptured = title && parsed.final ? captureSessionTitle(exchange, title.title, { updatedAt: title.updatedAt }) : false
+        const titleCaptured = title && parsed.final
+          ? captureSessionTitle(exchange, title.title, { updatedAt: title.updatedAt, revision: codexTitleRevision(args.titleRevisions, session.threadId, title) })
+          : false
 
         if (!projectedThreads.has(session.threadId)) sessionsProjected += 1
         projectedThreads.add(session.threadId)
@@ -1470,6 +1480,29 @@ const PROFILE_TYPE_LABELS = new Map([
   ['disabled', 'danger-full-access'],
   ['external', 'external-sandbox'],
 ])
+
+/**
+ * The title revision a Codex thread's name is captured under (#3068). Codex
+ * moves `threads.updated_at` on ordinary thread activity, so it is not a
+ * title revision: keyed on it, one unrenamed thread wrote thousands of
+ * identical title rows. The revision is the name. A change of name seen by
+ * this process (a rename, or a rename back to an earlier name) is stamped
+ * with the time it was seen, so it gets its own row and the newest name wins
+ * by update time; activity under an unchanged name reuses the revision and
+ * the row deduplicates. A process that starts fresh begins at the bare name.
+ * @ref LLP 0556#updates [implements]: for Codex a title revision is a change of name, not a new updated_at
+ * @param {Map<string, { name: string, revision: string }>} revisions
+ * @param {string} threadId
+ * @param {{ title: string, updatedAt: string }} title
+ * @returns {string}
+ */
+function codexTitleRevision(revisions, threadId, title) {
+  const held = revisions.get(threadId)
+  if (held?.name === title.title) return held.revision
+  const revision = held ? `${title.title}\0${title.updatedAt}` : title.title
+  revisions.set(threadId, { name: title.title, revision })
+  return revision
+}
 
 /**
  * The legacy sandbox label for a Codex 0.169+ turn: a built-in active profile
