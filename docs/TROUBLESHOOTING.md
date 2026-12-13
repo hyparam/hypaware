@@ -500,10 +500,16 @@ With the default `HYP_HOME`, start with the structured log at
 its own `~/.hyp/hypaware/processing/logs/daemon.log`. Use the paths reported for
 your installation if you configured another home.
 
-If the disk filled up while the daemon was running, either `daemon.log` can
-stop at its last line and stay there after space is free again, until the
-daemon restarts. `hyp status` counts no errors from that gap. Once space is
-free, run `hyp daemon restart` so both logs are written again.
+If a write to either `daemon.log` fails while the daemon is running, for
+example because the disk filled up, that log skips lines until a write can
+succeed again. Once space is free, the next line it writes reopens it, if at
+least a minute has passed since the failure or the last attempt. It first
+writes one `daemon.log_resumed` error line with the number of lines dropped
+and when the failure began, so `hyp status` counts the gap as a recent error.
+A quiet daemon can go an hour or more without writing a line, so that line,
+and the count in `hyp status`, can come that much later. `hyp daemon restart`
+reopens both logs at once, but then nothing records the gap. The dropped lines
+are not recovered either way.
 
 Commands you run, such as `hyp setup` and `hyp backfill`, log to `cli.log` in
 the same directory as `daemon.log`. During a long history import it gets a
