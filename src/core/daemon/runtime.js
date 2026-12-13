@@ -1254,7 +1254,11 @@ export async function runDaemon(opts = {}) {
       // (and with it shutdown, which awaits it) covers a delete in progress.
       // It runs after `maintainCache`, never instead of it, and a
       // maintenance failure above does not cost the day's retention pass.
-      if (Date.now() - retentionRanAtMs >= retentionPassMinIntervalMs) {
+      // Not started once shutdown has begun: a restart's forced exit can cut
+      // this wait short (issue #3167), and an eviction's directory removal is
+      // the one step here that does not publish atomically. The stamp does
+      // not advance, so the next daemon's first tick runs the pass.
+      if (!shutdownInFlight && Date.now() - retentionRanAtMs >= retentionPassMinIntervalMs) {
         await withSpan(
           'retention.tick',
           {
@@ -1371,9 +1375,6 @@ export async function runDaemon(opts = {}) {
     driver.stop()
     bookkeepingRequested = false
     const sinksClosing = closeAllSinks({ runtime: boot.runtime, fileLog })
-    if (maintenanceInFlight) {
-      await maintenanceInFlight
-    }
     // Let any in-flight reconcile pass finish so the daemon never exits
     // mid-import. Abandoning a pass would orphan the spawned `hyp backfill`
     // child and interrupt the marker write.
@@ -1391,7 +1392,14 @@ export async function runDaemon(opts = {}) {
     // `server.close()` open and not the reconcile pass the line above
     // deliberately waits for: `hyp backfill` is a multi-minute import by
     // design, and forcing an exit through it is the orphaned child and
-    // lost marker that settle exists to prevent.
+    // lost marker that settle exists to prevent. The maintenance pass is
+    // awaited inside the deadline, not ahead of it: one partition's
+    // compaction can run for many minutes (issue #3167 saw a self-update
+    // restart wait six). A pass cut short there is on the footing a crash
+    // or the gateway's own stop deadline already puts it on: its commits and
+    // cursor writes publish atomically, and a staged write it leaves is
+    // reclaimed by a later sweep. No retention delete starts once shutdown
+    // has begun (`runMaintenance`).
     // @ref LLP 0365#restart-exit-is-bounded [implements]: a restart shutdown that overruns is exited by force so the supervisor relaunches
     //
     // Cleared once the shutdown reaches its end below. `unref` keeps it
@@ -1405,11 +1413,17 @@ export async function runDaemon(opts = {}) {
     if (reason === 'restart' && supervised) {
       forcedExit = setTimeout(() => {
         try {
-          fileLog.error('daemon.restart_exit_forced', { after_ms: RESTART_EXIT_DEADLINE_MS })
+          fileLog.error('daemon.restart_exit_forced', {
+            after_ms: RESTART_EXIT_DEADLINE_MS,
+            maintenance_in_flight: maintenanceInFlight !== null,
+          })
         } catch { /* the log may already be closed */ }
         process.exit(DAEMON_RESTART_EXIT_CODE)
       }, RESTART_EXIT_DEADLINE_MS)
       forcedExit.unref()
+    }
+    if (maintenanceInFlight) {
+      await maintenanceInFlight
     }
     await Promise.all([driver.drain(), bookkeepingInFlight])
     // Last chance to capture accruing source details: the sources are still

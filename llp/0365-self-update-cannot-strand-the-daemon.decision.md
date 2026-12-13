@@ -172,6 +172,19 @@ existing shutdown order exists to prevent. Everything the wedge is about
 (a client stream holding a source's `server.close()` open) happens after
 the settle and is inside the deadline.
 
+An in-flight cache maintenance pass is awaited inside the deadline too
+(issue #3167). One partition's compaction can run for many minutes, and a
+self-update restart once waited six for one. Unlike the reconcile pass, no
+row is lost by cutting it short: its commits and cursor writes publish
+atomically, and a staged write it leaves is reclaimed by a later sweep. At
+worst the layout waits: an in-place merge committed without its cursor write
+can be read next tick as a foreign sorted replace (LLP 0207#foreign-replace)
+and re-baselined until the partition grows again. That is the footing
+a crash, or the gateway's own stop deadline on every other stop, already
+puts a pass on. A retention pass is not started once shutdown has begun; one
+already running when the stop arrives is awaited inside the deadline like the
+rest of the pass.
+
 <a id="rollback-after-failed-boots"></a>
 ## Repeated failed boots on an installed version roll it back
 
