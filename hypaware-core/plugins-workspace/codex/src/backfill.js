@@ -147,7 +147,8 @@ export function createCodexBackfillProvider(opts) {
   /** @type {Map<string, string>} */
   const readFailures = new Map()
   // The title revision each thread was last captured under, by thread id
-  // (#3068). Pruned to the threads the title sources still list.
+  // (#3068). Pruned to the threads the title sources still list, after a
+  // scan that read both.
   /** @type {Map<string, { name: string, revision: string }>} */
   const titleRevisions = new Map()
   // One `.hypignore` resolver per backfill run, holding its per-cwd cache for
@@ -306,8 +307,12 @@ async function* runCodexBackfill(args) {
   refreshSessionIgnores(args.ignoredSessions)
   const log = ctx.log
   let titles = new Map()
+  // A source that could not be read leaves `titles` partial: the per-thread
+  // title revisions are then kept, not pruned, so a rename back is still seen.
+  let titlesComplete = true
   try { titles = await readCodexSessionTitles(path.join(codexHome, 'session_index.jsonl')) }
   catch {
+    titlesComplete = false
     log.warn('codex.backfill.title_index_unavailable', {
       component: COMPONENT, operation: 'backfill.titles', status: 'partial',
       error_kind: 'title_index_unavailable',
@@ -319,12 +324,13 @@ async function* runCodexBackfill(args) {
       if (!prior || title.updatedAt >= prior.updatedAt) titles.set(id, title)
     }
   } catch {
+    titlesComplete = false
     log.warn('codex.backfill.title_database_unavailable', {
       component: COMPONENT, operation: 'backfill.titles', status: 'partial',
       error_kind: 'title_database_unavailable',
     })
   }
-  for (const id of args.titleRevisions.keys()) if (!titles.has(id)) args.titleRevisions.delete(id)
+  if (titlesComplete) for (const id of args.titleRevisions.keys()) if (!titles.has(id)) args.titleRevisions.delete(id)
   // A file is re-read for its title only when a thread's name changes: Codex
   // moves `updated_at` on ordinary thread activity (#3068).
   const titleRevision = (/** @type {string[] | undefined} */ ids) =>
