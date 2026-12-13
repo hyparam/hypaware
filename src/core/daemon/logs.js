@@ -45,6 +45,13 @@ export function openDaemonLog({ stateRoot, runId, mode }) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const logPath = daemonLogPath(stateRoot)
   const stream = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 })
+  // A failed write (a full disk, a detached device) does not throw from
+  // `stream.write`: the stream reports it later as an 'error' event and
+  // destroys itself. With no listener that event ends the process (#3071),
+  // so one stands for the stream's whole life. A destroyed stream writes
+  // nothing more, so later lines are dropped rather than written.
+  let failed = false
+  stream.on('error', () => { failed = true })
 
   /**
    * @param {'info'|'warn'|'error'} level
@@ -52,6 +59,7 @@ export function openDaemonLog({ stateRoot, runId, mode }) {
    * @param {Record<string, unknown>} [fields]
    */
   function emit(level, event, fields) {
+    if (failed) return
     const record = {
       ts: new Date().toISOString(),
       level,
