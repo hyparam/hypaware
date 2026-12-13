@@ -93,14 +93,22 @@ export function createCaptureSender(opts) {
       if (size <= FRAME_BYTES && active.size < MAX_CAPTURES && send({ op: 'start', id: this.id, init: safeInit, ts: this.tsStartMs }, size)) {
         this.accepted = true
         active.add(this)
+        // @ref LLP 0038#capture-transport-and-privacy [implements]: expire even silent captures without closing the provider stream
+        this.expiry = setTimeout(() => this.abandon(), CAPTURE_TIMEOUT_MS)
+        this.expiry.unref()
       } else { observeCapture?.(init.upstream, !ready || !opts.getChild()?.connected ? 'processor_unavailable' : 'capture_limit', this.id); reportDrop() }
+    }
+
+    releaseSlot() {
+      clearTimeout(this.expiry)
+      this.accepted = false
+      active.delete(this)
     }
 
     /** @param {AiGatewayCaptureReason} [reason] */
     abandon(reason = 'capture_limit') {
       if (!this.accepted) return
-      this.accepted = false
-      active.delete(this)
+      this.releaseSlot()
       if (!send({ op: 'cancel', id: this.id }, 128)) cancellations.add(this.id)
       observeCapture?.(this.upstream, reason, this.id)
       if (reason !== 'stale_generation') reportDrop()
@@ -144,11 +152,10 @@ export function createCaptureSender(opts) {
     cancellations.clear()
     pendingBytes = 0
     for (const exchange of active) {
-      exchange.accepted = false
+      exchange.releaseSlot()
       observeCapture?.(exchange.upstream, 'processor_unavailable', exchange.id)
       reportDrop()
     }
-    active.clear()
   }
 
   return {
@@ -232,8 +239,7 @@ export function createCaptureSender(opts) {
           if (size > FRAME_BYTES || !send({ op: 'end', id: remote.id, ignored: ids, error: remote.error }, size)) remote.abandon()
         }
       }
-      active.delete(remote)
-      remote.accepted = false
+      remote.releaseSlot()
       remote.finished = true
       remote._resolveFinished()
     },

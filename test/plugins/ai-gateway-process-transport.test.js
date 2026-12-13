@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
 import assert from 'node:assert/strict'
-import { createCaptureReceiver, createCaptureSender, PENDING_BYTES } from '../../hypaware-core/plugins-workspace/ai-gateway/src/process_transport.js'
+import { createCaptureReceiver, createCaptureSender, MAX_CAPTURES, PENDING_BYTES } from '../../hypaware-core/plugins-workspace/ai-gateway/src/process_transport.js'
 
 /** @import { ChildProcess } from 'node:child_process' */
 
@@ -23,6 +23,30 @@ function fixture() {
   const init = { upstream: 'test', provider: 'openai', method: 'POST', path: '/v1/chat/completions', requestHeaders: { authorization: 'private-key', 'x-extra-secret': 'private-extra' } }
   return { sender, child, frames, warnings, init }
 }
+
+test('silent streams release every gateway recording slot without waiting for another chunk', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const { sender, init, frames } = fixture()
+  sender.message({ type: 'gateway.capture_ready' })
+  const stalled = Array.from({ length: MAX_CAPTURES }, () => sender.recorder.startExchange(init))
+  t.mock.timers.tick(30 * 60 * 1000 - 1)
+  assert.equal(sender.snapshot().capture_active, MAX_CAPTURES)
+  t.mock.timers.tick(1)
+  assert.equal(sender.snapshot().capture_active, 0)
+  assert.equal(sender.snapshot().capture_dropped, MAX_CAPTURES)
+  assert.deepEqual(frames.slice(MAX_CAPTURES).map(frame => /** @type {any} */ (frame).op), stalled.map(() => 'cancel'))
+
+  const next = sender.recorder.startExchange(init)
+  const before = frames.length
+  for (const old of stalled) {
+    old.appendResponseChunk(Buffer.from('late'))
+    sender.finish(old, new Set())
+  }
+  assert.equal(frames.length, before)
+  assert.equal(sender.snapshot().capture_active, 1)
+  sender.finish(next, new Set())
+  assert.equal(/** @type {any} */ (frames.at(-1)).op, 'end')
+})
 
 test('a dead or stalled processor cannot accumulate unbounded gateway capture copies', () => {
   const { sender, init, frames, warnings } = fixture()
