@@ -217,3 +217,42 @@ test('resolveProjectionMaxHeapBytes defaults to 3 GiB and never returns 0', () =
     else process.env[KNOB] = prev
   }
 })
+
+test('dedup yields during the committed scan and appends only fresh rows in source order', async t => {
+  let clock = 0
+  let resumed = false
+  t.mock.method(performance, 'now', () => clock)
+  const committed = Array.from({ length: 1024 }, () => ({ node_id: 'n-old' }))
+  // Cross a slice boundary after the scan starts, without a wall-clock race.
+  committed[0] = {
+    get node_id() {
+      clock += 100
+      setImmediate(() => { resumed = true })
+      return 'unrelated'
+    },
+  }
+  /** @type {any} */
+  const execute = async ({ query }) => {
+    if (query === 'SELECT id FROM src_table') return { rows: [{ id: 'z' }, { id: 'old' }, { id: 'a' }] }
+    if (query === 'SELECT a, b FROM src_table') return { rows: [{ a: 'x', b: 'y' }] }
+    if (query === 'SELECT node_id FROM node') return { rows: committed }
+    assert.equal(query, 'SELECT edge_id FROM edge')
+    assert.ok(resumed, 'another task ran before node dedup finished')
+    return { rows: [{ edge_id: 'e-x-y' }] }
+  }
+  /** @type {string[][]} */
+  const writes = []
+  /** @type {any} */
+  const storage = {
+    cacheTablePath: dataset => dataset,
+    appendRows: async (_path, _columns, rows) => writes.push(rows.map(row => row.node_id)),
+  }
+  const result = await projectGraph({
+    query: /** @type {any} */ ({}),
+    storage,
+    contracts: [probeContract()],
+    __executeSql: execute,
+  })
+  assert.deepEqual(writes, [['n-z', 'n-a']])
+  assert.deepEqual(result, { nodes: 3, edges: 1, nodesWritten: 2, edgesWritten: 0 })
+})
