@@ -106,7 +106,7 @@ export function createTranscriptLoader(opts) {
   async function readCachedFile(filePath, out) {
     let state = files.get(filePath)
     if (!state) {
-      state = { ino: -1, size: 0, mtimeMs: 0, consumed: 0, entries: [], tail: [], lastUsedMs: 0, chain: Promise.resolve() }
+      state = { ino: -1n, size: 0, mtimeNs: 0n, consumed: 0, entries: [], tail: [], lastUsedMs: 0, chain: Promise.resolve() }
       files.set(filePath, state)
     }
     // The proxy fires exchange finalizations without awaiting, so two
@@ -131,7 +131,8 @@ export function createTranscriptLoader(opts) {
   async function advance(filePath, state) {
     let stat
     try {
-      stat = await fsp.stat(filePath)
+      // Distinct Windows file IDs can round to the same JavaScript number.
+      stat = await fsp.stat(filePath, { bigint: true })
     } catch {
       // Missing/unreadable: forget it, and drop what we had parsed, so
       // this load yields nothing for the file just like the uncached
@@ -142,10 +143,11 @@ export function createTranscriptLoader(opts) {
       files.delete(filePath)
       return
     }
-    const fresh = stat.ino === state.ino && stat.size === state.size && stat.mtimeMs === state.mtimeMs
+    const size = Number(stat.size)
+    const fresh = stat.ino === state.ino && size === state.size && stat.mtimeNs === state.mtimeNs
     if (fresh) return
-    const appendOnly = stat.ino === state.ino && stat.size > state.size
-    if (!appendOnly && !(stat.ino === state.ino && stat.size === state.size)) {
+    const appendOnly = stat.ino === state.ino && size > state.size
+    if (!appendOnly && !(stat.ino === state.ino && size === state.size)) {
       // Rotated, truncated, or first sight: start over from byte zero.
       state.ino = stat.ino
       state.consumed = 0
@@ -156,27 +158,27 @@ export function createTranscriptLoader(opts) {
       state.entries = []
     }
     state.tail = []
-    const toParse = stat.size - state.consumed
+    const toParse = size - state.consumed
     const parsed = toParse >= COLD_PARSE_GATE_BYTES
-      ? await coldGate(() => parseAppended(filePath, state, stat.size))
-      : await parseAppended(filePath, state, stat.size)
+      ? await coldGate(() => parseAppended(filePath, state, size))
+      : await parseAppended(filePath, state, size)
     if (!parsed.ok) {
       // A short read must not look like a complete one: leaving the
       // witnesses at the observed stat would make the next load call
       // the file `fresh` and never revisit the bytes we failed to read.
       // Poisoning them forces the reset branch (and a from-zero
       // re-read) next time, which is the pre-cache behavior.
-      state.ino = -1
+      state.ino = -1n
       state.size = -1
-      state.mtimeMs = -1
+      state.mtimeNs = -1n
       return
     }
     // A complete JSON value that has not been newline-terminated yet is
     // returned but never consumed: the next load re-derives it, or
     // consumes it for real once its newline lands.
     state.tail = parseTail(parsed.rest)
-    state.size = stat.size
-    state.mtimeMs = stat.mtimeMs
+    state.size = size
+    state.mtimeNs = stat.mtimeNs
     state.ino = stat.ino
   }
 
