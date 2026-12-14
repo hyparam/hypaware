@@ -62,7 +62,7 @@ function fakeNpmRunner() {
   const calls = []
   const runner = async (cmd, args) => {
     calls.push({ cmd, args })
-    if (args.join(' ') === 'config get prefix') {
+    if (args.join(' ') === 'prefix -g') {
       return { exitCode: 0, stdout: `${GLOBAL_PREFIX}\n`, stderr: '' }
     }
     return { exitCode: 0, stdout: '', stderr: '' }

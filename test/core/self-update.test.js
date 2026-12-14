@@ -372,7 +372,7 @@ function globalPackageRoot(prefix) {
 
 /**
  * Build a fake global install under this host's npm global layout,
- * with a package.json, plus a runner whose `npm config get prefix`
+ * with a package.json, plus a runner whose `npm prefix -g`
  * answers with that prefix and whose install succeeds.
  *
  * @param {string} dir
@@ -407,7 +407,7 @@ async function fakeGlobalInstall(dir, opts = {}) {
   /** @type {CommandRunner} */
   const runner = async (cmd, args) => {
     calls.push([cmd, ...args])
-    if (args[0] === 'config') {
+    if (args[0] === 'prefix') {
       return { exitCode: 0, stdout: `${path.join(dir, 'prefix')}\n`, stderr: '' }
     }
     // The preflight: the freshly installed entrypoint printing its own
@@ -797,7 +797,7 @@ test('npm runs with the node bin directory on PATH, not the service manager defa
     /** @type {CommandRunner} */
     const runner = async (cmd, args, opts) => {
       envs.push(opts.env ?? {})
-      if (args[0] === 'config') return { exitCode: 0, stdout: `${path.join(dir, 'prefix')}\n`, stderr: '' }
+      if (args[0] === 'prefix') return { exitCode: 0, stdout: `${path.join(dir, 'prefix')}\n`, stderr: '' }
       if (args[1] === '--version') return { exitCode: 0, stdout: 'hypaware 1.1.0\n', stderr: '' }
       await fsp.writeFile(
         path.join(packageRoot, 'package.json'),
@@ -842,8 +842,8 @@ test('the apply lock stays stale-proof for twice the longest bounded apply path'
         },
       })
       assert.deepEqual(steps, preflightFails
-        ? ['npm config get prefix', 'npm install -g hypaware@1.1.0', '--version', 'npm install -g hypaware@1.0.0']
-        : ['npm config get prefix', 'npm install -g hypaware@1.1.0', '--version', 'skills install --attached'])
+        ? ['npm prefix -g', 'npm install -g hypaware@1.1.0', '--version', 'npm install -g hypaware@1.0.0']
+        : ['npm prefix -g', 'npm install -g hypaware@1.1.0', '--version', 'skills install --attached'])
       assert.equal(result.applied, !preflightFails)
       assert.equal(2 * held, APPLY_LOCK_STALE_MS)
     } finally {
@@ -1202,7 +1202,7 @@ test('an ignored registry override cannot steer the install either', async () =>
     /** @type {CommandRunner} */
     const runner = async (cmd, args, opts) => {
       envs.push(opts.env)
-      if (args[0] === 'config') {
+      if (args[0] === 'prefix') {
         return { exitCode: 0, stdout: `${path.join(dir, 'prefix')}\n`, stderr: '' }
       }
       if (args[1] === '--version') return { exitCode: 0, stdout: 'hypaware 1.1.0\n', stderr: '' }
@@ -1337,7 +1337,7 @@ test('npm reads the registry override case-insensitively, and so does the guard'
     /** @type {CommandRunner} */
     const runner = async (cmd, args, opts) => {
       envs.push(opts.env)
-      if (args[0] === 'config') {
+      if (args[0] === 'prefix') {
         return { exitCode: 0, stdout: `${path.join(dir, 'prefix')}\n`, stderr: '' }
       }
       if (args[1] === '--version') return { exitCode: 0, stdout: 'hypaware 1.1.0\n', stderr: '' }
@@ -1429,7 +1429,7 @@ test('going offline does not silence an apply failure that was already speaking'
     const { packageRoot } = await fakeGlobalInstall(dir)
     /** @type {CommandRunner} */
     const failingInstall = async (cmd, args) => {
-      if (args[0] === 'config') {
+      if (args[0] === 'prefix') {
         return { exitCode: 0, stdout: `${path.join(dir, 'prefix')}\n`, stderr: '' }
       }
       return { exitCode: 1, stdout: '', stderr: 'EACCES' }
@@ -2510,7 +2510,7 @@ test('the automatic lane refuses a project-local install instead of installing b
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hyp-self-local-pass-'))
   try {
     // A project-local root beside a real global prefix. Read as a global
-    // candidate it costs a daily registry probe, an `npm config get prefix`
+    // candidate it costs a daily registry probe, an `npm prefix -g`
     // spawn, and a sticky `apply_failed: not_global_install` error that puts a
     // permanent "degraded" line on a machine with nothing wrong with it.
     const { runner, calls } = await fakeGlobalInstall(dir)

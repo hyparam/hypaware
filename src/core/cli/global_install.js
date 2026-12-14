@@ -711,22 +711,27 @@ async function readPackageIdentity() {
 }
 
 /**
+ * The prefix `npm install -g` installs under. `npm prefix -g`, not
+ * `npm config get prefix`: the config command refuses any value npm's
+ * redactor would change, so a prefix path with a UUID-like segment fails
+ * with "The prefix option is protected" (issue #3097).
+ *
  * @param {CommandRunner} run
  * @param {NodeJS.ProcessEnv} env
  */
 async function globalPrefix(run, env) {
-  const result = await run('npm', ['config', 'get', 'prefix'], { env, cwd: PACKAGE_ROOT })
+  const result = await run('npm', ['prefix', '-g'], { env, cwd: PACKAGE_ROOT })
   if (result.exitCode !== 0) {
     const detail = compactCommandError(result)
     throw new GlobalInstallError(
-      `npm config get prefix failed${detail ? `: ${detail}` : ''}`,
+      `npm prefix -g failed${detail ? `: ${detail}` : ''}`,
       { globalBinInstalled: true }
     )
   }
   const prefix = result.stdout.trim().split(/\r?\n/).filter(Boolean).pop()
   if (!prefix) {
     throw new GlobalInstallError(
-      'npm config get prefix returned an empty prefix',
+      'npm prefix -g returned an empty prefix',
       { globalBinInstalled: true }
     )
   }

@@ -438,7 +438,7 @@ function registryOrigin(raw) {
  *
  * `applySelfUpdate` refuses this root anyway (it compares against npm's prefix),
  * so what the verdict buys is everything around that refusal: no daily registry
- * probe, no `npm config get prefix` spawned to ask what the path already
+ * probe, no `npm prefix -g` spawned to ask what the path already
  * answers, and no sticky `apply_failed` error putting a permanent
  * "self-update: degraded" line on `hyp status` for a machine with nothing wrong
  * with it (issue #1622).
@@ -654,7 +654,10 @@ export async function applySelfUpdate(opts) {
   const platform = opts.platform ?? process.platform
   const log = opts.log ?? (() => {})
 
-  const prefixResult = await run('npm', ['config', 'get', 'prefix'], { env })
+  // `npm prefix -g` is where `npm install -g` below installs. Not
+  // `npm config get prefix`, which refuses a prefix path with a UUID-like
+  // segment (issue #3097) and so stopped updates and the rollback there.
+  const prefixResult = await run('npm', ['prefix', '-g'], { env })
   if (prefixResult.exitCode !== 0) {
     return { applied: false, reason: 'npm_prefix_failed', detail: npmDetail(prefixResult) }
   }
