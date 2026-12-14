@@ -21,6 +21,13 @@ export function isolatedClientEnv(inherited, homeDir) {
     'OPENCLAW_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH',
     'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT',
   ]) delete env[key]
+  // An inherited OTLP destination makes the in-process CLI export its own
+  // logs there. Claude Code attach puts OTEL_EXPORTER_OTLP_ENDPOINT in its
+  // settings env, so a run started from an attached session would post to
+  // that listener, and tests that assert no network call would see the posts.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('OTEL_EXPORTER_OTLP_')) delete env[key]
+  }
   return {
     ...env,
     HOME: homeDir,
