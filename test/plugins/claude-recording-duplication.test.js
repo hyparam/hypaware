@@ -227,6 +227,95 @@ test('unrelated clients and usage-free batches perform no accounting storage rea
   assert.equal(env.committed.length, 2)
 })
 
+// Claude Code 2.1.332 emits an `assistant_response` for text Claude sends through
+// a tool (SendUserMessage, Cowork's message tool), while the API response holds
+// that text only as the tool call's input (issue #3198). The body carries no
+// text block for it, so it is not a reply: one tool call, one row.
+const RELAY_UUID = 'cccccccc-3333-4333-8333-cccccccccccc'
+const RELAYED = 'Build finished: 12 tests passed.'
+const SEND = { type: 'tool_use', id: 'toolu_relay', name: 'SendUserMessage', input: { message: RELAYED } }
+const BODY_REF = '/spool/response-relay.json'
+
+/** @param {unknown[]} content */
+function responseBody(content) {
+  return new Map([[BODY_REF, {
+    kind: /** @type {const} */ ('response'), file: BODY_REF,
+    body: { id: 'msg_repro', role: 'assistant', model: 'claude-sonnet-4-5', content, stop_reason: 'tool_use', usage: { input_tokens: 12, output_tokens: 34 } },
+  }]])
+}
+
+const API_REQUEST = { name: 'api_request', attributes: { 'session.id': SESSION, request_id: 'req_repro', input_tokens: 12, output_tokens: 34, cost_usd: 0.1 } }
+const RESPONSE_BODY = { name: 'api_response_body', attributes: { 'session.id': SESSION, request_id: 'req_repro', body_ref: BODY_REF } }
+/** @param {string} uuid @param {string} response */
+const assistantEvent = (uuid, response) => ({
+  name: 'assistant_response', timestamp: '2026-10-25T10:00:00.000Z',
+  attributes: { 'session.id': SESSION, 'message.uuid': uuid, request_id: 'req_repro', response },
+})
+
+/** @param {Record<string, any>[]} rows */
+const costRows = rows => rows.filter(row => row.attributes?.claude?.cost_usd !== undefined)
+
+/**
+ * Project `batches` in turn against one listener's carried state, the way
+ * `source.js` holds it across POSTs.
+ * @param {any[][]} batches
+ * @param {Map<string, any>} spooledBodies
+ */
+function projectBatches(batches, spooledBodies) {
+  const usageByRequestId = new Map()
+  const relayedTextByRequestId = new Map()
+  return batches.flatMap(events => projectClaudeTelemetryEvents(events, {
+    clientName: 'claude', usageByRequestId, spooledBodies, relayedTextByRequestId,
+  })).flatMap(projection => aiGatewayRowsFromProjectedExchange(projection))
+}
+
+const RELAY_ORDERS = {
+  // The order Claude Code emits a turn in (LLP 0390#claim-order-arbitrates).
+  'emitted order': [[API_REQUEST, RESPONSE_BODY, assistantEvent(RELAY_UUID, RELAYED)]],
+  'split across POSTs': [[API_REQUEST, RESPONSE_BODY], [assistantEvent(RELAY_UUID, RELAYED)]],
+  'event ahead of the body in one POST': [[API_REQUEST, assistantEvent(RELAY_UUID, RELAYED), RESPONSE_BODY]],
+}
+
+for (const [order, batches] of Object.entries(RELAY_ORDERS)) {
+  for (const liveFirst of [true, false]) {
+    test(`text relayed through a tool is one tool_call row with one usage carrier: ${order}, liveFirst=${liveFirst}`, async () => {
+      const entries = parse([native(RELAY_UUID, SEND)])
+      const env = stage(entries)
+      const live = projectBatches(batches, responseBody([SEND]))
+      assert.deepEqual(live.map(row => row.part_type), ['tool_call'], 'the relayed text projects no row of its own')
+      if (liveFirst) await env.flush(live)
+      await env.flush(await env.backfill(entries))
+      if (!liveFirst) await env.flush(live)
+      assert.deepEqual(env.committed.map(row => [row.part_type, row.part_id]), [['tool_call', `${RELAY_UUID}#0`]])
+      assert.ok(JSON.stringify(env.committed[0]).includes(RELAYED), 'the text is kept, as the tool input')
+      assert.equal(outputTokens(env.committed), 34)
+      for (const row of costRows(env.committed)) assert.equal(row.part_type, 'tool_call')
+      if (liveFirst) assert.equal(costRows(env.committed).length, 1, 'cost rides the tool call row')
+    })
+  }
+}
+
+test('a real reply that repeats a tool call\'s text is still stored', async () => {
+  const REPLY_UUID = 'dddddddd-4444-4444-8444-dddddddddddd'
+  const entries = parse([native(REPLY_UUID, { type: 'text', text: RELAYED }), native(RELAY_UUID, SEND)])
+  const env = stage(entries)
+  const live = projectBatches([[API_REQUEST, RESPONSE_BODY, assistantEvent(REPLY_UUID, RELAYED)]], responseBody([{ type: 'text', text: RELAYED }, SEND]))
+  // The live lane itself keeps the reply: the transcript sweep would re-supply it below either way.
+  assert.deepEqual(live.map(row => row.part_type).sort(), ['text', 'tool_call'], 'the live lane stores the reply')
+  await env.flush(live)
+  await env.flush(await env.backfill(entries))
+  assert.deepEqual(env.committed.map(row => [row.part_type, row.part_id]).sort(), [
+    ['text', `${REPLY_UUID}#0`], ['tool_call', `${RELAY_UUID}#0`],
+  ])
+  assert.equal(outputTokens(env.committed), 34)
+})
+
+test('without the response body the event projects and claims usage as before', () => {
+  const rows = projectBatches([[API_REQUEST, assistantEvent(RELAY_UUID, RELAYED)]], new Map())
+  assert.deepEqual(rows.map(row => row.part_type), ['text'])
+  assert.equal(outputTokens(rows), 34)
+})
+
 test('maintenance does not rewrite historical usage counters', async () => {
   const rows = [{ role: 'assistant', client_name: 'claude', provider: 'anthropic', attributes: { usage: { output_tokens: 34 } } }]
   const registration = aiGatewayDatasetRegistration(createGatewayState())

@@ -1446,6 +1446,8 @@ export interface BlobStore {
   prefix?: string
   putObject(input: PutObjectInput): Promise<PutObjectResult>
   getObject(input: GetObjectInput): Promise<GetObjectResult | null>
+  /** Fresh direct object names in listObjects order, relative to a directory prefix. */
+  listObjectNames?(input: { prefix: string }): Promise<string[]>
   listObjects(input: ListObjectsInput): AsyncIterable<ListObjectResult>
   deleteObject?(input: DeleteObjectInput): Promise<void>
 }

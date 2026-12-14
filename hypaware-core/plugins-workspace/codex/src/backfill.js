@@ -146,6 +146,11 @@ export function createCodexBackfillProvider(opts) {
   // capped at MAX_READ_FAILURES.
   /** @type {Map<string, string>} */
   const readFailures = new Map()
+  // The title revision each thread was last captured under, by thread id
+  // (#3068). Pruned to the threads the title sources still list, after a
+  // scan that read both.
+  /** @type {Map<string, { name: string, revision: string }>} */
+  const titleRevisions = new Map()
   // One `.hypignore` resolver per backfill run, holding its per-cwd cache for
   // the whole scan (LLP 0049 R6).
   // @ref LLP 0103 [implements]: the machine-local list is the resolver's second
@@ -206,7 +211,7 @@ export function createCodexBackfillProvider(opts) {
         }
       }
       yield* runCodexBackfill({
-        ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures,
+        ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures, titleRevisions,
         ignoredSessions: opts.ignoredSessions,
         ...(ctx.sweep && sweepFloorMs !== undefined ? { floorMs: sweepFloorMs } : {}),
       })
@@ -292,6 +297,7 @@ function defaultUnsupportedLocations(homeDir, gatewayCapture = false) {
  *   fingerprints: Map<string, { ino: number, size: number, mtimeMs: number, threadIds?: string[], titleRevision?: string }>,
  *   deferrals: Map<string, number>,
  *   readFailures: Map<string, string>,
+ *   titleRevisions: Map<string, { name: string, revision: string }>,
  *   floorMs?: number,
  * }} args
  * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
@@ -301,8 +307,12 @@ async function* runCodexBackfill(args) {
   refreshSessionIgnores(args.ignoredSessions)
   const log = ctx.log
   let titles = new Map()
+  // A source that could not be read leaves `titles` partial: the per-thread
+  // title revisions are then kept, not pruned, so a rename back is still seen.
+  let titlesComplete = true
   try { titles = await readCodexSessionTitles(path.join(codexHome, 'session_index.jsonl')) }
   catch {
+    titlesComplete = false
     log.warn('codex.backfill.title_index_unavailable', {
       component: COMPONENT, operation: 'backfill.titles', status: 'partial',
       error_kind: 'title_index_unavailable',
@@ -314,13 +324,17 @@ async function* runCodexBackfill(args) {
       if (!prior || title.updatedAt >= prior.updatedAt) titles.set(id, title)
     }
   } catch {
+    titlesComplete = false
     log.warn('codex.backfill.title_database_unavailable', {
       component: COMPONENT, operation: 'backfill.titles', status: 'partial',
       error_kind: 'title_database_unavailable',
     })
   }
+  if (titlesComplete) for (const id of args.titleRevisions.keys()) if (!titles.has(id)) args.titleRevisions.delete(id)
+  // A file is re-read for its title only when a thread's name changes: Codex
+  // moves `updated_at` on ordinary thread activity (#3068).
   const titleRevision = (/** @type {string[] | undefined} */ ids) =>
-    JSON.stringify((ids ?? []).map(id => titles.get(id) ?? null))
+    JSON.stringify((ids ?? []).map(id => titles.get(id)?.title ?? null))
   const window = resolveWindow(ctx)
   if (args.floorMs !== undefined && (window.sinceMs === undefined || window.sinceMs < args.floorMs)) {
     window.sinceMs = args.floorMs
@@ -455,7 +469,9 @@ async function* runCodexBackfill(args) {
         })
         if (!exchange) continue
         const title = titles.get(session.threadId)
-        const titleCaptured = title && parsed.final ? captureSessionTitle(exchange, title.title, { updatedAt: title.updatedAt }) : false
+        const titleCaptured = title && parsed.final
+          ? captureSessionTitle(exchange, title.title, { updatedAt: title.updatedAt, revision: codexTitleRevision(args.titleRevisions, session.threadId, title) })
+          : false
 
         if (!projectedThreads.has(session.threadId)) sessionsProjected += 1
         projectedThreads.add(session.threadId)
@@ -810,6 +826,15 @@ async function* parseRolloutFile(filePath, window, ctx) {
         if (!context.sandbox_policy && isPlainObject(payload.sandbox_policy)) {
           context.sandbox_policy = { type: payload.sandbox_policy.type }
         }
+        // Codex 0.169+ writes `permission_profile` (and an optional
+        // `active_permission_profile`) instead of `sandbox_policy`. Keep only
+        // the profile's `type` and the active `id`, taken from the same turn,
+        // never its file system or network entries.
+        if (!context.permission_profile && isPlainObject(payload.permission_profile)) {
+          context.permission_profile = { type: stringValue(payload.permission_profile.type) }
+          const active = payload.active_permission_profile
+          context.active_permission_profile = { id: isPlainObject(active) ? stringValue(active.id) : undefined }
+        }
       }
       if (row.type === 'response_item') {
         if (isDeliveredAssistantEvidence(row.metadata, payload)) {
@@ -1105,7 +1130,11 @@ function buildSession(args) {
     gitCommit: git ? firstString(stringValue(git.commit_hash), stringValue(git.commit)) : undefined,
     gitBranch: git ? stringValue(git.branch) : undefined,
     gitDirty: git ? firstBool(boolValue(git.dirty), boolValue(git.is_dirty)) : undefined,
-    sandbox: firstString(sandboxPolicy ? stringValue(sandboxPolicy.type) : undefined, firstTurnString(turnPayloads, 'sandbox')),
+    sandbox: firstString(
+      sandboxPolicy ? stringValue(sandboxPolicy.type) : undefined,
+      permissionProfileLabel(turnPayloads),
+      firstTurnString(turnPayloads, 'sandbox'),
+    ),
     entrypoint: stringValue(metaPayload.originator),
     clientVersion: stringValue(metaPayload.cli_version),
     threadSource: stringValue(metaPayload.thread_source),
@@ -1435,6 +1464,69 @@ function firstTurnCwd(turns) {
     if (cwd) return cwd
   }
   return undefined
+}
+
+/**
+ * Built-in `active_permission_profile.id` values, mapped to the labels
+ * `sandbox_policy.type` used before Codex 0.169. Inferred from the id names
+ * and their doc comments; Codex has no function that maps these ids.
+ */
+const BUILT_IN_PROFILE_LABELS = new Map([
+  [':read-only', 'read-only'],
+  [':workspace', 'workspace-write'],
+  [':danger-full-access', 'danger-full-access'],
+])
+
+/**
+ * `permission_profile.type` values whose label does not depend on the
+ * profile's file system entries. Matches Codex's own
+ * `PermissionProfile::legacy_sandbox_policy_label`.
+ */
+const PROFILE_TYPE_LABELS = new Map([
+  ['disabled', 'danger-full-access'],
+  ['external', 'external-sandbox'],
+])
+
+/**
+ * The title revision a Codex thread's name is captured under (#3068). Codex
+ * moves `threads.updated_at` on ordinary thread activity, so it is not a
+ * title revision: keyed on it, one unrenamed thread wrote thousands of
+ * identical title rows. The revision is the name. A change of name seen by
+ * this process (a rename, or a rename back to an earlier name) is stamped
+ * with the time it was seen, so it gets its own row and the newest name wins
+ * by update time; activity under an unchanged name reuses the revision and
+ * the row deduplicates. A process that starts fresh begins at the bare name.
+ * @ref LLP 0556#updates [implements]: for Codex a title revision is a change of name, not a new updated_at
+ * @param {Map<string, { name: string, revision: string }>} revisions
+ * @param {string} threadId
+ * @param {{ title: string, updatedAt: string }} title
+ * @returns {string}
+ */
+function codexTitleRevision(revisions, threadId, title) {
+  const held = revisions.get(threadId)
+  if (held?.name === title.title) return held.revision
+  const revision = held ? `${title.title}\0${title.updatedAt}` : title.title
+  revisions.set(threadId, { name: title.title, revision })
+  return revision
+}
+
+/**
+ * The legacy sandbox label for a Codex 0.169+ turn: a built-in active profile
+ * id first, then the profile type. Anything else (a `managed` profile with a
+ * user-defined id or none, an unknown type) is undefined, so only a label
+ * `sandbox_policy.type` could also have produced reaches `permission_mode`.
+ *
+ * @param {Record<string, unknown>[]} turns
+ * @returns {string | undefined}
+ */
+function permissionProfileLabel(turns) {
+  const active = firstTurnObject(turns, 'active_permission_profile')
+  const id = active ? stringValue(active.id) : undefined
+  const fromId = id ? BUILT_IN_PROFILE_LABELS.get(id) : undefined
+  if (fromId) return fromId
+  const profile = firstTurnObject(turns, 'permission_profile')
+  const type = profile ? stringValue(profile.type) : undefined
+  return type ? PROFILE_TYPE_LABELS.get(type) : undefined
 }
 
 /** @param {Record<string, unknown>[]} turns @param {string} key */

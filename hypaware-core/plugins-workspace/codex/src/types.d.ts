@@ -31,7 +31,11 @@ export interface CodexRolloutSession {
   gitBranch?: string
   /** Working-tree dirty flag when recorded. */
   gitDirty?: boolean
-  /** Sandbox policy label (`turn_context.sandbox_policy.type`). */
+  /**
+   * Sandbox policy label: `turn_context.sandbox_policy.type`, or for Codex
+   * 0.169+ the same label derived from `permission_profile` and a built-in
+   * `active_permission_profile.id`.
+   */
   sandbox?: string
   /** Launch surface / originator (`session_meta.originator`). */
   entrypoint?: string

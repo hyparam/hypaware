@@ -69,6 +69,20 @@ test('core Claude detach stays inside isolated HOME despite inherited CLAUDE_HOM
   assert.equal(JSON.parse(await fs.readFile(local, 'utf8'))._hypaware, undefined)
 })
 
+test('isolation drops every inherited OTLP exporter variable and keeps other OTEL settings', () => {
+  const inherited = {
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:9',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 'http://127.0.0.1:9/v1/logs',
+    OTEL_EXPORTER_OTLP_HEADERS: 'x-token=live',
+    OTEL_SERVICE_NAME: 'kept',
+  }
+  const env = isolatedClientEnv(inherited, '/fixture')
+  for (const key of Object.keys(env)) assert.equal(key.startsWith('OTEL_EXPORTER_OTLP_'), false, key)
+  assert.equal(env.OTEL_SERVICE_NAME, 'kept')
+  assert.equal(inherited.OTEL_EXPORTER_OTLP_ENDPOINT, 'http://127.0.0.1:9')
+})
+
 test('isolation clears concrete generic client HOME overrides and preserves toolchain paths', () => {
   const env = isolatedClientEnv({ CLAUDE_HOME: '/external/claude', CODEX_HOME: '/external/codex', OPENCLAW_HOME: '/external/openclaw', HERMES_HOME: '/external/hermes', JAVA_HOME: '/tools/java' }, '/fixture')
   for (const key of ['CLAUDE_HOME', 'CODEX_HOME', 'OPENCLAW_HOME', 'HERMES_HOME']) assert.equal(env[key], undefined, key)

@@ -123,6 +123,30 @@ test('local-fs BlobStore getObject returns null for missing keys', async () => {
   }
 })
 
+test('local-fs lists fresh direct file names without walking or statting files', async t => {
+  const baseDir = await makeTempBase()
+  t.after(() => fs.rm(baseDir, { recursive: true, force: true }))
+  const store = createLocalFsBlobStore({ baseDir })
+  const { listObjectNames } = store
+  assert.ok(listObjectNames)
+  const input = { prefix: 'metadata/' }
+  assert.deepEqual(await listObjectNames(input), [])
+  await assert.rejects(listObjectNames({ prefix: '../outside/' }), /escapes/)
+  await assert.rejects(listObjectNames({ prefix: 'a\\b' }), /backslash/)
+  for (const key of ['metadata/z', 'metadata/sub/b', 'metadata/a']) {
+    await store.putObject({ key, body: Buffer.alloc(0) })
+  }
+  if (process.platform !== 'win32') {
+    await fs.symlink('a', path.join(baseDir, 'metadata/link'))
+  }
+  await assert.rejects(listObjectNames({ prefix: 'metadata/a' }), { code: 'ENOTDIR' })
+  const stat = t.mock.method(fs, 'stat')
+  const read = t.mock.method(fs, 'readdir')
+  assert.deepEqual(await listObjectNames(input), ['a', 'z'])
+  assert.equal(read.mock.callCount(), 1)
+  assert.equal(stat.mock.callCount(), 0)
+})
+
 test('local-fs BlobStore lists objects under a prefix in deterministic order', async () => {
   const base = await makeTempBase()
   try {
