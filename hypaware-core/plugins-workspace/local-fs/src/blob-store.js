@@ -177,6 +177,23 @@ export function createLocalFsBlobStore({ baseDir }) {
       }
     },
 
+    async listObjectNames({ prefix }) {
+      const dir = prefix === '' ? root : resolveSafePath(prefix)
+      let entries
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true })
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT') return []
+        throw err
+      }
+      const names = []
+      for (const entry of entries) {
+        if (entry.isFile()) names.push(entry.name)
+      }
+      // Iceberg picks the first name when multiple files share a version.
+      return names.sort(compareStrings)
+    },
+
     /**
      * Walk `baseDir/prefix` and yield every regular file. Listings are
      * not paginated; `continuationToken` is accepted to satisfy the
