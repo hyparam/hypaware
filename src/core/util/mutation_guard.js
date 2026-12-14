@@ -55,8 +55,11 @@ const EMPTY_LOCK_GRACE_MS = 2000
  * so old and new claimants exclude each other. The owner is then published
  * by renaming a staged directory that already holds the owner file onto the
  * empty one: rename refuses a non-empty target, so a claimant that stalled
- * and had its empty directory taken over loses instead of joining. Release
- * renames the directory away before emptying it. A hard kill therefore leaves
+ * and had its empty directory taken over loses instead of joining. win32
+ * never renames onto a directory, not even an empty one, so there the rename
+ * of the staged directory takes the lock name by itself and no empty
+ * directory is made: an older binary's mkdir and this rename still exclude
+ * each other. Release renames the directory away before emptying it. A hard kill therefore leaves
  * at worst an empty lock, which is unowned and is removed once it is older
  * than the grace, plus a stray `.<name>.mutation-lock.<owner>` directory,
  * which nothing reads.
@@ -83,17 +86,21 @@ export function claimPartitionMutation(partitionDir) {
   let claimed = false
   try {
     fs.writeFileSync(path.join(staging, owner), '', { flag: 'wx', mode: 0o600 })
+    // Taking the name with a mkdir first would leave win32 to remove its own
+    // empty directory and rename into the gap, where a claimant that arrived
+    // later could take the name and the first one lose (#3147).
+    const direct = process.platform === 'win32'
     for (let attempt = 0; ; attempt++) {
       try {
-        fs.mkdirSync(directory, { mode: 0o700 })
+        if (direct) fs.renameSync(staging, directory)
+        else fs.mkdirSync(directory, { mode: 0o700 })
         break
       } catch (error) {
-        // On win32 a mkdir of a lock directory another process is removing
-        // fails EPERM (delete-pending) or ENOENT rather than EEXIST: the same
-        // lost race as the recovery path below, so report it as busy. POSIX
-        // keeps the raw error, where EPERM here is a real permission problem.
-        if (process.platform === 'win32' && isLockContention(error)) throw busy()
-        if (errCode(error) !== 'EEXIST') throw error
+        // win32 refuses the rename with EPERM when the name is taken, and
+        // also when the directory there is being removed (delete-pending):
+        // the inspection below tells them apart, and reads the second as
+        // busy. POSIX keeps a raw EPERM, a real permission problem there.
+        if (errCode(error) !== 'EEXIST' && !(direct && isLockContention(error))) throw error
         if (attempt) throw busy()
         /** @type {string[]} */
         let entries
@@ -138,21 +145,15 @@ export function claimPartitionMutation(partitionDir) {
         }
       }
     }
-    try {
+    if (!direct) {
       try {
         fs.renameSync(staging, directory)
       } catch (error) {
-        // win32 will not rename onto a directory, even our own empty one:
-        // remove it and rename into the gap, where the rename is exclusive.
-        if (process.platform !== 'win32' || !isLockContention(error)) throw error
-        fs.rmdirSync(directory)
-        fs.renameSync(staging, directory)
+        // Our empty directory outlived the grace and a successor took it.
+        const code = errCode(error)
+        if (code === 'ENOTEMPTY' || code === 'EEXIST') throw busy()
+        throw error
       }
-    } catch (error) {
-      // Our empty directory outlived the grace and a successor took it.
-      const code = errCode(error)
-      if (code === 'ENOTEMPTY' || code === 'EEXIST' || (process.platform === 'win32' && isLockContention(error))) throw busy()
-      throw error
     }
     claimed = true
   } finally {

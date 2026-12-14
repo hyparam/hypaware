@@ -336,7 +336,11 @@ partitions ahead of the refusal a second time (LLP 0347).
 An atomic directory creation takes the lock name. The claimant then publishes
 its single PID/nonce owner file by renaming a staged directory that already
 holds it onto the empty one. The rename refuses a non-empty directory, so a
-claimant whose empty directory was taken over loses. Release renames the
+claimant whose empty directory was taken over loses. Windows never renames
+onto a directory, empty or not, so there the claimant renames the staged
+directory straight onto the lock name and makes no empty one: removing its own
+empty directory to rename into the gap let a later claimant take the name and
+the first one lose (issue #3147). Release renames the
 directory off the lock name before emptying it. A hard kill leaves at worst
 an empty lock or a stray uniquely named directory beside it, never a held
 lock without an owner. Contention fails immediately for retry, with no polling

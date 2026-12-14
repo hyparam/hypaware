@@ -145,34 +145,41 @@ test('claimPartitionMutation refuses an empty lock directory that was just made'
   assert.deepEqual(guardLeftovers(partitionDir), [path.basename(lockDir)])
 })
 
-// win32 refuses a rename onto an existing directory even when it is our own
-// empty one, so there the claim removes it and renames into the gap.
-test('claimPartitionMutation publishes its owner where the rename will not replace a directory', async (t) => {
+// win32 never renames onto a directory, so there the rename of the staged
+// directory takes the lock name and the claim makes no empty directory at it.
+// Making one, then removing it to rename into the gap, let a claimant that
+// arrived later take the name and the first one lose (#3147).
+test('claimPartitionMutation takes the lock name with its rename on win32, never an empty directory', async (t) => {
   const { partitionDir, lockDir } = await stagedContention(t, '')
   fs.rmdirSync(lockDir)
   const real = Object.getOwnPropertyDescriptor(process, 'platform')
   assert.ok(real)
   Object.defineProperty(process, 'platform', { ...real, value: 'win32' })
   t.after(() => Object.defineProperty(process, 'platform', real))
-  const renameSync = fs.renameSync
-  let refused = false
-  t.mock.method(fs, 'renameSync', (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
-    if (!refused && to === lockDir) {
-      refused = true
-      throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' })
-    }
-    return renameSync(from, to)
+  const mkdirSync = fs.mkdirSync
+  /** @type {string[]} */
+  const touched = []
+  t.mock.method(fs, 'mkdirSync', (/** @type {fs.PathLike} */ dir, /** @type {any} */ options) => {
+    touched.push(String(dir))
+    return mkdirSync(dir, options)
+  })
+  const rmdirSync = fs.rmdirSync
+  t.mock.method(fs, 'rmdirSync', (/** @type {fs.PathLike} */ dir) => {
+    touched.push(String(dir))
+    return rmdirSync(dir)
   })
   const release = claimPartitionMutation(partitionDir)
-  assert.ok(refused)
-  assert.equal(fs.readdirSync(lockDir).length, 1)
+  assert.ok(!touched.includes(lockDir), 'the lock name is never an empty directory of this claim')
+  assert.match(fs.readdirSync(lockDir).join(), new RegExp(`^${process.pid}-`))
+  assert.throws(() => claimPartitionMutation(partitionDir), (err) => isPartitionMutationBusy(err), 'the taken lock is held')
   release()
   assert.deepEqual(guardLeftovers(partitionDir), [])
 })
 
 // A claimant that stalled past the grace had its empty directory taken over.
-// Its rename lands on the successor's published owner and must lose.
-test('claimPartitionMutation loses when a successor took its empty directory', async (t) => {
+// Its rename lands on the successor's published owner and must lose. win32
+// makes no empty directory to take over: its rename is the claim.
+test('claimPartitionMutation loses when a successor took its empty directory', { skip: process.platform === 'win32' }, async (t) => {
   const { partitionDir, lockDir } = await stagedContention(t, '')
   fs.rmdirSync(lockDir)
   const successor = `${process.ppid}-${randomUUID()}`
@@ -227,23 +234,54 @@ async function failedClaimMkdir(t, code, platform) {
   return partitionDir
 }
 
-// On win32, the claim mkdir of a lock directory another process is removing
-// fails EPERM (delete-pending) or ENOENT rather than EEXIST. That is the same
-// lost race as the recovery path, so it must surface as busy for the caller's
-// bounded retry, not a raw throw that exits a cross-process allocator child
-// (the second sighting on #2886).
+// On win32, the claim rename onto a lock directory another process is removing
+// fails EPERM (delete-pending) or EBUSY, and by the time the claim looks the
+// directory is gone. That is the same lost race as the recovery path, so it
+// must surface as busy for the caller's bounded retry, not a raw throw that
+// exits a cross-process allocator child (the second sighting on #2886).
 for (const code of ['EPERM', 'ENOENT', 'EBUSY']) {
-  test(`claimPartitionMutation treats a win32 ${code} from the claim mkdir as busy`, async (t) => {
-    const partitionDir = await failedClaimMkdir(t, code, 'win32')
+  test(`claimPartitionMutation treats a win32 ${code} from the claim rename as busy`, async (t) => {
+    const { partitionDir, lockDir } = await stagedContention(t, '')
+    fs.rmdirSync(lockDir)
+    const real = Object.getOwnPropertyDescriptor(process, 'platform')
+    assert.ok(real)
+    Object.defineProperty(process, 'platform', { ...real, value: 'win32' })
+    t.after(() => Object.defineProperty(process, 'platform', real))
+    const renameSync = fs.renameSync
+    t.mock.method(fs, 'renameSync', (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
+      if (to !== lockDir) return renameSync(from, to)
+      throw Object.assign(new Error(`${code}: injected`), { code })
+    })
     assert.throws(
       () => claimPartitionMutation(partitionDir),
       (err) => isPartitionMutationBusy(err),
-      `${code} from the claim mkdir should surface as a busy refusal on win32`,
+      `${code} from the claim rename should surface as a busy refusal on win32`,
     )
     t.mock.restoreAll()
     assert.deepEqual(guardLeftovers(partitionDir), [])
   })
 }
+
+// A fault that is not contention still propagates raw from the claim rename.
+test('claimPartitionMutation rethrows a non-contention win32 rename error raw', async (t) => {
+  const { partitionDir, lockDir } = await stagedContention(t, '')
+  fs.rmdirSync(lockDir)
+  const real = Object.getOwnPropertyDescriptor(process, 'platform')
+  assert.ok(real)
+  Object.defineProperty(process, 'platform', { ...real, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', real))
+  const renameSync = fs.renameSync
+  t.mock.method(fs, 'renameSync', (/** @type {fs.PathLike} */ from, /** @type {fs.PathLike} */ to) => {
+    if (to !== lockDir) return renameSync(from, to)
+    throw Object.assign(new Error('EIO: injected'), { code: 'EIO' })
+  })
+  assert.throws(
+    () => claimPartitionMutation(partitionDir),
+    (err) => !isPartitionMutationBusy(err) && /** @type {NodeJS.ErrnoException} */ (err).code === 'EIO',
+  )
+  t.mock.restoreAll()
+  assert.deepEqual(guardLeftovers(partitionDir), [])
+})
 
 // POSIX has no delete-pending state, so EPERM from the claim mkdir is a real
 // permission fault and stays raw rather than reading as retryable contention.
