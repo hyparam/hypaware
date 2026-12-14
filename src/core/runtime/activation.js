@@ -54,6 +54,7 @@ import { compareStrings } from '../util/compare_strings.js'
  *   sourceWithholdResolver?: SourceWithholdResolver,
  *   redaction?: ExportRedactionConfig,
  *   recordRedaction?: boolean,
+ *   exportRedaction?: boolean,
  * }} [opts]
  * @returns {KernelRuntime}
  * @ref LLP 0003#intrinsic-not-plugin-provided [implements]: query + storage are wired in as intrinsic services, not plugin contributions
@@ -67,6 +68,7 @@ export function createKernelRuntime(opts = {}) {
     getSettleHook: (dataset) => query.getDataset(dataset)?.settleBatch,
     redaction: opts.redaction,
     ...(opts.recordRedaction === false ? { recordRedaction: false } : {}),
+    ...(opts.exportRedaction === false ? { exportRedaction: false } : {}),
     // @ref LLP 0070#enforce [implements]: every kernel boot enforces `local-only`
     // at the shared export read. The resolver's second source is the
     // machine-local list under `<stateDir>/usage-policy/`, and `cacheRoot` is
