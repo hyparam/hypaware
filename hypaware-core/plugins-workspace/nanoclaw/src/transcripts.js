@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import { constants, statSync } from 'node:fs'
 import path from 'node:path'
 import { compareStrings } from 'hypaware/core/util'
-import { transcriptEntryFromRow } from '../../claude/src/transcripts.js'
+import { transcriptEntryFromRow, withoutForkSpawnCopies } from '../../claude/src/transcripts.js'
 import { projectedExchangeFromEntries } from '../../claude/src/backfill.js'
 
 /** @import { DatabaseSync } from 'node:sqlite' */
@@ -148,6 +148,8 @@ export async function readTranscript(root, source, signal, expectedFingerprint) 
     }
     /** @type {Map<string, TranscriptEntry[]>} */
     const sessions = new Map()
+    /** @type {Set<string>} */
+    const forkAgents = new Set()
     /** @type {Map<string, { id: string, start: number }>} */
     const pending = new Map()
     let count = 0
@@ -169,6 +171,8 @@ export async function readTranscript(root, source, signal, expectedFingerprint) 
       // Legacy records without finalized response metadata still need a
       // subsequent boundary. Never import cost-state's cumulative usage.
       if (row?.type === 'cost-state' && typeof row.sessionId === 'string') pending.delete(row.sessionId)
+      // A fork subagent's transcript opens with this marker (#3209).
+      if (row?.type === 'fork-context-ref' && typeof row.agentId === 'string') forkAgents.add(row.agentId)
       const entry = transcriptEntryFromRow(row)
       if (!entry?.role) continue
       blocks += blockCount
@@ -184,8 +188,37 @@ export async function readTranscript(root, source, signal, expectedFingerprint) 
     }
     if (fingerprint(await fd.stat()) !== fingerprint(stat)) throw new Error('file_changed')
     for (const [id, tail] of pending) sessions.get(id)?.splice(tail.start)
+    if (forkAgents.size > 0) for (const [id, entries] of sessions) sessions.set(id, withoutForkSpawnCopies(entries, forkSpawns(entries, forkAgents)))
     return { sessions, fingerprint: fingerprint(stat), complete: pending.size === 0 && start === buffer.length }
   } finally { await fd.close() }
+}
+
+/**
+ * The call that spawned each fork in this file, for `withoutForkSpawnCopies`
+ * (#3209). NanoClaw reads no `agent-<id>.meta.json` sidecar, so the fork's
+ * own transcript decides: a file whose `fork-context-ref` line names an
+ * agent opens that agent's thread with a copy of the parent's spawning call,
+ * the `Agent` (or older `Task`) tool use. Only that first entry is taken, and
+ * only when it is such a call, so a fork whose copy is missing keeps all of
+ * its own lines.
+ * @param {TranscriptEntry[]} entries @param {Set<string>} forkAgents
+ * @returns {Map<string, { tool_use_id: string, fork: boolean }>}
+ */
+function forkSpawns(entries, forkAgents) {
+  /** @type {Map<string, { tool_use_id: string, fork: boolean }>} */
+  const spawns = new Map()
+  /** @type {Set<string>} */
+  const seen = new Set()
+  for (const entry of entries) {
+    const agent = entry.agent_id
+    if (!agent || !forkAgents.has(agent) || seen.has(agent)) continue
+    seen.add(agent)
+    const first = entry.role === 'assistant' && Array.isArray(entry.content) ? entry.content[0] : undefined
+    if (first && typeof first === 'object' && first.type === 'tool_use' && (first.name === 'Agent' || first.name === 'Task') && typeof first.id === 'string') {
+      spawns.set(agent, { tool_use_id: first.id, fork: true })
+    }
+  }
+  return spawns
 }
 
 /**
