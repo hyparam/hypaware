@@ -117,7 +117,7 @@ test('rotation to a different inode discards the cached state, even when the new
     await fsp.writeFile(env.file, line('u-1', 'one', 1) + '\n' + line('u-2', 'two', 2) + '\n')
     const first = await loader.load(opts)
     assert.deepEqual(first.map((e) => e.provider_uuid), ['u-1', 'u-2'])
-    const before = await fsp.stat(env.file)
+    const before = await fsp.stat(env.file, { bigint: true })
 
     // Rotate: move the transcript aside (keeping it, so its inode stays
     // allocated and cannot be handed back) and write a fresh file at the
@@ -131,7 +131,7 @@ test('rotation to a different inode discards the cached state, even when the new
       env.file,
       line('u-9', 'nine', 9) + '\n' + line('u-10', 'ten', 10) + '\n' + line('u-11', 'eleven', 11) + '\n'
     )
-    const after = await fsp.stat(env.file)
+    const after = await fsp.stat(env.file, { bigint: true })
     assert.notEqual(after.ino, before.ino, 'precondition: the replacement is a different inode')
     assert.ok(after.size > before.size, 'precondition: the replacement is larger, so size reads as an append')
 
@@ -141,6 +141,29 @@ test('rotation to a different inode discards the cached state, even when the new
       ['u-9', 'u-10', 'u-11'],
       'the rotated-away file contributes nothing and the new file is read from byte zero'
     )
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('rotation distinguishes file IDs that round to the same number on Windows', async t => {
+  const env = await stage()
+  try {
+    const loader = createTranscriptLoader()
+    const opts = { projectsDir: env.dir, sessionId: SESSION, transcriptPath: env.file }
+    const stat = fsp.stat
+    let ino = 2n ** 53n
+    t.mock.method(fsp, 'stat', async (file, options) => {
+      const result = await stat(file, options)
+      if (file !== env.file) return result
+      return { ...result, ino: options?.bigint ? ino : Number(ino) }
+    })
+    await fsp.writeFile(env.file, line('u-1', 'one', 1) + '\n')
+    await loader.load(opts)
+    ino++
+    await fsp.writeFile(env.file, line('u-2', 'two', 2) + '\n' + line('u-3', 'three', 3) + '\n')
+    const rotated = await loader.load(opts)
+    assert.deepEqual(rotated.map(e => e.provider_uuid), ['u-2', 'u-3'])
   } finally {
     await env.cleanup()
   }
