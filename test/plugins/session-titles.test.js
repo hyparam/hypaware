@@ -146,17 +146,22 @@ test('Codex Desktop activity that moves updated_at under one name writes one tit
   let DatabaseSync
   try { ({ DatabaseSync } = await import('node:sqlite')) } catch { t.skip('node:sqlite unavailable'); return }
   const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-titles-activity-'))
-  t.after(() => fs.rm(homeDir, { recursive: true, force: true }))
+  /** @type {any} */
+  let db
+  // One hook, so the database is closed before its directory is removed: Windows will not delete an open file.
+  t.after(async () => {
+    db?.close()
+    await fs.rm(homeDir, { recursive: true, force: true })
+  })
   const root = path.join(homeDir, '.codex')
   await fs.mkdir(path.join(root, 'sessions'), { recursive: true })
   const rollout = path.join(root, 'sessions', 'rollout-activity.jsonl')
   const userLine = (/** @type {number} */ n) => JSON.stringify({ type: 'response_item', timestamp: at, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `turn ${n}` }] } }) + '\n'
   await fs.writeFile(rollout, JSON.stringify({ type: 'session_meta', payload: { id: 'thread-a', cwd: '/work/repo', timestamp: at } }) + '\n' + userLine(0))
-  const db = new DatabaseSync(path.join(root, 'state_5.sqlite'))
+  db = new DatabaseSync(path.join(root, 'state_5.sqlite'))
   db.exec('CREATE TABLE threads (id TEXT, name TEXT, title TEXT, updated_at INTEGER, updated_at_ms INTEGER)')
   db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?)').run('thread-a', 'Fix the parser', 'opening prompt', 0, Date.parse(at))
   const touch = (/** @type {string} */ name, /** @type {number} */ ms) => db.prepare('UPDATE threads SET name = ?, updated_at_ms = ? WHERE id = ?').run(name, ms, 'thread-a')
-  t.after(() => db.close())
   const provider = createCodexBackfillProvider({ homeDir })
 
   /** @type {Map<string, any>} */
