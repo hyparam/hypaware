@@ -283,3 +283,26 @@ test('a typed prompt is user input; a synthetic part, a synthetic message and a 
   const projected = projectOpenCodeSnapshot(v2)
   assert.deepEqual(projected?.messages.map((message) => [message.role, message.is_user_input]), [['user', true], ['synthetic', undefined]])
 })
+
+// OpenCode 2's `session.context` starts at the newest completed compaction, or
+// at the one before it when that window cannot replay. The listener's
+// compaction recovery keys on these shapes (#3195), so pin how they project.
+test('an OpenCode 2 context window that starts at a completed compaction projects it and the messages after it', () => {
+  const session = { id: 'ses_window', location: { directory: '/work/window' }, time: { created: 1000 } }
+  const compaction = (/** @type {string} */ id, /** @type {string} */ status) => ({ id, type: 'compaction', status, reason: 'auto', summary: `summary ${id}`, time: { created: 1005 } })
+  const tail = [
+    { id: 'msg_user', type: 'user', text: 'Next step', time: { created: 1010 } },
+    { id: 'msg_assistant', type: 'assistant', finish: 'stop', time: { created: 1011, completed: 1012 }, content: [{ type: 'text', text: 'Done' }] },
+  ]
+  const projected = projectOpenCodeSnapshot({ session, messages: [compaction('cmp_new', 'completed'), ...tail] })
+  assert.deepEqual(projected?.messages.map((message) => [message.role, message.message_id]), [
+    ['compaction', 'cmp_new'],
+    ['user', 'msg_user'],
+    ['assistant', 'msg_assistant'],
+  ])
+  const fallback = projectOpenCodeSnapshot({ session, messages: [compaction('cmp_old', 'completed'), tail[0], compaction('cmp_new', 'completed'), tail[1]] })
+  assert.deepEqual(fallback?.messages.map((message) => message.message_id), ['cmp_old', 'msg_user', 'cmp_new', 'msg_assistant'])
+  // A running compaction is not projected, so it is never mistaken for a boundary.
+  const running = projectOpenCodeSnapshot({ session, messages: [compaction('cmp_running', 'running'), ...tail] })
+  assert.deepEqual(running?.messages.map((message) => message.message_id), ['msg_user', 'msg_assistant'])
+})

@@ -6,6 +6,7 @@
 **Author:** Phil / Codex
 **Date:** 2026-11-03
 **Related:** LLP 0306, LLP 0502
+**Extended-by:** LLP 0644 (the listener starts that export itself when a new compaction appears)
 
 ## Public interfaces {#interfaces}
 
