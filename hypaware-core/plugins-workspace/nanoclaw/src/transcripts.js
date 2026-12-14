@@ -199,8 +199,10 @@ export async function readTranscript(root, source, signal, expectedFingerprint) 
  * own transcript decides: a file whose `fork-context-ref` line names an
  * agent opens that agent's thread with a copy of the parent's spawning call,
  * the `Agent` (or older `Task`) tool use. Only that first entry is taken, and
- * only when it is such a call, so a fork whose copy is missing keeps all of
- * its own lines.
+ * only when it is such a call with no parent line: the copy starts the fork's
+ * thread, while a call the fork made itself always follows another line. So a
+ * fork whose copy is missing keeps all of its own lines. Nothing waits for the
+ * copy's result line: a scan that lands between the two still drops the copy.
  * @param {TranscriptEntry[]} entries @param {Set<string>} forkAgents
  * @returns {Map<string, { tool_use_id: string, fork: boolean }>}
  */
@@ -214,7 +216,7 @@ function forkSpawns(entries, forkAgents) {
     if (!agent || !forkAgents.has(agent) || seen.has(agent)) continue
     seen.add(agent)
     const first = entry.role === 'assistant' && Array.isArray(entry.content) ? entry.content[0] : undefined
-    if (first && typeof first === 'object' && first.type === 'tool_use' && (first.name === 'Agent' || first.name === 'Task') && typeof first.id === 'string') {
+    if (!entry.parent_uuid && first && typeof first === 'object' && first.type === 'tool_use' && (first.name === 'Agent' || first.name === 'Task') && typeof first.id === 'string') {
       spawns.set(agent, { tool_use_id: first.id, fork: true })
     }
   }

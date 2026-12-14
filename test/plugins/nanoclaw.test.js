@@ -7,6 +7,7 @@ import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
 import { deriveIsUserInput } from '../../hypaware-core/plugins-workspace/ai-gateway/src/is_user_input.js'
+import { withUsageColumns } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
 import { createNanoclawBackfillProvider, writeGuards } from '../../hypaware-core/plugins-workspace/nanoclaw/src/backfill.js'
 import { readGroups, discoverFiles, discoverNanoclawRoots, readTranscript, projectTranscript, MAX_FILE_BYTES } from '../../hypaware-core/plugins-workspace/nanoclaw/src/transcripts.js'
 import { validateNanoclawConfig } from '../../hypaware-core/plugins-workspace/nanoclaw/src/config.js'
@@ -356,50 +357,85 @@ test('nanoclaw discover runs before NanoClaw setup and never enables capture', a
   await assert.rejects(fs.stat(env.HYP_CONFIG), { code: 'ENOENT' })
 })
 
+
 /**
  * A fork subagent's transcript as Claude Code writes it: a `fork-context-ref`
- * line, then a copy of the parent's spawning `Agent` call and a
- * `[tool_result, text]` line, under the fork's own uuids. The shape is taken
- * from fork transcripts on a HypForge Claude Code host; no NanoClaw host has
- * been seen running a fork (#3209).
- * @param {string} agentId @param {{ marker?: boolean, firstTool?: string }} [opts]
+ * line, then a copy of the parent's spawning `Agent` call (no parent line, the
+ * parent's API message id, request id and usage) and a `[tool_result, text]`
+ * line, under the fork's own uuids. The shape is taken from the 14 marked
+ * fork transcripts (of 16 forks) on a HypForge Claude Code host; no NanoClaw
+ * host has been seen running a fork (#3209).
+ * @param {string} agentId
+ * @param {{ marker?: boolean, firstTool?: string, firstParent?: string | null, endAfterCopy?: boolean }} [opts]
  */
 function forkTranscript(agentId, opts = {}) {
   const line = (/** @type {Record<string, unknown>} */ row) => JSON.stringify({ sessionId: 'nc-fork', agentId, isSidechain: true, ...row }) + '\n'
-  return (opts.marker === false ? '' : JSON.stringify({ type: 'fork-context-ref', agentId }) + '\n')
-    + line({ type: 'assistant', uuid: `${agentId}-call`, timestamp: '2026-10-21T10:00:00Z',
-      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_spawn', name: opts.firstTool ?? 'Agent', input: { prompt: 'do it' } }] } })
-    + line({ type: 'user', uuid: `${agentId}-result`, timestamp: '2026-10-21T10:00:01Z',
-      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_spawn', content: 'fork started' }, { type: 'text', text: 'You are a worker fork.' }] } })
-    + line({ type: 'assistant', uuid: `${agentId}-work`, timestamp: '2026-10-21T10:00:02Z',
+  const copy = line({ type: 'assistant', uuid: `${agentId}-call`, parentUuid: opts.firstParent ?? null, requestId: 'req-spawn', timestamp: '2026-10-21T10:00:00Z',
+    message: { id: 'msg-spawn', role: 'assistant', stop_reason: 'tool_use', usage: { input_tokens: 2, output_tokens: 8, cache_read_input_tokens: 1000 },
+      content: [{ type: 'tool_use', id: 'toolu_spawn', name: opts.firstTool ?? 'Agent', input: { prompt: 'do it' } }] } })
+  const rest = line({ type: 'user', uuid: `${agentId}-result`, parentUuid: `${agentId}-call`, timestamp: '2026-10-21T10:00:01Z',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_spawn', content: 'fork started' }, { type: 'text', text: 'You are a worker fork.' }] } })
+    + line({ type: 'assistant', uuid: `${agentId}-work`, parentUuid: `${agentId}-result`, timestamp: '2026-10-21T10:00:02Z',
       message: { role: 'assistant', content: [{ type: 'text', text: 'working on it' }] } })
+  return (opts.marker === false ? '' : JSON.stringify({ type: 'fork-context-ref', agentId }) + '\n') + copy + (opts.endAfterCopy ? '' : rest)
 }
 
-test('NanoClaw drops a fork subagent\'s copy of its spawning call, keeping the fork\'s own text at its part id (#3209)', async t => {
-  const { file, provider } = await setup(t)
+/** The parent session's own spawning call (with that response's usage) and its result. @param {string} file */
+async function writeForkParent(file) {
   const parent = (/** @type {Record<string, unknown>} */ row) => JSON.stringify({ sessionId: 'nc-fork', ...row }) + '\n'
-  await fs.writeFile(file, parent({ type: 'assistant', uuid: 'p-call', timestamp: '2026-10-21T10:00:00Z',
-    message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_spawn', name: 'Agent', input: { prompt: 'do it' } }] } })
-    + parent({ type: 'user', uuid: 'p-result', timestamp: '2026-10-21T10:00:05Z',
+  await fs.writeFile(file, parent({ type: 'assistant', uuid: 'p-call', parentUuid: 'p-prompt', requestId: 'req-spawn', timestamp: '2026-10-21T10:00:00Z',
+    message: { id: 'msg-spawn', role: 'assistant', stop_reason: 'tool_use', usage: { input_tokens: 2, output_tokens: 4099, cache_read_input_tokens: 1000 },
+      content: [{ type: 'tool_use', id: 'toolu_spawn', name: 'Agent', input: { prompt: 'do it' } }] } })
+    + parent({ type: 'user', uuid: 'p-result', parentUuid: 'p-call', timestamp: '2026-10-21T10:00:05Z',
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_spawn', content: 'the fork finished' }] } }))
-  const sub = path.join(path.dirname(file), 'session', 'subagents', 'agent-fork1.jsonl')
+}
+
+/** @param {string} file @param {string} agentId @param {string} body */
+async function writeSubagentFile(file, agentId, body) {
+  const sub = path.join(path.dirname(file), 'session', 'subagents', `agent-${agentId}.jsonl`)
   await fs.mkdir(path.dirname(sub), { recursive: true })
-  await fs.writeFile(sub, forkTranscript('fork1'))
+  await fs.writeFile(sub, body)
+}
+
+/**
+ * The spawning response's cache-read tokens as the token columns would hold
+ * them. The write path fills the columns with withUsageColumns; its single
+ * carrier pass (retainClaudeUsageCarriers) skips NanoClaw rows, since
+ * claudeUsage takes client_name claude and claude-desktop only.
+ * @param {any[]} result
+ */
+const cacheReadOfSpawn = result => withUsageColumns(result.map(r => ({ ...r }))).filter(r => r.request_id === 'req-spawn').reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0)
+
+test('NanoClaw drops a fork subagent\'s copy of its spawning call, keeping the fork\'s own text at its part id and the response\'s tokens once (#3209)', async t => {
+  const { file, provider } = await setup(t)
+  await writeForkParent(file)
+  await writeSubagentFile(file, 'fork1', forkTranscript('fork1'))
   const result = rows(await collect(provider))
   assert.deepEqual(result.filter(r => r.tool_call_id === 'toolu_spawn').map(r => r.part_id).sort(), ['p-call#0', 'p-result#0'])
   assert.deepEqual(result.filter(r => r.message_id === 'fork1-result').map(r => r.part_id), ['fork1-result#1'])
   assert.ok(result.some(r => r.part_id === 'fork1-work#0'))
+  // NanoClaw rows are not narrowed to one usage carrier at write (dataset.js claudeUsage is claude and claude-desktop only), so the copy's tokens would count twice.
+  assert.equal(cacheReadOfSpawn(result), 1000)
 })
 
-test('NanoClaw keeps every line of a subagent with no fork marker, or a fork whose first entry is not the spawning call (#3209)', async t => {
+test('NanoClaw drops the copy when the scan lands before the copy\'s result line is written (#3209)', async t => {
+  const { file, provider } = await setup(t)
+  await writeForkParent(file)
+  await writeSubagentFile(file, 'fork2', forkTranscript('fork2', { endAfterCopy: true }))
+  const result = rows(await collect(provider))
+  assert.deepEqual(result.filter(r => r.tool_call_id === 'toolu_spawn').map(r => r.part_id).sort(), ['p-call#0', 'p-result#0'])
+  assert.equal(cacheReadOfSpawn(result), 1000)
+})
+
+test('NanoClaw keeps every line of an unmarked subagent, and of a marked file whose first entry is not a parentless Agent call (#3209)', async t => {
   const { file, provider } = await setup(t)
   await fs.writeFile(file, '')
-  const dir = path.join(path.dirname(file), 'session', 'subagents')
-  await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(path.join(dir, 'agent-plain.jsonl'), forkTranscript('plain', { marker: false }))
-  await fs.writeFile(path.join(dir, 'agent-odd.jsonl'), forkTranscript('odd', { firstTool: 'Bash' }))
+  await writeSubagentFile(file, 'plain', forkTranscript('plain', { marker: false }))
+  await writeSubagentFile(file, 'odd', forkTranscript('odd', { firstTool: 'Bash' }))
+  // A fork whose copy is missing and whose own first action is an Agent call: that call follows another line.
+  await writeSubagentFile(file, 'own', forkTranscript('own', { firstParent: 'own-prompt' }))
   const result = rows(await collect(provider))
-  for (const agent of ['plain', 'odd']) {
-    assert.deepEqual(result.filter(r => r.agent_id === agent).map(r => r.part_id), [`${agent}-call#0`, `${agent}-result#0`, `${agent}-result#1`, `${agent}-work#0`])
+  for (const agent of ['plain', 'odd', 'own']) {
+    assert.deepEqual(result.filter(r => r.agent_id === agent).map(r => r.part_id), [`${agent}-call#0`, `${agent}-result#0`, `${agent}-result#1`, `${agent}-work#0`], agent)
   }
 })
