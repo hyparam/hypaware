@@ -737,9 +737,11 @@ export function npmGlobalPrefixArgs(platform = process.platform) {
 /**
  * The prefix from `npmGlobalPrefixArgs` output: its last non-empty line,
  * or undefined when that is empty, `undefined` (an npm that sets no
- * global prefix), not absolute, or redacted (a `***` path segment), so a
- * later npm that starts redacting here fails loudly instead of naming a
- * wrong directory.
+ * global prefix), not absolute, or redacted, so a later npm that starts
+ * redacting here fails loudly instead of naming a wrong directory. npm's
+ * redactor replaces only the UUID-like span with `***`, which can leave
+ * the rest of a path segment around it (`cache-***`), so any `***` in the
+ * path counts.
  *
  * @param {string} stdout
  * @returns {string | undefined}
@@ -747,7 +749,7 @@ export function npmGlobalPrefixArgs(platform = process.platform) {
 export function parseNpmGlobalPrefix(stdout) {
   const prefix = stdout.trim().split(/\r?\n/).filter(Boolean).pop()?.trim()
   if (!prefix || prefix === 'undefined' || !path.isAbsolute(prefix)) return undefined
-  if (prefix.split(/[\\/]/).includes('***')) return undefined
+  if (prefix.includes('***')) return undefined
   return prefix
 }
 
