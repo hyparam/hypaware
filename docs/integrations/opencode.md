@@ -57,8 +57,8 @@ stores them, so on these turns `input_tokens`, `cache_read_tokens` and
 - Anthropic turns on OpenCode's native Anthropic route that ran more than one
   iteration (server-side compaction or a fallback model): the earlier
   iterations' prompts are left out, so input and cache read low.
-- Google Interactions turns that report `raw_prompt_token`: input follows that
-  number, up or down.
+- Google Interactions turns where Google reports a separate raw prompt size
+  (`raw_prompt_token`): input follows that number, up or down.
 
 `output_tokens`, `reasoning_tokens` and `cost_usd` are unchanged. A
 single-iteration Anthropic turn, the usual case, is stored exactly as billed.
@@ -67,8 +67,10 @@ billed split, so HypAware cannot correct these counts.
 
 For a strictly billed input or cache total, leave out OpenCode rows whose
 `client_version` is 2.4.4 or later and whose `provider` is an Anthropic or
-Google one. Both columns are on every OpenCode row; `client_version` is the
-version recorded on the session. To see which versions and providers you have:
+Google one. Both columns are on every OpenCode row. `client_version` is the
+version recorded on the session, so a session started on an earlier OpenCode
+and continued on 2.4.4 or later may not be caught. To see which versions and
+providers you have:
 
 ```sh
 hyp query sql "select client_version, provider, count(*) from ai_gateway_messages where client_name = 'opencode' group by 1, 2 order by 1, 2"
