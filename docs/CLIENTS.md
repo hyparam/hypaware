@@ -119,7 +119,9 @@ succeed.
 
 Some integrations run scheduled recovery automatically. A positive
 `backfill.window_days` limits both join-time backfill and scheduled recovery;
-widening it can make older history eligible on the next sweep. `hyp detach` stops a client's schedules. The adapters
+widening it can make older history eligible on the next sweep. OpenCode 2.x is
+the exception: after a compaction, its listener exports the whole session
+whatever `window_days` or `on_join` say. `hyp detach` stops a client's schedules. The adapters
 differ in how `backfill.on_join` affects schedules, so consult the
 [recovery reference](CLI_REFERENCE.md#scheduled-recovery-sweeps-and-backfillwindow_days)
 before changing those settings.

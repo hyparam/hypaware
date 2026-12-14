@@ -1441,6 +1441,13 @@ import: any separate live capture continues, and an explicit
 live capture route, so disabling its schedule stops automatic capture entirely.
 Detach when you want to stop all capture for a client.
 
+`@hypaware/opencode` has no scheduled sweep, but on OpenCode 2.x the live
+listener exports a session once each time a compaction in it finishes, to
+recover what the compaction hid from live capture. That export writes the
+whole session, deduplicated against what is already stored, and ignores both
+`backfill.window_days` and `backfill.on_join: false`. Detach stops it. See the
+[OpenCode integration](integrations/opencode.md).
+
 ## Collect GitHub activity
 
 Plugin: `@hypaware/github`. Capture writes structural repository activity to

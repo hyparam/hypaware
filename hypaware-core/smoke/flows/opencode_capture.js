@@ -26,6 +26,10 @@ import { opencodePluginPath } from '../../plugins-workspace/opencode/src/attach.
  *   and proves both backfill runs write zero duplicate rows;
  * - proves `.hypignore` and in-memory session-ignore drops, source health, and
  *   exact detach cleanup;
+ * - posts an OpenCode 2 snapshot that starts at a new completed compaction and
+ *   proves the listener's one exact-session export recovers the reply live
+ *   capture missed (#3195), while an export that only overlaps live capture
+ *   writes zero rows;
  * - asserts adapter and backfill telemetry under the smoke run id.
  *
  * @param {{ harness: any, expect: any }} args
@@ -84,6 +88,10 @@ export async function run({ harness, expect }) {
   const optoutSessionId = `optout-${harness.devRunId}`
   const exported = exportFixture(sessionId, normalCwd)
   const ignoredExport = exportFixture(ignoredSessionId, ignoredCwd)
+  const compactedSessionId = `compacted-${harness.devRunId}`
+  const overlapSessionId = `overlap-${harness.devRunId}`
+  const compacted = v2CompactionFixture(compactedSessionId, normalCwd)
+  const overlap = v2CompactionFixture(overlapSessionId, normalCwd)
 
   try {
     await step('setup', async () => {
@@ -95,7 +103,7 @@ export async function run({ harness, expect }) {
       const binDir = path.join(harness.tmpDir, 'bin')
       await fs.mkdir(binDir, { recursive: true })
       const fakeCli = path.join(binDir, 'opencode')
-      await fs.writeFile(fakeCli, fakeOpenCodeScript({ exported, ignoredExport }), 'utf8')
+      await fs.writeFile(fakeCli, fakeOpenCodeScript({ exported, ignoredExport, compactionExports: [compacted.exported, overlap.exported] }), 'utf8')
       await fs.chmod(fakeCli, 0o755)
 
       process.env.HOME = fakeHome
@@ -280,16 +288,74 @@ export async function run({ harness, expect }) {
       expect.that('query: ignored export retained zero rows', ignoredRows, (v) => Number(v[0]?.row_count) === 0)
     })
 
+    // @ref LLP 0306#recovery-lane [tests]: a compaction that hid a settled
+    //   reply from live capture is recovered by one exact-session export
+    await step('compaction_recovery', async () => {
+      const started = kernel.sources.started('opencode')
+      /** @param {unknown} messages @param {string} id */
+      const post = (id, messages) => postJson(`${endpoint}/snapshot`, {
+        session: { id, location: { directory: normalCwd }, version: '2.3.1', time: { created: 1000 } },
+        messages,
+        entrypoint: 'cli',
+        entrypoint_source: 'plugin-process',
+        trigger: 'message.updated',
+      })
+      // Live capture saw the first turn and the next prompt; the reply to it
+      // settled and was compacted away before the next snapshot.
+      const before = await post(compactedSessionId, compacted.liveBefore)
+      expect.that('compaction: live snapshot before the compaction wrote three rows', before, (v) => v.status === 200 && v.body.rowsWritten === 3)
+      const after = await post(compactedSessionId, compacted.liveAfter)
+      expect.that('compaction: the compacted window wrote only the compaction row', after, (v) => v.status === 200 && v.body.rowsWritten === 1)
+      // A session whose whole history was already seen live.
+      const seen = await post(overlapSessionId, overlap.exported.messages)
+      expect.that('compaction: the overlap session was captured live', seen, (v) => v.status === 200 && v.body.rowsWritten === 5)
+
+      const deadline = Date.now() + 10_000
+      while (Number((await started?.status?.())?.details?.compaction_exports) < 2) {
+        if (Date.now() > deadline) throw new Error('opencode_capture: compaction exports did not finish')
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const rows = await queryRows({
+        sql: `select message_id, count(*) as row_count, count(distinct part_id) as part_count from ai_gateway_messages where session_id = '${compactedSessionId}' group by message_id order by message_id`,
+        kernel,
+        registry,
+        env: process.env,
+        expect,
+        label: 'compacted session',
+      })
+      expect.that('query: the missed reply was recovered once and nothing was duplicated', rows, (v) =>
+        v.length === 5 &&
+        v.every((/** @type {any} */ row) => Number(row.row_count) === 1 && Number(row.part_count) === 1) &&
+        v.some((/** @type {any} */ row) => row.message_id === `${compactedSessionId}-a2`)
+      )
+      const overlapRows = await queryRows({
+        sql: `select count(*) as row_count from ai_gateway_messages where session_id = '${overlapSessionId}'`,
+        kernel,
+        registry,
+        env: process.env,
+        expect,
+        label: 'overlap session',
+      })
+      expect.that('query: the overlapping export added no rows', overlapRows, (v) => Number(v[0]?.row_count) === 5)
+
+      // The same compaction again starts no second export.
+      await post(compactedSessionId, compacted.liveAfter)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const status = await started?.status?.()
+      expect.that('compaction: one export per compaction', status?.details?.compaction_exports, (v) => Number(v) === 2)
+    })
+
     await step('health_and_cleanup', async () => {
       const started = kernel.sources.started('opencode')
       const status = await started?.status?.()
       expect.that('status: listener ready', status?.state, (v) => v === 'ready')
       expect.that('status: live rows and replay events accounted', status, (v) =>
-        v?.rowsWritten === 3 &&
-        Number(v.details?.plugin_events) === 4 &&
+        v?.rowsWritten === 13 &&
+        Number(v.details?.plugin_events) === 8 &&
         Number(v.details?.policy_drops) === 1 &&
         Number(v.details?.session_drops) === 1 &&
-        v.details?.reconciliation_cursor === `${sessionId}:${sessionId}-assistant`
+        Number(v.details?.compaction_export_failures) === 0 &&
+        v.details?.reconciliation_cursor === `${compactedSessionId}:${compactedSessionId}-c1`
       )
 
       await kernel.sources.stop('opencode')
@@ -312,20 +378,38 @@ export async function run({ harness, expect }) {
     expect.that(
       'traces: snapshot receive spans prove the listener path ran',
       traces.filter((/** @type {any} */ trace) => trace.name === 'opencode.snapshot.receive'),
-      (v) => v.length === 4
+      (v) => v.length === 8
+    )
+    expect.that(
+      'traces: one compaction reconcile span per new compaction',
+      traces.filter((/** @type {any} */ trace) => trace.name === 'opencode.compaction.reconcile'),
+      (v) => v.length === 2
     )
     expect.that(
       'traces: every named smoke step carries the run id',
       traces.filter((/** @type {any} */ trace) =>
         String(trace.name).startsWith('smoke.step.') && trace.attributes?.[Attr.DEV_RUN_ID] === harness.devRunId
       ),
-      (v) => v.length === 8
+      (v) => v.length === 9
     )
     const logs = await expect.logs()
     expect.that(
       'logs: reconciliation reports the three live rows',
       logs.find((/** @type {any} */ entry) => entry.body === 'opencode.snapshot.reconciled')?.attributes,
       (v) => Number(v?.rows_written) === 3 && v?.entrypoint === 'desktop'
+    )
+    const reconciles = logs.filter((/** @type {any} */ entry) => entry.body === 'opencode.compaction.reconcile')
+    expect.that(
+      'logs: the compaction reconcile recovered one row and the overlap none',
+      reconciles.map((/** @type {any} */ entry) => [entry.attributes?.session_id, entry.attributes?.status, Number(entry.attributes?.rows_written)]),
+      (v) => v.length === 2 &&
+        v.some(([id, status, written]) => id === compactedSessionId && status === 'ok' && written === 1) &&
+        v.some(([id, status, written]) => id === overlapSessionId && status === 'ok' && written === 0)
+    )
+    expect.that(
+      'logs: compaction reconcile telemetry carries no content or paths',
+      JSON.stringify(reconciles.map((/** @type {any} */ entry) => entry.attributes)),
+      (v) => !v.includes(normalCwd) && !v.includes('answer') && !v.includes('summary')
     )
     expect.that(
       'logs: .hypignore drop is observable',
@@ -385,7 +469,37 @@ function exportFixture(sessionId, cwd) {
   }
 }
 
-/** @param {{ exported: ReturnType<typeof exportFixture>, ignoredExport: ReturnType<typeof exportFixture> }} fixtures */
+/**
+ * An OpenCode 2 session whose second reply live capture never saw: it settled
+ * and was compacted away between two snapshots. `exported` is what
+ * `opencode session export` returns for it.
+ *
+ * @param {string} sessionId @param {string} cwd
+ */
+function v2CompactionFixture(sessionId, cwd) {
+  /** @param {number} n */
+  const user = (n) => ({ id: `${sessionId}-u${n}`, type: 'user', text: `prompt ${n}`, time: { created: 1000 + n * 10 } })
+  /** @param {number} n */
+  const assistant = (n) => ({
+    id: `${sessionId}-a${n}`,
+    type: 'assistant',
+    model: { id: 'gpt-5.6-luna', providerID: 'openai' },
+    finish: 'stop',
+    time: { created: 1001 + n * 10, completed: 1002 + n * 10 },
+    content: [{ type: 'text', text: `answer ${n}` }],
+  })
+  const compaction = { id: `${sessionId}-c1`, type: 'compaction', status: 'completed', reason: 'auto', summary: 'summary 1', time: { created: 1030 } }
+  return {
+    liveBefore: [user(1), assistant(1), user(2)],
+    liveAfter: [compaction],
+    exported: {
+      info: { id: sessionId, location: { directory: cwd }, version: '2.3.1', time: { created: 1000, updated: 1030 } },
+      messages: [user(1), assistant(1), user(2), assistant(2), compaction],
+    },
+  }
+}
+
+/** @param {{ exported: ReturnType<typeof exportFixture>, ignoredExport: ReturnType<typeof exportFixture>, compactionExports: Array<{ info: { id: string } }> }} fixtures */
 function fakeOpenCodeScript(fixtures) {
   const sessions = [fixtures.exported.info, fixtures.ignoredExport.info].map((info) => ({
     id: info.id,
@@ -399,6 +513,8 @@ const sessions = ${JSON.stringify(sessions)}
 const exportsById = ${JSON.stringify({
     [fixtures.exported.info.id]: fixtures.exported,
     [fixtures.ignoredExport.info.id]: fixtures.ignoredExport,
+    // Not listed above, so only an exact-id export reaches them.
+    ...Object.fromEntries(fixtures.compactionExports.map((fixture) => [fixture.info.id, fixture])),
   })}
 if (args[0] === '--version') {
   process.stdout.write('1.19.5\\n')

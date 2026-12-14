@@ -40,8 +40,16 @@ time window, and exports each selected session. It uses `opencode export` on
 `opencode db` command, so there backfill selects only the top-level sessions of
 the project `hyp backfill` runs in, as it did before, without subagents.
 
-OpenCode 2.x runs plugins in its shared server. On 2.x, live capture records
-only the messages since the session's last compaction. To record the earlier
-ones, run `hyp backfill opencode`. On 2.x the `entrypoint` column is `unknown`,
+OpenCode 2.x runs plugins in its shared server. On 2.x, live capture sees only
+the messages since the session's last compaction. When a compaction finishes,
+the daemon exports that session once (`opencode session export`) and records
+the messages live capture missed, including the ones before the compaction.
+This export writes the whole session and does not apply `backfill.window_days`
+or `backfill.on_join: false`. It needs the `opencode` CLI on the daemon's
+`PATH`. Without it (a Desktop-only install, or a CLI the background service
+cannot find), the daemon log warns once with `opencode_cli_absent` and
+`hyp daemon status --json` shows `compaction_export_unavailable: true`; run
+`hyp backfill opencode` from your shell to record the earlier messages. On 2.x
+the `entrypoint` column is `unknown`,
 because the shared server does not say which frontend sent an event. On 1.x it
 is `cli` or `desktop`.

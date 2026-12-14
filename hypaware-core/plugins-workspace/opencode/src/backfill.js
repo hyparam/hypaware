@@ -10,7 +10,7 @@ import { cmdFileSpawnPlan } from '../../../../src/core/util/cmd_file.js'
 import { isPlainObject, stringValue } from 'hypaware/core/util'
 import { openCodeSessionCwd, projectOpenCodeSnapshot } from './projector.js'
 
-/** @import { BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js' */
+/** @import { AiGatewayProjectedExchange, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js' */
 
 const execFileAsync = promisify(execFile)
 const MAX_SESSION_LIST = 1000
@@ -142,18 +142,11 @@ async function* runBackfill(deps) {
         continue
       }
     }
-    // Export only the exact ID selected above. Never call bare `export`, which
-    // would choose a latest session unrelated to the requested window.
-    // @ref LLP 0306#recovery-lane [implements]: bounded metadata selection,
-    //   then exact-session content export
+    const result = await exportOpenCodeSession(item.id, deps, { entrypoint: 'unknown', entrypointSource: 'historical-export' })
     // One unreadable session must not sink the rest of the run: the peer
     // adapters (codex, openclaw) warn and continue, and this loop can hold up
     // to MAX_SESSION_LIST sessions behind a single bad export.
-    let exported
-    try {
-      const rawExport = await deps.runCommand(['export', item.id], EXPORT_TIMEOUT_MS)
-      exported = JSON.parse(rawExport)
-    } catch (err) {
+    if (result.status === 'failed') {
       deps.ctx.log.warn('opencode.backfill.session_read_failed', {
         component: 'plugin.opencode.backfill',
         operation: 'backfill.scan',
@@ -161,44 +154,72 @@ async function* runBackfill(deps) {
         session_id: item.id,
         status: 'error',
         error_kind: 'session_read_failed',
-        error: errMessage(err),
+        error: errMessage(result.error),
       })
       continue
     }
-    const session = isPlainObject(exported) && isPlainObject(exported.info) ? exported.info : undefined
-    const cwd = openCodeSessionCwd(session)
-    if (!cwd) {
-      yield /** @type {BackfillEvent} */ ({
-        type: 'event',
-        event: 'missing_cwd',
-        attributes: { session_id: item.id },
-      })
+    if (result.status === 'skipped') {
+      if (result.reason !== 'empty') {
+        yield /** @type {BackfillEvent} */ ({
+          type: 'event',
+          event: SKIP_EVENTS[result.reason],
+          attributes: result.reason === 'missing_cwd' ? { session_id: item.id } : { session_id: item.id, class: 'ignore' },
+        })
+      }
       continue
     }
-    // On the exact-id path `item.directory` is never populated, so this is the
-    // only place the policy is consulted for those sessions. Report the drop
-    // the same way the pre-export check does, or a `.hypignore` session is
-    // silently absent from the run report rather than visibly withheld.
-    const policy = deps.resolver.resolve(cwd)
-    if (policy.class === 'ignore') {
-      yield /** @type {BackfillEvent} */ ({
-        type: 'event',
-        event: 'usage_policy_drop',
-        attributes: { session_id: item.id, class: 'ignore' },
-      })
-      continue
-    }
-    const projection = projectOpenCodeSnapshot(exported, {
-      entrypoint: 'unknown',
-      entrypointSource: 'historical-export',
-    })
-    if (!projection) continue
-    yield projectedExchangeItem(projection, {
+    yield projectedExchangeItem(result.projection, {
       client_name: 'opencode',
       source_path: `opencode export ${item.id}`,
       native_id: item.id,
     })
   }
+}
+
+/** The backfill run report's event for each reason an export is withheld. */
+const SKIP_EVENTS = /** @type {const} */ ({
+  session_ignored: 'session_ignore_drop',
+  usage_policy: 'usage_policy_drop',
+  missing_cwd: 'missing_cwd',
+})
+
+/**
+ * Export one OpenCode session by its exact id and project it, behind the
+ * privacy gates every producer of these rows applies: the session-ignore
+ * list, a known cwd, and the usage policy (`.hypignore` and the machine-local
+ * list) read from the exported session's own directory. local-only is not a
+ * drop: its rows keep their cwd, so the export seam withholds them exactly as
+ * it does live rows. Shared by the backfill provider and the listener's
+ * compaction recovery, so the two cannot drift apart.
+ *
+ * @param {string} id
+ * @param {{ resolver: ReturnType<typeof createUsagePolicyResolver>, runCommand: (args: string[], timeoutMs: number) => Promise<string>, ignoredSessions?: Set<string> }} deps
+ * @param {{ entrypoint: string, entrypointSource: string }} projectOpts
+ * @returns {Promise<{ status: 'ok', projection: AiGatewayProjectedExchange } | { status: 'skipped', reason: 'session_ignored' | 'usage_policy' | 'missing_cwd' | 'empty' } | { status: 'failed', error: unknown }>}
+ */
+export async function exportOpenCodeSession(id, deps, projectOpts) {
+  if (deps.ignoredSessions?.has(id)) return { status: 'skipped', reason: 'session_ignored' }
+  // Export only this exact ID. Never call bare `export`, which would choose a
+  // latest session unrelated to the one asked for.
+  // @ref LLP 0306#recovery-lane [implements]: bounded metadata selection,
+  //   then exact-session content export
+  let exported
+  try {
+    exported = JSON.parse(await deps.runCommand(['export', id], EXPORT_TIMEOUT_MS))
+  } catch (error) {
+    return { status: 'failed', error }
+  }
+  const session = isPlainObject(exported) && isPlainObject(exported.info) ? exported.info : undefined
+  const cwd = openCodeSessionCwd(session)
+  if (!cwd) return { status: 'skipped', reason: 'missing_cwd' }
+  // On the exact-id paths no listing supplied a directory, so this is the
+  // only place the policy is consulted for those sessions. The caller reports
+  // the drop the same way the pre-export check does, or a `.hypignore`
+  // session is silently absent from the run report rather than visibly
+  // withheld.
+  if (deps.resolver.resolve(cwd).class === 'ignore') return { status: 'skipped', reason: 'usage_policy' }
+  const projection = projectOpenCodeSnapshot(exported, projectOpts)
+  return projection ? { status: 'ok', projection } : { status: 'skipped', reason: 'empty' }
 }
 
 /**
@@ -259,7 +280,7 @@ export function createOpenCodeCommandRunner(runCommand = runOpenCode) {
  * @param {unknown} err
  * @returns {boolean}
  */
-function isMissingBinary(err) {
+export function isMissingBinary(err) {
   if (!(err instanceof Error)) return false
   const code = /** @type {NodeJS.ErrnoException} */ (err).code
   // Through cmd.exe (the win32 spawn below) a missing binary is not a spawn
