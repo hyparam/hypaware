@@ -62,7 +62,7 @@ function fakeNpmRunner() {
   const calls = []
   const runner = async (cmd, args) => {
     calls.push({ cmd, args })
-    if (args.join(' ') === 'prefix -g') {
+    if (args[0] === 'exec') {
       return { exitCode: 0, stdout: `${GLOBAL_PREFIX}\n`, stderr: '' }
     }
     return { exitCode: 0, stdout: '', stderr: '' }

@@ -1250,7 +1250,7 @@ function fakeNpm(o = {}) {
   const calls = []
   const runner = async (/** @type {string} */ _cmd, /** @type {string[]} */ args) => {
     calls.push(args)
-    if (args[0] === 'prefix') return { exitCode: 0, stdout: '/tmp/global', stderr: '' }
+    if (args[0] === 'exec') return { exitCode: 0, stdout: '/tmp/global', stderr: '' }
     return { exitCode: o.installOk === false ? 1 : 0, stdout: '', stderr: 'EACCES' }
   }
   return { runner, calls }

@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { isEphemeralBinPath } from '../cli/global_install.js'
+import { isEphemeralBinPath, npmGlobalPrefixArgs, parseNpmGlobalPrefix } from '../cli/global_install.js'
 import { warningsRecordBootFailure } from '../daemon/boot_failure.js'
 import { processIsAlive, readPidFile } from '../daemon/pid.js'
 import { daemonRunDir, localConfigPath, selfUpdateStatePath, stateRootFromEnv, statusFilePath } from '../runtime/paths.js'
@@ -438,7 +438,7 @@ function registryOrigin(raw) {
  *
  * `applySelfUpdate` refuses this root anyway (it compares against npm's prefix),
  * so what the verdict buys is everything around that refusal: no daily registry
- * probe, no `npm prefix -g` spawned to ask what the path already
+ * probe, no npm global prefix lookup spawned to ask what the path already
  * answers, and no sticky `apply_failed` error putting a permanent
  * "self-update: degraded" line on `hyp status` for a machine with nothing wrong
  * with it (issue #1622).
@@ -654,14 +654,15 @@ export async function applySelfUpdate(opts) {
   const platform = opts.platform ?? process.platform
   const log = opts.log ?? (() => {})
 
-  // `npm prefix -g` is where `npm install -g` below installs. Not
-  // `npm config get prefix`, which refuses a prefix path with a UUID-like
-  // segment (issue #3097) and so stopped updates and the rollback there.
-  const prefixResult = await run('npm', ['prefix', '-g'], { env })
+  // Where `npm install -g` below installs, read the one way npm answers for
+  // a prefix path with a UUID-like segment (issue #3097; see
+  // npmGlobalPrefixArgs). The package root is the working directory so a
+  // project .npmrc elsewhere cannot change the answer.
+  const prefixResult = await run('npm', npmGlobalPrefixArgs(), { env, cwd: packageRoot })
   if (prefixResult.exitCode !== 0) {
     return { applied: false, reason: 'npm_prefix_failed', detail: npmDetail(prefixResult) }
   }
-  const prefix = prefixResult.stdout.trim().split(/\r?\n/).filter(Boolean).pop()
+  const prefix = parseNpmGlobalPrefix(prefixResult.stdout)
   if (!prefix) return { applied: false, reason: 'npm_prefix_failed' }
   const globalRoot = platform === 'win32'
     ? path.join(prefix, 'node_modules', opts.name)

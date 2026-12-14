@@ -128,8 +128,8 @@ EOF
 
   # Redirect the npm global prefix through the sandbox HOME's .npmrc rather
   # than npm_config_* env vars: `npm config get prefix` can refuse a prefix
-  # set from the environment (issue #3097). `hyp` now reads the prefix with
-  # `npm prefix -g`, which answers either way; the .npmrc keeps it simple.
+  # set from the environment (issue #3097). `hyp` now reads the prefix
+  # through `npm exec`, which answers either way; the .npmrc keeps it simple.
   if [[ ! -f "$SANDBOX_HOME/.npmrc" ]]; then
     cat > "$SANDBOX_HOME/.npmrc" <<EOF
 prefix=$NPM_PREFIX

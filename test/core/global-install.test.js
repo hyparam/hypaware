@@ -17,6 +17,7 @@ import {
   isEphemeralBinPath,
   isEphemeralRecordedBinPath,
   isNpxBinPath,
+  npmGlobalPrefixArgs,
 } from '../../src/core/cli/global_install.js'
 
 test('isNpxBinPath detects npm _npx cache entries', () => {
@@ -395,7 +396,7 @@ test('ensureDurableBin installs the current package globally and returns the glo
     stderr: makeBuf(),
     async runner(cmd, args) {
       calls.push({ cmd, args })
-      if (args.join(' ') === 'prefix -g') {
+      if (args[0] === 'exec') {
         return { exitCode: 0, stdout: '/Users/hyp/.npm-global\n', stderr: '' }
       }
       return { exitCode: 0, stdout: '', stderr: '' }
@@ -412,7 +413,7 @@ test('ensureDurableBin installs the current package globally and returns the glo
   })
   assert.deepEqual(calls[1], {
     cmd: 'npm',
-    args: ['prefix', '-g'],
+    args: npmGlobalPrefixArgs(),
   })
   assert.match(stdout.text(), /npx detected: installing durable CLI with npm install -g hypaware@latest\n/)
   // The tag, not the bare name: on a Node below the current engines floor the
@@ -512,7 +513,7 @@ for (const scenario of [
         return answers.shift() ?? false
       },
       runner: async (_cmd, args) => {
-        if (args[0] === 'prefix') return { exitCode: 0, stdout: '/tmp/global', stderr: '' }
+        if (args[0] === 'exec') return { exitCode: 0, stdout: '/tmp/global', stderr: '' }
         installs++
         return { exitCode: scenario.npmFails ? 1 : 0, stdout: '', stderr: 'EACCES' }
       },
@@ -550,10 +551,10 @@ test('a prefix lookup failure also allows an explicit temporary fallback', async
   const stderr = makeBuf()
   const result = await ensureDurableBin({
     binPath, env: {}, stdout: makeBuf(), stderr, interactive: false, force: true,
-    runner: async (_cmd, args) => ({ exitCode: args[0] === 'prefix' ? 1 : 0, stdout: '', stderr: 'no prefix' }),
+    runner: async (_cmd, args) => ({ exitCode: args[0] === 'exec' ? 1 : 0, stdout: '', stderr: 'no prefix' }),
   })
   assert.equal(result.binPath, binPath)
-  assert.match(stderr.text(), /npm prefix -g failed/)
+  assert.match(stderr.text(), /npm global prefix lookup failed/)
 })
 
 test('PATH guidance ignores npm temporary bins and quotes paths without editing the shell', { skip: process.platform === 'win32' && 'the guidance is a POSIX-shell surface (export PATH=), and its alias probe needs symlinks' }, async (t) => {

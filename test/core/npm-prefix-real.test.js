@@ -3,7 +3,9 @@
 // `npm config get prefix` refuses any value npm's redactor would change, so a
 // prefix path with a UUID-like segment failed with "The prefix option is
 // protected" and stopped npx setup, automatic updates and the boot-failure
-// rollback (issue #3097). The mocked tests could not see that refusal.
+// rollback (issue #3097). From npm 11.6.0 `npm prefix -g` answers instead,
+// but prints that segment as `***` with exit 0, a wrong path. The mocked
+// tests could see neither, so these run whichever npm is first on PATH.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -13,7 +15,7 @@ import { realpathSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { ensureDurableBin } from '../../src/core/cli/global_install.js'
+import { ensureDurableBin, npmGlobalPrefixArgs } from '../../src/core/cli/global_install.js'
 import { applySelfUpdate } from '../../src/core/update/self_update.js'
 
 // The shape npm's redactor blanks (a UUID), as a directory name.
@@ -155,7 +157,7 @@ for (const spec of CASES) {
         },
       })
 
-      assert.deepEqual(prefixCalls, [['npm', 'prefix', '-g']])
+      assert.deepEqual(prefixCalls, [['npm', ...npmGlobalPrefixArgs()]])
       assert.equal(result.installed, true, JSON.stringify(result))
       assert.ok(result.globalPrefix, 'a prefix was reported')
       assert.equal(real(result.globalPrefix), real(prefix))
