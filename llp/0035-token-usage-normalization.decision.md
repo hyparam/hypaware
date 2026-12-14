@@ -204,10 +204,11 @@ stored message, its parts or its events marks an affected turn or carries the
 billed split, so the adapter cannot correct or drop exactly those turns, and no
 usage key is added for them.
 
-Decided by Phil on 2026-12-14 (hypaware #3199): keep recording the counts as
-OpenCode stores them and document the caveat. A strictly billed input or cache
-total leaves out OpenCode rows at `client_version` 2.4.4 or later on Anthropic
-and Google providers. This rests on OpenCode's source at v2.4.3 and v2.4.4, not
+Phil's answer on 2026-12-14 (hypaware #3199): not a big deal for now, since
+HypAware will need its own token counter eventually. So the adapter keeps
+recording the counts as OpenCode stores them and the caveat is documented. A
+strictly billed input or cache total leaves out OpenCode rows at
+`client_version` 2.4.4 or later on Anthropic and Google providers. This rests on OpenCode's source at v2.4.3 and v2.4.4, not
 on a running OpenCode.
 
 ## Alternatives considered
