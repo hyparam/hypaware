@@ -6,6 +6,7 @@
 **Author:** Kenny / HypForge
 **Date:** 2026-11-03
 **Related:** LLP 0568, LLP 0503, LLP 0566
+**Extended-by:** LLP 0647 (#server-skip: the server cache also skips export redaction, by a second kernel option)
 
 Extends [LLP 0568](0568-record-time-secret-redaction.decision.md) (#default:
 record-time redaction gains one kernel option that turns it off, used by the

@@ -251,11 +251,12 @@ export function resolveIcebergDir(tablePath) {
  *   sourceWithholdResolver?: SourceWithholdResolver,
  *   redaction?: ExportRedactionConfig,
  *   recordRedaction?: boolean,
+ *   exportRedaction?: boolean,
  * }} args
  * @returns {ExtendedQueryStorageService}
  * @ref LLP 0013#write-path-and-query [implements]: kernel-owned cache write path; every source row lands here
  */
-export function createQueryStorageService({ cacheRoot, getDeclaration, getSettleHook, usagePolicyResolver, sourceWithholdResolver, redaction, recordRedaction = true }) {
+export function createQueryStorageService({ cacheRoot, getDeclaration, getSettleHook, usagePolicyResolver, sourceWithholdResolver, redaction, recordRedaction = true, exportRedaction = true }) {
   if (!cacheRoot) throw new Error('createQueryStorageService: cacheRoot is required')
   const logger = getLogger('cache')
   const sessionPurges = createSessionPurgeStore(cacheRoot)
@@ -735,7 +736,9 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
       const since = continuationToSeq(opts.since)
       const dataset = datasetForTablePath(cacheRoot, tablePath) ?? 'unknown'
       const projected = opts.columns?.filter((c) => !INTERNAL_FIELDS.includes(c))
-      const needsRedaction = projected === undefined || projected.some(column => !isExportIdentityColumn(column))
+      // @ref LLP 0647#server-skip [implements]: off only for the server cache, by kernel option, not config
+      // The server's cache stores rows a client already redacted on the way out; it skips this pass.
+      const needsRedaction = exportRedaction && (projected === undefined || projected.some(column => !isExportIdentityColumn(column)))
       // @ref LLP 0070#enforce [constrained-by]: withholding must not depend on
       // the caller's projection. The filter reads each row's own `cwd`; a
       // `columns` projection that omits `cwd` would leave the projected row
