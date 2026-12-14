@@ -56,9 +56,16 @@ jobs:
   # #2881) - promote it into `required` once it has soaked. The explicit
   # per-test timeout is load-bearing: without it one product-telemetry child
   # hangs the run on win32.
+  # EXPERIMENT, not for merge: the same suite with Defender real-time scanning
+  # on and off, twice each, to measure what it costs on the hosted runner.
   test-windows:
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        defender: ['on', 'off']
+        rep: [1, 2]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -66,8 +73,30 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: package.json
+      - name: Runner and Defender state
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled | Format-List
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring, ExclusionPath, ExclusionProcess | Format-List
+          "TEMP=$env:TEMP"
+          "workspace=$env:GITHUB_WORKSPACE"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Root, Used, Free
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+      - name: Turn Defender real-time scanning off
+        if: matrix.defender == 'off'
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled | Format-List
       - run: npm i
+      - name: Defender CPU before the tests
+        shell: pwsh
+        run: Get-Process MsMpEng -ErrorAction SilentlyContinue | Select-Object Name, CPU | Format-List
       - run: npm test -- --test-timeout=120000
+      - name: Defender CPU after the tests
+        if: always()
+        shell: pwsh
+        run: Get-Process MsMpEng -ErrorAction SilentlyContinue | Select-Object Name, CPU | Format-List
 
   langgraph:
     runs-on: ubuntu-latest
