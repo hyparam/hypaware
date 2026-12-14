@@ -23,7 +23,7 @@ reuses code it never calls. That helper has since been renamed
 
 The automatic update and `hyp update` both install through
 `applySelfUpdate` in `src/core/update/self_update.js`. It spawns npm through
-that module's own command runner: `npm config get prefix` to confirm the
+that module's own command runner: `npm prefix -g` to confirm the
 running package root is the npm global install, then
 `npm install -g <name>@<version>`, then the installed-version check and the
 preflight of [LLP 0365](./0365-self-update-cannot-strand-the-daemon.decision.md).
