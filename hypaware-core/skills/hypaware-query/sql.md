@@ -3,7 +3,7 @@
 The query interface is read-only. Schema discovery, column names, and usage
 accounting are covered in [SKILL.md](SKILL.md).
 
-- **Time filters.** Compare `message_created_at` against UTC bounds and keep the `Z`: zone-less instants use the host's local time. There is no `DATE()` function; use `date`, `DATE_TRUNC('day', message_created_at)`, or `CAST(message_created_at AS DATE)`.
+- **Time filters.** Compare `message_created_at` against UTC bounds and keep the `Z`; a zone-less instant is read as UTC. There is no `DATE()` function; use `date`, `DATE_TRUNC('day', message_created_at)`, or `CAST(message_created_at AS DATE)`.
 - **JSON fields.** Use `JSON_EXTRACT_STRING(col, '$.path')`; dotted names such as `usage.output_tokens` are not columns.
 - **User input.** `is_user_input` is true for a prompt given to the agent, including one sent by an SDK or headless run, and false for everything known to be something else: assistant and tool rows, tool results, subagent threads, compaction summaries, and injected context. Role alone includes injected turns. For Claude, `JSON_EXTRACT_STRING(attributes, '$.claude.prompt_source') = 'typed'` narrows to turns typed at the prompt.
 - **Unknown rows.** NULL means the client recorded no marker (older client versions, and clients without one), which is different from false. Count `is_user_input IS NULL` user text rows by day, installation, and source before trusting a total, and report known counts separately from any estimate over unknown rows. Text heuristics are imperfect for Claude and unreliable for Codex.
