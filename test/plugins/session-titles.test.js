@@ -10,6 +10,7 @@ import { createClaudeBackfillProvider } from '../../hypaware-core/plugins-worksp
 import { readCodexSessionTitles, readCodexTitleDatabase } from '../../hypaware-core/plugins-workspace/codex/src/session_titles.js'
 import { aiGatewayBackfillMaterializer } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
 import { projectOpenCodeSnapshot } from '../../hypaware-core/plugins-workspace/opencode/src/projector.js'
+import { createOpenCodeBackfillProvider } from '../../hypaware-core/plugins-workspace/opencode/src/backfill.js'
 import { projectCloudHistory } from '../../hypaware-core/plugins-workspace/codex-cloud/src/cloud.js'
 import { aiGatewayRowsFromProjectedExchange, createAiGatewayConversationState } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
 import { captureSessionTitle } from '../../src/core/backfill/session_title.js'
@@ -245,6 +246,68 @@ test('a scan whose title database cannot be read keeps the title revisions, so a
   assert.equal(titleRows.size, 3, 'the rename back writes its own row')
   const newest = [...titleRows.values()].sort((a, b) => a.attributes.session.title_updated_at.localeCompare(b.attributes.session.title_updated_at)).at(-1)
   assert.equal(newest.attributes.session.title, 'Original name')
+})
+
+test('OpenCode activity that moves time.updated under one name writes one title row; a rename and a rename back each write one (#3212)', async () => {
+  // OpenCode moves `time.updated` on every user message and model step, under an unchanged name.
+  const session = { id: 'ses_activity', directory: '/work/repo', title: 'Fix the parser', time: { created: Date.parse(at), updated: Date.parse(at) } }
+  /** @type {any[]} */
+  const messages = []
+  const turn = (/** @type {number} */ n) => {
+    const created = Date.parse(at) + n * 60_000
+    messages.push({ info: { id: `msg-${n}`, role: 'user', time: { created } }, parts: [{ id: `part-${n}`, type: 'text', text: `turn ${n}` }] })
+    session.time.updated = created + 500
+  }
+  const runCommand = async (/** @type {string[]} */ args) => args[0] === 'export'
+    ? JSON.stringify({ info: structuredClone(session), messages })
+    : JSON.stringify([{ id: session.id, directory: session.directory, updated: session.time.updated }])
+  const provider = createOpenCodeBackfillProvider({ runCommand })
+
+  /** @type {Map<string, any>} */
+  const titleRows = new Map()
+  // Storage keeps the first row written under a part_id, so the collector does too.
+  const collect = async () => { for (const row of metadata((await scan(provider)).rows)) if (!titleRows.has(row.part_id)) titleRows.set(row.part_id, row) }
+  turn(0)
+  await collect()
+  for (let n = 1; n <= 20; n++) {
+    turn(n)
+    await collect()
+  }
+  assert.equal(titleRows.size, 1, 'activity under one name writes one title row')
+
+  session.title = 'Parser and lexer'
+  turn(30)
+  await collect()
+  assert.equal(titleRows.size, 2, 'a real rename writes one row')
+
+  session.title = 'Fix the parser'
+  turn(40)
+  await collect()
+  turn(41)
+  await collect()
+  assert.equal(titleRows.size, 3, 'a rename back to an earlier name writes one row, and activity after it none')
+  // Readers pick the newest update time: the name the session has now.
+  const newest = [...titleRows.values()].sort((a, b) => a.attributes.session.title_updated_at.localeCompare(b.attributes.session.title_updated_at)).at(-1)
+  assert.equal(newest.attributes.session.title, 'Fix the parser')
+  assert.equal(newest.attributes.session.title_updated_at, new Date(Date.parse(at) + 40 * 60_000 + 500).toISOString())
+})
+
+test('OpenCode live snapshots and export recovery sharing one map give a rename the same title row (#3212)', () => {
+  /** @type {Map<string, { name: string, revision: string }>} */
+  const titleRevisions = new Map()
+  const snapshot = (/** @type {string} */ title, /** @type {number} */ updated) => ({
+    info: { id: 'ses_lanes', directory: '/work/repo', title, time: { created: Date.parse(at), updated } },
+    messages: [{ info: { id: 'msg-1', role: 'user', time: { created: Date.parse(at) } }, parts: [{ id: 'part-1', type: 'text', text: 'hello' }] }],
+  })
+  const titleId = (/** @type {any} */ exchange) => exchange?.messages.at(-1)?.message_id
+  const first = titleId(projectOpenCodeSnapshot(snapshot('First name', Date.parse(at) + 1000), { titleRevisions }))
+  const renamedLive = titleId(projectOpenCodeSnapshot(snapshot('Second name', Date.parse(at) + 2000), { titleRevisions }))
+  // The export runs later; OpenCode has moved time.updated again under the same name.
+  const renamedExport = titleId(projectOpenCodeSnapshot(snapshot('Second name', Date.parse(at) + 9000), { entrypointSource: 'historical-export', titleRevisions }))
+  assert.notEqual(first, renamedLive)
+  assert.equal(renamedExport, renamedLive)
+  // Without a map the revision is the bare name: activity still deduplicates.
+  assert.equal(titleId(projectOpenCodeSnapshot(snapshot('First name', Date.parse(at) + 3000))), titleId(projectOpenCodeSnapshot(snapshot('First name', Date.parse(at) + 4000))))
 })
 
 test('Codex title database budget counts committed WAL pages, not only the main file', async t => {

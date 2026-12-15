@@ -31,6 +31,10 @@ Codex's `threads.updated_at` moves on ordinary thread activity, so for Codex it
 is not a revision: a Codex revision is a change of name seen by the capturing
 process (a rename back to an earlier name included), and activity under an
 unchanged name writes no new row (#3068).
+OpenCode's `time.updated` likewise moves on every user message and model step,
+so OpenCode uses the same rule: its revision is a change of name seen by the
+capturing process, held in one map that the live listener and the export
+recovery share (#3212).
 The identity also includes the UTC day of that timestamp, so a session that
 continues onto a new content day re-carries its current name there and the
 newest day is never unnamed.

@@ -36,9 +36,14 @@ export async function activate(ctx) {
   ensureAiGatewayStorageContracts(ctx)
   const localPolicyPath = localOnlyListPath(readObservabilityEnv(ctx.env).stateDir)
   const ignoredSessions = new SessionIgnoreSet(readObservabilityEnv(ctx.env).stateDir, ctx.log)
+  // One map for both lanes, so a name the listener captured is not re-stamped
+  // by the export recovery (#3212).
+  /** @type {Map<string, { name: string, revision: string }>} */
+  const titleRevisions = new Map()
   ctx.backfills.register(createOpenCodeBackfillProvider({
     localOnlyListPath: localPolicyPath,
     ignoredSessions,
+    titleRevisions,
   }))
 
   ctx.sources.register({
@@ -46,7 +51,7 @@ export async function activate(ctx) {
     plugin: PLUGIN_NAME,
     summary: 'Loopback OpenCode SDK snapshot listener for CLI and Desktop',
     configSection: OPENCODE_CONFIG_SECTION,
-    start: createStartOpenCodeSource({ localOnlyListPath: localPolicyPath, ignoredSessions }),
+    start: createStartOpenCodeSource({ localOnlyListPath: localPolicyPath, ignoredSessions, titleRevisions }),
   })
 
   registerSessionCommands(ctx)

@@ -38,13 +38,14 @@ const MAX_COMPACTION_SESSIONS = 128
 /**
  * `runCommand` replaces the `opencode` command runner, for tests.
  *
- * @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string>, runCommand?: (args: string[], timeoutMs: number) => Promise<string> }} deps
+ * @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string>, runCommand?: (args: string[], timeoutMs: number) => Promise<string>, titleRevisions?: Map<string, { name: string, revision: string }> }} deps
  */
 export function createStartOpenCodeSource(deps) {
   /** @param {PluginActivationContext} ctx @returns {Promise<StartedSource>} */
   return async function startOpenCodeSource(ctx) {
     const startedAt = new Date().toISOString()
     const ignoredSessions = deps.ignoredSessions ?? new Set()
+    const titleRevisions = deps.titleRevisions ?? new Map()
     const resolver = createUsagePolicyResolver({ localOnlyListPath: deps.localOnlyListPath })
     const writer = createProjectedExchangeWriter({ storage: ctx.storage })
     const state = {
@@ -71,6 +72,7 @@ export function createStartOpenCodeSource(deps) {
       resolver,
       writer,
       runCommand: deps.runCommand,
+      titleRevisions,
     })
 
     const control = createControlHandler({
@@ -150,7 +152,7 @@ export function createStartOpenCodeSource(deps) {
         })
         return
       }
-      void receiveSnapshot(req, res, { ctx, state, ignoredSessions, resolver, writer, reconciler })
+      void receiveSnapshot(req, res, { ctx, state, ignoredSessions, resolver, writer, reconciler, titleRevisions })
     })
     const bound = await listenAndResolve(server, HOST, opencodeListenPort(ctx.config), 'hypaware/opencode')
 
@@ -202,7 +204,7 @@ export function createStartOpenCodeSource(deps) {
 /**
  * @param {http.IncomingMessage} req
  * @param {http.ServerResponse} res
- * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter>, reconciler: ReturnType<typeof createCompactionReconciler> }} deps
+ * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter>, reconciler: ReturnType<typeof createCompactionReconciler>, titleRevisions: Map<string, { name: string, revision: string }> }} deps
  */
 async function receiveSnapshot(req, res, deps) {
   await withSpan(
@@ -256,7 +258,7 @@ async function receiveSnapshot(req, res, deps) {
         const entrypoint = typeof raw.entrypoint === 'string' ? raw.entrypoint : 'unknown'
         if (entrypoint === 'unknown') deps.state.unknownEntrypoints += 1
         const entrypointSource = typeof raw.entrypoint_source === 'string' ? raw.entrypoint_source : 'plugin-process'
-        const projection = projectOpenCodeSnapshot({ session, messages: raw.messages }, { entrypoint, entrypointSource })
+        const projection = projectOpenCodeSnapshot({ session, messages: raw.messages }, { entrypoint, entrypointSource, titleRevisions: deps.titleRevisions })
         if (!projection) {
           deps.state.storeActivityGaps += 1
           sendJson(res, 202, { status: 'skipped', reason: 'snapshot_incomplete' })
@@ -322,7 +324,7 @@ async function receiveSnapshot(req, res, deps) {
  *   new completed compaction, bounded, through the live writer
  * @ref LLP 0306#recovery-lane [constrained-by]: exact-session export behind the
  *   same privacy gates as every other producer
- * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter>, runCommand?: (args: string[], timeoutMs: number) => Promise<string> }} deps
+ * @param {{ ctx: PluginActivationContext, state: Record<string, any>, ignoredSessions: Set<string>, resolver: UsagePolicyResolver, writer: ReturnType<typeof createProjectedExchangeWriter>, runCommand?: (args: string[], timeoutMs: number) => Promise<string>, titleRevisions: Map<string, { name: string, revision: string }> }} deps
  */
 function createCompactionReconciler(deps) {
   /** @type {Map<string, { compactionId: string, entrypoint: string, entrypointSource: string }>} */
@@ -368,7 +370,7 @@ function createCompactionReconciler(deps) {
           // listener's lifetime.
           runCommand: deps.runCommand ?? createOpenCodeCommandRunner(),
           ignoredSessions: deps.ignoredSessions,
-        }, { entrypoint: job.entrypoint, entrypointSource: job.entrypointSource })
+        }, { entrypoint: job.entrypoint, entrypointSource: job.entrypointSource, titleRevisions: deps.titleRevisions })
         if (stopped) return
         if (result.status === 'failed') {
           if (isMissingBinary(result.error)) {

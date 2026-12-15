@@ -9,7 +9,7 @@ import { captureSessionTitle } from '../../../../src/core/backfill/session_title
  * Project an SDK/export session snapshot without sorting either array.
  *
  * @param {unknown} raw
- * @param {{ entrypoint?: string, entrypointSource?: string }} [opts]
+ * @param {{ entrypoint?: string, entrypointSource?: string, titleRevisions?: Map<string, { name: string, revision: string }> }} [opts]
  * @returns {AiGatewayProjectedExchange | undefined}
  * @ref LLP 0306#recovery-lane [implements]: SDK/export array order and exact
  *   session/message/part/tool ids are authoritative across both lanes
@@ -67,8 +67,43 @@ export function projectOpenCodeSnapshot(raw, opts = {}) {
     messages: projected,
   }
   const updatedAt = epochIso(readTime(session.time, 'updated')) ?? created
-  if (updatedAt) captureSessionTitle(exchange, session.title, { updatedAt })
+  if (updatedAt && typeof session.title === 'string' && session.title.trim()) {
+    const revision = openCodeTitleRevision(opts.titleRevisions, sessionId, session.title.trim(), updatedAt)
+    captureSessionTitle(exchange, session.title, { updatedAt, revision })
+  }
   return exchange
+}
+
+// Sessions whose title revision one process remembers. Past this, the oldest
+// is forgotten and its next capture starts again at the bare name.
+const MAX_TITLE_REVISIONS = 4096
+
+/**
+ * The title revision an OpenCode session's name is captured under (#3212).
+ * OpenCode moves `time.updated` on every user message and model step, so it
+ * is not a title revision: keyed on it, an unrenamed session writes a new
+ * title row for every capture that sees a later time. The revision is the
+ * name. A change of name seen by this process (a rename, or a rename back to
+ * an earlier name) is stamped with its update time, so it gets its own row and
+ * the newest name wins by update time; activity under an unchanged name reuses
+ * the revision and the row deduplicates. Without a map, or in a process that
+ * starts fresh, the revision is the bare name.
+ * @ref LLP 0556#updates [implements]: for OpenCode a title revision is a change of name, not a new time.updated
+ * @param {Map<string, { name: string, revision: string }> | undefined} revisions
+ * @param {string} sessionId
+ * @param {string} name
+ * @param {string} updatedAt
+ * @returns {string}
+ */
+export function openCodeTitleRevision(revisions, sessionId, name, updatedAt) {
+  if (!revisions) return name
+  const held = revisions.get(sessionId)
+  if (held?.name === name) return held.revision
+  const revision = held ? `${name}\0${updatedAt}` : name
+  revisions.delete(sessionId)
+  revisions.set(sessionId, { name, revision })
+  if (revisions.size > MAX_TITLE_REVISIONS) revisions.delete(/** @type {string} */ (revisions.keys().next().value))
+  return revision
 }
 
 /**
