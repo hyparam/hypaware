@@ -1441,6 +1441,13 @@ import: any separate live capture continues, and an explicit
 live capture route, so disabling its schedule stops automatic capture entirely.
 Detach when you want to stop all capture for a client.
 
+`@hypaware/opencode` has no scheduled sweep, but on OpenCode 2.x the live
+listener exports a session once each time a compaction in it finishes, to
+recover what the compaction hid from live capture. That export writes the
+whole session, deduplicated against what is already stored, and ignores both
+`backfill.window_days` and `backfill.on_join: false`. Detach stops it. See the
+[OpenCode integration](integrations/opencode.md).
+
 ## Collect GitHub activity
 
 Plugin: `@hypaware/github`. Capture writes structural repository activity to
@@ -1526,7 +1533,7 @@ Enables the Bitbucket collector and its graph dependency, runs the token
 sign-in below, and restarts a running service daemon after sign-in. `--email`
 is passed to the sign-in. Re-run the command to finish an interrupted
 connection. The capture scope remains the repositories seen in recorded AI
-sessions. This command needs the first release after HypAware 1.59.0.
+sessions. This command needs HypAware 1.60.0 or later.
 
 ### `hyp bitbucket login`
 

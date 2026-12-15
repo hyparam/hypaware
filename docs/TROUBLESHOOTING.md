@@ -49,7 +49,16 @@ hyp cache status
    or follow [headless setup](integrations/ci-and-headless.md) when there is no service manager.
    If `hyp status` says the installed service starts a program that no longer
    exists, for example after a Node.js upgrade, run `hyp daemon install` to
-   rewrite the service file with the node and hyp on this machine now.
+   rewrite the service file with the node and hyp on this machine now. On
+   HypAware 1.60.0 or later, with automatic updates on, a running daemon
+   whose service file names a versioned Homebrew Node.js path is repaired
+   the next time any `hyp` process makes its hourly check
+   ([Update HypAware](CLI.md#update-hypaware)). That is in time if the check
+   comes before the daemon next restarts, even when it comes after the
+   upgrade; look for `daemon.service_repair` lines in
+   `~/.hyp/hypaware/logs/daemon.log`. `hyp daemon install` is still the fix
+   for a daemon that stopped or restarted first, and for Node.js from a
+   version manager.
 4. Start a new client process and complete a turn so it uses the managed settings.
    Ollama attach enables recording and prints recipes without editing client files
    or shell/service `OLLAMA_HOST`; use its
@@ -490,6 +499,17 @@ With the default `HYP_HOME`, start with the structured log at
 `daemon.out.log` and `daemon.err.log` in the same directory. Processing work has
 its own `~/.hyp/hypaware/processing/logs/daemon.log`. Use the paths reported for
 your installation if you configured another home.
+
+If a write to either `daemon.log` fails while the daemon is running, for
+example because the disk filled up, that log skips lines until a write can
+succeed again. Once space is free, the next line it writes reopens it, if at
+least a minute has passed since the failure or the last attempt. It first
+writes one `daemon.log_resumed` error line with the number of lines dropped
+and when the failure began, so `hyp status` counts the gap as a recent error.
+A quiet daemon can go an hour or more without writing a line, so that line,
+and the count in `hyp status`, can come that much later. `hyp daemon restart`
+reopens both logs at once, but then nothing records the gap. The dropped lines
+are not recovered either way.
 
 Commands you run, such as `hyp setup` and `hyp backfill`, log to `cli.log` in
 the same directory as `daemon.log`. During a long history import it gets a

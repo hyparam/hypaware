@@ -12,6 +12,24 @@ import {
 } from '../../../src/core/observability/index.js'
 
 /**
+ * The packed file paths from `npm pack --dry-run --json`. npm 11 prints an
+ * array with one entry per package; npm 12 prints an object keyed by package
+ * name (issue #3188). This smoke packs one package, so either shape has one
+ * entry, and anything else yields no paths.
+ *
+ * @param {any} packInfo the parsed JSON
+ * @returns {string[]}
+ */
+export function packedFilePaths(packInfo) {
+  const entry = Array.isArray(packInfo)
+    ? packInfo[0]
+    : packInfo !== null && typeof packInfo === 'object' ? Object.values(packInfo)[0] : undefined
+  const files = entry?.files
+  if (!Array.isArray(files)) return []
+  return files.map((f) => f?.path).filter((p) => typeof p === 'string')
+}
+
+/**
  * Phase 1 smoke. Verifies the package + CLI identity contract from
  * finish-v1.md §Phase 1:
  *
@@ -129,9 +147,7 @@ export async function run({ harness, expect }) {
           `npm pack --dry-run did not emit JSON: ${err instanceof Error ? err.message : String(err)}\n  stdout=${truncate(packResult.stdout)}`
         )
       }
-      /** @type {Array<{ path: string }>} */
-      const fileEntries = packInfo?.[0]?.files ?? []
-      const files = fileEntries.map((f) => f.path)
+      const files = packedFilePaths(packInfo)
 
       expect.that(
         'pack includes bin/hypaware.js',

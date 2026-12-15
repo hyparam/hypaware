@@ -167,6 +167,25 @@ test('joined boot keeps both layers\' custom patterns through the add-back merge
   assert.equal(exported[0].row?.content_text, `${MASK} ${MASK}`)
 })
 
+// @ref LLP 0647#server-skip [tests]: the kernel option turns the export pass off; the default still masks
+test('a storage service built without export redaction exports rows as stored', async t => {
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-export-redaction-off-'))
+  t.after(() => fs.rm(cacheRoot, { recursive: true, force: true }))
+  const columns = ['id', 'content_text'].map(name => ({ name, type: /** @type {const} */ ('STRING'), nullable: true }))
+  // Stored unmasked, as a row is that reached the cache from somewhere other than a client.
+  const stored = createQueryStorageService({ cacheRoot, recordRedaction: false })
+  const table = stored.cacheTablePath('ai_gateway_messages', ['source=unknown'])
+  await stored.appendRows(table, columns, [{ id: '1', content_text: `token ${key}` }])
+  await stored.flushTable(table, { reason: 'manual' })
+
+  const masked = await Array.fromAsync(stored.readRowsSince(table, {}))
+  assert.equal(masked[0].row?.content_text, `token ${MASK}`)
+
+  const off = createQueryStorageService({ cacheRoot, recordRedaction: false, exportRedaction: false })
+  const exported = await Array.fromAsync(off.readRowsSince(table, {}))
+  assert.equal(exported[0].row?.content_text, `token ${key}`)
+})
+
 test('a blob export whose encoder fails before reading rows still stops the redaction worker', async t => {
   const workers = new Set()
   const hook = createHook({ init(id, type) { if (type === 'WORKER') workers.add(id) }, destroy(id) { workers.delete(id) } }).enable()

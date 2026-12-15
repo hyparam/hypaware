@@ -40,8 +40,49 @@ time window, and exports each selected session. It uses `opencode export` on
 `opencode db` command, so there backfill selects only the top-level sessions of
 the project `hyp backfill` runs in, as it did before, without subagents.
 
-OpenCode 2.x runs plugins in its shared server. On 2.x, live capture records
-only the messages since the session's last compaction. To record the earlier
-ones, run `hyp backfill opencode`. On 2.x the `entrypoint` column is `unknown`,
+OpenCode 2.x runs plugins in its shared server. On 2.x, live capture sees only
+the messages since the session's last compaction. When a compaction finishes,
+the daemon exports that session once (`opencode session export`) and records
+the messages live capture missed, including the ones before the compaction.
+This export writes the whole session and does not apply `backfill.window_days`
+or `backfill.on_join: false`. It needs the `opencode` CLI on the daemon's
+`PATH`. Without it (a Desktop-only install, or a CLI the background service
+cannot find), the daemon log warns once with `opencode_cli_absent` and
+`hyp daemon status --json` shows `compaction_export_unavailable: true`; run
+`hyp backfill opencode` from your shell to record the earlier messages. On 2.x
+the `entrypoint` column is `unknown`,
 because the shared server does not say which frontend sent an event. On 1.x it
 is `cli` or `desktop`.
+
+## Token counts on OpenCode 2.4.4 and later
+
+From OpenCode 2.4.4, OpenCode stores the input and cache token counts of some
+turns sized to the context the model saw, not to the tokens billed. It still
+computes cost from the billed tokens. HypAware records the counts as OpenCode
+stores them, so on these turns `input_tokens`, `cache_read_tokens` and
+`cache_write_tokens` can differ from what was billed:
+
+- Anthropic turns on OpenCode's native Anthropic route that ran more than one
+  iteration (server-side compaction or a fallback model): the earlier
+  iterations' prompts are left out, so input and cache read low.
+- Google Interactions turns where Google reports a separate raw prompt size
+  (`raw_prompt_token`): input follows that number, up or down.
+
+`output_tokens`, `reasoning_tokens` and `cost_usd` are unchanged. A
+single-iteration Anthropic turn, the usual case, is stored exactly as billed.
+OpenCode keeps nothing on the message that marks an affected turn or holds the
+billed split, so HypAware cannot correct these counts.
+
+For a strictly billed input or cache total, leave out OpenCode rows whose
+`client_version` is 2.4.4 or later and whose `provider` is an Anthropic or
+Google one. Both columns are on every OpenCode row. `client_version` is the
+version recorded on the session, so a session started on an earlier OpenCode
+and continued on 2.4.4 or later may not be caught. To see which versions and
+providers you have:
+
+```sh
+hyp query sql "select client_version, provider, count(*) from ai_gateway_messages where client_name = 'opencode' group by 1, 2 order by 1, 2"
+```
+
+This comes from reading OpenCode's source at 2.4.3 and 2.4.4; it has not been
+checked against a running OpenCode.

@@ -1,6 +1,6 @@
 // @ts-check
 
-import { BODY_EVENT_NAMES, requestBodyFacts, spooledBodyGapMessages } from './bodies.js'
+import { BODY_EVENT_NAMES, requestBodyFacts, spooledBodyGapMessages, toolRelayedTextKeys } from './bodies.js'
 import { matchKey } from '../transcripts.js'
 import { sha256Hex } from 'hypaware/core/util'
 
@@ -80,10 +80,33 @@ export const SESSION_BODY_FACTS_LIMIT = 64
  *   sessionContext?: (sessionId: string) => SessionContextRecord | undefined,
  *   spooledBodies?: Map<string, SpooledClaudeBody>,
  *   sessionBodyFacts?: Map<string, { systemText?: string, tools?: unknown }>,
+ *   relayedTextByRequestId?: Map<string, Set<string>>,
  * }} opts
  * @returns {AiGatewayProjectedExchange[]}
  */
 export function projectClaudeTelemetryEvents(events, opts) {
+  // Text a response carried only as a tool call's input, by request (issue
+  // #3198, LLP 0645#body-classifies-the-event). Read off every response body
+  // in the batch before any event is projected, so an `assistant_response`
+  // ahead of its body in the same POST is recognized too. Held across batches
+  // by the caller, like the usage index, because the exporter can put the
+  // body and the event in different POSTs.
+  const relayedText = opts.relayedTextByRequestId ?? new Map()
+  if (opts.spooledBodies) {
+    for (const event of events) {
+      if (event.name !== 'api_response_body') continue
+      const ref = stringAttr(event, 'body_ref')
+      const spooled = ref ? opts.spooledBodies.get(ref) : undefined
+      const requestId = stringAttr(event, 'request_id')
+      if (!spooled || !requestId) continue
+      const keys = toolRelayedTextKeys(spooled)
+      if (keys.size === 0) continue
+      relayedText.delete(requestId)
+      relayedText.set(requestId, keys)
+      trimIndex(relayedText)
+    }
+  }
+
   /** @type {Map<string, { facts: ClaudeTelemetrySessionFacts, messages: AiGatewayProjectedMessage[] }>} */
   const bySession = new Map()
 
@@ -142,7 +165,7 @@ export function projectClaudeTelemetryEvents(events, opts) {
 
     if (!CONTENT_EVENT_NAMES.includes(event.name)) continue
 
-    const message = messageFromEvent(event, opts.usageByRequestId)
+    const message = messageFromEvent(event, opts.usageByRequestId, relayedText)
     if (!message) continue
     sessionEntry(sessionId, event).messages.push(attributeMessageToEvent(message, event))
   }
@@ -309,9 +332,10 @@ function foldClaudeAttributes(message, fields) {
  *
  * @param {ClaudeTelemetryEvent} event
  * @param {Map<string, Record<string, unknown>>} usageByRequestId
+ * @param {Map<string, Set<string>>} relayedText
  * @returns {AiGatewayProjectedMessage | undefined}
  */
-function messageFromEvent(event, usageByRequestId) {
+function messageFromEvent(event, usageByRequestId, relayedText) {
   const uuid = stringAttr(event, 'message.uuid')
   const promptId = stringAttr(event, 'prompt.id')
   const requestId = stringAttr(event, 'request_id')
@@ -334,6 +358,11 @@ function messageFromEvent(event, usageByRequestId) {
   // @ref LLP 0559#assistant-identity: an event uuid can name a tool block of
   // the response. Keep it as evidence, never as the text block's identity.
   const key = matchKey('assistant', response)
+  // @ref LLP 0645#relayed-text-is-not-a-reply [implements]: text the response
+  // carried only as a tool call's input is not a reply; the body's tool row
+  // already stores it. Returned before the usage claim, so that row stays the
+  // carrier LLP 0390 names.
+  if (requestId && relayedText.get(requestId)?.has(key)) return undefined
   const scope = requestId ?? uuid
   /** @type {AiGatewayProjectedMessage} */
   const message = {
@@ -371,16 +400,17 @@ function messageFromEvent(event, usageByRequestId) {
  */
 function rememberUsage(index, requestId, usage) {
   index.set(requestId, usage)
-  trimUsageIndex(index)
+  trimIndex(index)
 }
 
 /**
- * Evict oldest-first until the index is back under `USAGE_INDEX_LIMIT`.
- * `Map` iterates in insertion order, so the first key is the oldest.
+ * Evict oldest-first until a per-request index is back under
+ * `USAGE_INDEX_LIMIT`. `Map` iterates in insertion order, so the first key is
+ * the oldest.
  *
- * @param {Map<string, Record<string, unknown>>} index
+ * @param {Map<string, unknown>} index
  */
-function trimUsageIndex(index) {
+function trimIndex(index) {
   while (index.size > USAGE_INDEX_LIMIT) {
     const oldest = index.keys().next()
     if (oldest.done) break
@@ -412,7 +442,7 @@ export function restoreUnclaimedUsage(index, consumed) {
   for (const [requestId, usage] of consumed) {
     if (!index.has(requestId)) index.set(requestId, usage)
   }
-  trimUsageIndex(index)
+  trimIndex(index)
 }
 
 /**

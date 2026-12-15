@@ -441,10 +441,10 @@ export function* walkTranscriptRoots(roots) {
  * directory or an unparseable sidecar is skipped, never thrown.
  *
  * @param {{ transcriptPath?: string, projectsDir?: string, sessionId?: string, homeDir?: string }} opts
- * @returns {Map<string, { tool_use_id: string }>}
+ * @returns {Map<string, { tool_use_id: string, fork?: boolean }>}
  */
 export function loadAgentMeta(opts) {
-  /** @type {Map<string, { tool_use_id: string }>} */
+  /** @type {Map<string, { tool_use_id: string, fork?: boolean }>} */
   const meta = new Map()
   const rootDir = opts.transcriptPath
     ? path.join(path.dirname(opts.transcriptPath), path.basename(opts.transcriptPath, '.jsonl'))
@@ -508,7 +508,7 @@ export function loadAgentMeta(opts) {
  *
  * @param {string[]} projectsDirs
  * @param {string} sessionId
- * @param {Map<string, { tool_use_id: string }>} meta
+ * @param {Map<string, { tool_use_id: string, fork?: boolean }>} meta
  * @param {Set<string>} seen
  * @returns {boolean} whether the session was found at all, sidecar or not:
  *   what tells a caller its dir list was complete, the way a non-empty
@@ -546,7 +546,7 @@ function collectSessionAgentMeta(projectsDirs, sessionId, meta, seen) {
  * agent id. Best-effort: an unreadable or unparseable sidecar is skipped.
  *
  * @param {string} rootDir
- * @param {Map<string, { tool_use_id: string }>} meta
+ * @param {Map<string, { tool_use_id: string, fork?: boolean }>} meta
  */
 function collectAgentMeta(rootDir, meta) {
   for (const { agentId, filePath } of walkAgentMetaFiles(rootDir)) {
@@ -554,8 +554,57 @@ function collectAgentMeta(rootDir, meta) {
     try { parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) } catch { continue }
     if (!isPlainObject(parsed)) continue
     const toolUseId = stringValue(parsed.toolUseId)
-    if (toolUseId) meta.set(agentId, { tool_use_id: toolUseId })
+    if (!toolUseId) continue
+    // A fork subagent's transcript opens with a copy of the call that spawned it (#3056).
+    const fork = parsed.isFork === true || parsed.agentType === 'fork'
+    meta.set(agentId, fork ? { tool_use_id: toolUseId, fork: true } : { tool_use_id: toolUseId })
   }
+}
+
+/**
+ * Drop a fork subagent's copy of the call that spawned it (#3056). A fork's
+ * transcript opens with the parent's spawning `tool_use` line and a
+ * `[tool_result, text]` line, both under the fork's own uuids, so a sweep
+ * that reads both files stores the call and its result twice. The parent's
+ * lines are the call as it happened, so the fork's copies go: the copied
+ * `tool_use` and `tool_result` blocks are removed, and a line left with
+ * nothing is dropped. A block kept after a removed one keeps the part id
+ * its position gave it before (`<uuid>#<index>`), so the fork's own text is
+ * not stored a second time under a shifted index.
+ *
+ * @param {TranscriptEntry[]} entries
+ * @param {Map<string, { tool_use_id: string, fork?: boolean }>} agentMeta
+ * @returns {TranscriptEntry[]}
+ */
+export function withoutForkSpawnCopies(entries, agentMeta) {
+  /** @type {TranscriptEntry[]} */
+  const kept = []
+  for (const entry of entries) {
+    const meta = entry.agent_id ? agentMeta.get(entry.agent_id) : undefined
+    const content = entry.content
+    if (!meta?.fork || !Array.isArray(content)) {
+      kept.push(entry)
+      continue
+    }
+    const spawn = meta.tool_use_id
+    /** @param {unknown} block */
+    const copied = (block) => isPlainObject(block)
+      && ((block.type === 'tool_use' && block.id === spawn) || (block.type === 'tool_result' && block.tool_use_id === spawn))
+    if (!content.some(copied)) {
+      kept.push(entry)
+      continue
+    }
+    /** @type {unknown[]} */
+    const rest = []
+    content.forEach((block, index) => {
+      if (copied(block)) return
+      rest.push(entry.provider_uuid && isPlainObject(block) && block.part_id === undefined
+        ? { ...block, part_id: `${entry.provider_uuid}#${index}` }
+        : block)
+    })
+    if (rest.length > 0) kept.push({ ...entry, content: rest })
+  }
+  return kept
 }
 
 /**
@@ -700,12 +749,12 @@ export function indexTranscriptEntries(entries) {
     }
     if (entry.contentKey) byContentKey.set(agentScopedKey(entry.agent_id, entry.contentKey), entry)
     const toolUseId = entryToolUseId(entry)
-    if (toolUseId) byToolUseId.set(toolUseId, entry)
+    if (toolUseId) indexToolId(byToolUseId, toolUseId, entry)
     if (entry.role === 'assistant' && Array.isArray(entry.content)) {
       for (const block of entry.content) {
         if (!isPlainObject(block) || (block.type !== 'tool_use' && block.type !== 'server_tool_use')) continue
         const id = stringValue(block.id)
-        if (id) byToolCallId.set(id, entry)
+        if (id) indexToolId(byToolCallId, id, entry)
       }
     }
     // A thinking block reaches the OTEL lane only through a response body,
@@ -811,6 +860,22 @@ function projectsAMessage(entry) {
  */
 export function agentScopedKey(agentId, contentKey) {
   return `${agentId ?? ''}:${contentKey}`
+}
+
+/**
+ * Index `entry` under a tool id. A tool id is one call, and two threads share
+ * one only when a fork subagent replays the call that spawned it (#3056), so
+ * a sidechain line never replaces another thread's: the lookup gets the
+ * parent's line, not the fork's copy.
+ *
+ * @param {Map<string, TranscriptEntry>} map
+ * @param {string} id
+ * @param {TranscriptEntry} entry
+ */
+function indexToolId(map, id, entry) {
+  const held = map.get(id)
+  if (held && held.agent_id !== entry.agent_id && entry.is_sidechain === true) return
+  map.set(id, entry)
 }
 
 /**

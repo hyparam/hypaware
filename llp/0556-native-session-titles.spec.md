@@ -27,6 +27,10 @@ It has no content, usage, tools, or model output. Its message timestamp is the
 last admitted content timestamp, so late generation and renames dirty the
 existing content day without moving session activity or importing older content.
 Replays deduplicate; a repeated name at a later native revision is a new update.
+Codex's `threads.updated_at` moves on ordinary thread activity, so for Codex it
+is not a revision: a Codex revision is a change of name seen by the capturing
+process (a rename back to an earlier name included), and activity under an
+unchanged name writes no new row (#3068).
 The identity also includes the UTC day of that timestamp, so a session that
 continues onto a new content day re-carries its current name there and the
 newest day is never unnamed.

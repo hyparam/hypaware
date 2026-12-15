@@ -7,7 +7,7 @@
 **Date:** 2026-10-15
 **Related:** LLP 0010, LLP 0031, LLP 0070, LLP 0305
 **Superseded-by:** LLP 0634 (#custom-regex: an exceeded row budget no longer fails the read; the row degrades per column, and an oversized row's custom patterns run in a worker sized to it)
-**Extended-by:** LLP 0566 (#export-seam: the built-ins move to a shared rules module and add Google API keys, Stripe live secret keys, JWTs and a random-token heuristic); LLP 0568 (#export-seam: the built-ins also run when content is recorded, so the local cache and local queries no longer keep what they match); LLP 0572 (#export-seam: a sensitive-file verdict masks only the payload columns, on both seams, and a date column is never redacted when it is recorded)
+**Extended-by:** LLP 0566 (#export-seam: the built-ins move to a shared rules module and add Google API keys, Stripe live secret keys, JWTs and a random-token heuristic); LLP 0568 (#export-seam: the built-ins also run when content is recorded, so the local cache and local queries no longer keep what they match); LLP 0572 (#export-seam: a sensitive-file verdict masks only the payload columns, on both seams, and a date column is never redacted when it is recorded); LLP 0647 (#export-seam: a kernel option turns the export pass off for the server cache, whose rows clients already redacted when they forwarded them)
 
 ## Export seam {#export-seam}
 

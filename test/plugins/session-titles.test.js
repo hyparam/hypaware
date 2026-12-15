@@ -142,6 +142,111 @@ test('Codex Desktop-only generated names are read from name without recording pr
   assert.deepEqual(await fs.readFile(file), before, 'the source database stays read-only')
 })
 
+test('Codex Desktop activity that moves updated_at under one name writes one title row; a rename and a rename back each write one (#3068)', async t => {
+  let DatabaseSync
+  try { ({ DatabaseSync } = await import('node:sqlite')) } catch { t.skip('node:sqlite unavailable'); return }
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-titles-activity-'))
+  /** @type {any} */
+  let db
+  // One hook, so the database is closed before its directory is removed: Windows will not delete an open file.
+  t.after(async () => {
+    db?.close()
+    await fs.rm(homeDir, { recursive: true, force: true })
+  })
+  const root = path.join(homeDir, '.codex')
+  await fs.mkdir(path.join(root, 'sessions'), { recursive: true })
+  const rollout = path.join(root, 'sessions', 'rollout-activity.jsonl')
+  const userLine = (/** @type {number} */ n) => JSON.stringify({ type: 'response_item', timestamp: at, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `turn ${n}` }] } }) + '\n'
+  await fs.writeFile(rollout, JSON.stringify({ type: 'session_meta', payload: { id: 'thread-a', cwd: '/work/repo', timestamp: at } }) + '\n' + userLine(0))
+  db = new DatabaseSync(path.join(root, 'state_5.sqlite'))
+  db.exec('CREATE TABLE threads (id TEXT, name TEXT, title TEXT, updated_at INTEGER, updated_at_ms INTEGER)')
+  db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?)').run('thread-a', 'Fix the parser', 'opening prompt', 0, Date.parse(at))
+  const touch = (/** @type {string} */ name, /** @type {number} */ ms) => db.prepare('UPDATE threads SET name = ?, updated_at_ms = ? WHERE id = ?').run(name, ms, 'thread-a')
+  const provider = createCodexBackfillProvider({ homeDir })
+
+  /** @type {Map<string, any>} */
+  const titleRows = new Map()
+  // Storage keeps the first row written under a part_id, so the collector does too.
+  const collect = async () => { for (const row of metadata((await scan(provider)).rows)) if (!titleRows.has(row.part_id)) titleRows.set(row.part_id, row) }
+  await collect()
+  // The reporter's shape: ordinary activity moves updated_at again and again, the name never changes.
+  for (let n = 1; n <= 20; n++) {
+    touch('Fix the parser', Date.parse(at) + n * 60_000)
+    await fs.appendFile(rollout, userLine(n))
+    await collect()
+  }
+  assert.equal(titleRows.size, 1, 'activity under one name writes one title row')
+
+  touch('Parser and lexer', Date.parse(at) + 30 * 60_000)
+  await fs.appendFile(rollout, userLine(30))
+  await collect()
+  assert.equal(titleRows.size, 2, 'a real rename writes one row')
+
+  touch('Fix the parser', Date.parse(at) + 40 * 60_000)
+  await fs.appendFile(rollout, userLine(40))
+  await collect()
+  touch('Fix the parser', Date.parse(at) + 41 * 60_000)
+  await fs.appendFile(rollout, userLine(41))
+  await collect()
+  assert.equal(titleRows.size, 3, 'a rename back to an earlier name writes one row, and activity after it none')
+  // Readers pick the newest update time: the name the thread has now.
+  const newest = [...titleRows.values()].sort((a, b) => a.attributes.session.title_updated_at.localeCompare(b.attributes.session.title_updated_at)).at(-1)
+  assert.equal(newest.attributes.session.title, 'Fix the parser')
+  assert.equal(newest.attributes.session.title_updated_at, new Date(Date.parse(at) + 40 * 60_000).toISOString())
+})
+
+test('a scan whose title database cannot be read keeps the title revisions, so a rename back after it still writes a row (#3068)', async t => {
+  let DatabaseSync
+  try { ({ DatabaseSync } = await import('node:sqlite')) } catch { t.skip('node:sqlite unavailable'); return }
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-titles-unreadable-'))
+  t.after(() => fs.rm(homeDir, { recursive: true, force: true }))
+  const root = path.join(homeDir, '.codex')
+  await fs.mkdir(path.join(root, 'sessions'), { recursive: true })
+  const rollout = path.join(root, 'sessions', 'rollout-unreadable.jsonl')
+  const userLine = (/** @type {number} */ n) => JSON.stringify({ type: 'response_item', timestamp: at, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `turn ${n}` }] } }) + '\n'
+  await fs.writeFile(rollout, JSON.stringify({ type: 'session_meta', payload: { id: 'thread-b', cwd: '/work/repo', timestamp: at } }) + '\n' + userLine(0))
+  const dbFile = path.join(root, 'state_5.sqlite')
+  /** @param {string} name @param {number} ms */
+  const setName = (name, ms) => {
+    const db = new DatabaseSync(dbFile)
+    db.exec('CREATE TABLE IF NOT EXISTS threads (id TEXT, name TEXT, title TEXT, updated_at INTEGER, updated_at_ms INTEGER)')
+    db.exec('DELETE FROM threads')
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?)').run('thread-b', name, 'opening prompt', 0, ms)
+    db.close()
+  }
+  const provider = createCodexBackfillProvider({ homeDir })
+  /** @type {Map<string, any>} */
+  const titleRows = new Map()
+  const collect = async () => {
+    const result = await scan(provider)
+    for (const row of metadata(result.rows)) if (!titleRows.has(row.part_id)) titleRows.set(row.part_id, row)
+    return result
+  }
+
+  setName('Original name', Date.parse(at))
+  await collect()
+  setName('Renamed', Date.parse(at) + 10 * 60_000)
+  await fs.appendFile(rollout, userLine(1))
+  await collect()
+  assert.equal(titleRows.size, 2)
+
+  // One scan with the database unreadable (here not a database at all; in use, a busy or oversized one).
+  await fs.rename(dbFile, `${dbFile}.aside`)
+  await fs.writeFile(dbFile, 'not a database')
+  await fs.appendFile(rollout, userLine(2))
+  const failed = await collect()
+  assert.equal(failed.logs.some(row => row.event === 'codex.backfill.title_database_unavailable'), true)
+  await fs.rm(dbFile)
+  await fs.rename(`${dbFile}.aside`, dbFile)
+
+  setName('Original name', Date.parse(at) + 20 * 60_000)
+  await fs.appendFile(rollout, userLine(3))
+  await collect()
+  assert.equal(titleRows.size, 3, 'the rename back writes its own row')
+  const newest = [...titleRows.values()].sort((a, b) => a.attributes.session.title_updated_at.localeCompare(b.attributes.session.title_updated_at)).at(-1)
+  assert.equal(newest.attributes.session.title, 'Original name')
+})
+
 test('Codex title database budget counts committed WAL pages, not only the main file', async t => {
   let DatabaseSync
   try { ({ DatabaseSync } = await import('node:sqlite')) } catch { t.skip('node:sqlite unavailable'); return }

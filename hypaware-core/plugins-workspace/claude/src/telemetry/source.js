@@ -253,12 +253,22 @@ export function createStartClaudeTelemetrySource(deps) {
     /** @type {Map<string, { systemText?: string, tools?: unknown }>} */
     const sessionBodyFacts = new Map()
 
+    /**
+     * Also held across batches, and bounded like the usage index: the text a
+     * response carried only as a tool call's input, by request, so the
+     * `assistant_response` Claude Code 2.1.332 emits for it is recognized
+     * when it lands in a later POST than the body (issue #3198).
+     */
+    /** @type {Map<string, Set<string>>} */
+    const relayedTextByRequestId = new Map()
+
     const handler = makeReceiveHandler({
       ctx,
       deps,
       state,
       usageByRequestId,
       sessionBodyFacts,
+      relayedTextByRequestId,
       readSessionContext,
       resolver,
       spoolDir: spool.dir,
@@ -394,6 +404,7 @@ export function createStartClaudeTelemetrySource(deps) {
  *   state: ClaudeTelemetryListenerState,
  *   usageByRequestId: Map<string, Record<string, unknown>>,
  *   sessionBodyFacts: Map<string, { systemText?: string, tools?: unknown }>,
+ *   relayedTextByRequestId: Map<string, Set<string>>,
  *   readSessionContext: () => Promise<SessionContextRecord[]>,
  *   resolver: UsagePolicyResolver,
  *   spoolDir: string,
@@ -401,7 +412,7 @@ export function createStartClaudeTelemetrySource(deps) {
  * }} args
  * @returns {(req: OtlpRequest) => Promise<void>}
  */
-function makeReceiveHandler({ ctx, deps, state, usageByRequestId, sessionBodyFacts, readSessionContext, resolver, spoolDir, ignoredSessions }) {
+function makeReceiveHandler({ ctx, deps, state, usageByRequestId, sessionBodyFacts, relayedTextByRequestId, readSessionContext, resolver, spoolDir, ignoredSessions }) {
   /**
    * Suppress one session's events at ingest: delete its spooled bodies
    * WITHOUT reading them, count it, and emit one drop signal so the audit
@@ -706,6 +717,7 @@ function makeReceiveHandler({ ctx, deps, state, usageByRequestId, sessionBodyFac
           sessionContext: (sessionId) => pickLatestMatching(records, { sessionId }),
           spooledBodies: spooled.bodies,
           sessionBodyFacts,
+          relayedTextByRequestId,
         })
         span.setAttribute('session_count', projections.length)
 

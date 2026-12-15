@@ -182,6 +182,35 @@ things per provider - one layer down, in null handling.
   datasets, and vector search all ignore it), so only ad-hoc/skill SQL is
   affected, and the `max()`-per-message-id form still works.
 
+### OpenCode 2.4.4 and later: context-sized input {#opencode-context-sized}
+
+The OpenCode adapter copies the stored message's `tokens` and `cost` as they
+are (`opencode/src/projector.js#usageAttributes`). From OpenCode 2.4.4
+(upstream `packages/core/src/session/usage.ts`, `record()`), `tokens` is
+context-sized on two kinds of turn while `cost` is still computed from the
+billed tokens:
+
+- native Anthropic turns whose usage ran more than one iteration (server-side
+  compaction or a fallback model): input and cache leave out the earlier
+  iterations' prompts;
+- Google Interactions turns that report `raw_prompt_token`: input follows that
+  number.
+
+Output and reasoning are untouched. On those turns
+`input_tokens + cache_read_tokens + cache_write_tokens` is not the billed
+prompt, so the "total prompt, safe to SUM" reading of #net-input does not hold
+for them; output, reasoning and `cost_usd` keep their meaning. Nothing on the
+stored message, its parts or its events marks an affected turn or carries the
+billed split, so the adapter cannot correct or drop exactly those turns, and no
+usage key is added for them.
+
+Phil's answer on 2026-12-14 (hypaware #3199): not a big deal for now, since
+HypAware will need its own token counter eventually. So the adapter keeps
+recording the counts as OpenCode stores them and the caveat is documented. A
+strictly billed input or cache total leaves out OpenCode rows at
+`client_version` 2.4.4 or later on Anthropic and Google providers. This rests on OpenCode's source at v2.4.3 and v2.4.4, not
+on a running OpenCode.
+
 ## Alternatives considered
 
 - **Gross everywhere** (fold Claude's cache into `input_tokens`): rewrites the

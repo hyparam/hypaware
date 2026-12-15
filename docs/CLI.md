@@ -142,6 +142,34 @@ hyp update
 
 The command installs the latest release and restarts the background service.
 
+With automatic updates on, HypAware may rewrite its background service file
+and restart the service once, so it keeps working after a Homebrew Node.js
+upgrade. `brew upgrade node` removes the versioned path a service file
+may name (`.../Cellar/node/<version>/bin/node`), and a service that starts a
+removed program never starts again. So, at most once an hour, any `hyp`
+process checks the service file: a command you run, and also the Claude Code
+hooks HypAware installs, which run when a session starts or changes folder,
+on every prompt and after every Bash tool call. A rewrite and one restart can
+therefore start while you work in Claude Code, without your typing `hyp`. If
+the service file is one HypAware wrote
+and it names a versioned Homebrew Node path, HypAware rewrites that path to
+the formula's stable path (and brings a file in an older shape up to the
+current one) and restarts the background service once. It keeps the old file
+and puts it back if the restart fails.
+
+- It runs only for a global install, on HypAware 1.60.0 or later.
+- It never changes a file edited by hand, a Node.js from a version manager
+  (nvm, fnm, volta, asdf or mise), or a system Node.js.
+- A daemon that has already stopped cannot update itself to a release with
+  the repair. Run `hyp daemon install` for that.
+- After a repair, `hyp status` says so for a day, with the old and new paths
+  and where the old file is kept. Every repair it starts, and its outcome (a
+  repair, a skip or a failure), is also written to
+  `~/.hyp/hypaware/logs/daemon.log`, in lines whose event starts with
+  `daemon.service_repair` (`daemon.service_repaired` for a repair).
+- `"auto_update": false` in the config file turns off the repair at once, and
+  automatic updates after a daemon restart.
+
 > **Caution:** `hyp update` and the automatic check both take the registry's latest release
 > with no major-version bound, so an update can cross a breaking boundary.
 > HypAware has no operator-controlled migration rollback, and the updater's

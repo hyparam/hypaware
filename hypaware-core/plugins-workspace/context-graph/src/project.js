@@ -23,8 +23,8 @@ import {
  * @import { Contract, ContractRule, GraphRow, RulePredicate, SourceProvenance } from './types.js'
  */
 
-/** The longest the rule loop runs before letting the event loop turn. */
-const RULE_LOOP_SLICE_MS = 50
+/** The longest projection loops run before letting the event loop turn. */
+const PROJECTION_SLICE_MS = 50
 
 /** The dedicated projection heap budget when the knob is unset: 3 GiB. */
 const GRAPH_PROJECTION_DEFAULT_MAX_HEAP_BYTES = 3072 * 1024 * 1024
@@ -171,10 +171,10 @@ export async function projectGraph({ query, storage, contracts, config, dryRun =
 
       // A scan's rows arrive fully materialized, so the rule loop over them
       // has no await of its own. On a daemon a busy day kept every request
-      // waiting for seconds; yielding every RULE_LOOP_SLICE_MS bounds that.
+      // waiting for seconds; yielding every PROJECTION_SLICE_MS bounds that.
       let sliceStart = performance.now()
       /** @param {number} index @returns {boolean} */
-      const yieldDue = (index) => (index & 255) === 0 && performance.now() - sliceStart >= RULE_LOOP_SLICE_MS
+      const yieldDue = (index) => (index & 255) === 0 && performance.now() - sliceStart >= PROJECTION_SLICE_MS
       const yieldNow = async () => {
         await yieldToEventLoop()
         signal?.throwIfAborted()
@@ -283,21 +283,23 @@ export async function projectGraph({ query, storage, contracts, config, dryRun =
         return { nodes: nodeRows.length, edges: edgeRows.length, nodesWritten: 0, edgesWritten: 0 }
       }
 
+      const scan = { query, storage, config, maxHeapBytes, executeSql: __executeSql, yieldDue, yieldNow }
       if (refresh) {
         const { refreshGraphRows } = await import('./maintenance.js')
         // Settle pending rows through the normal dedup reads before maintenance.
-        await dedupExisting(nodeRows, 'node_id', NODE_DATASET, query, storage, config, maxHeapBytes, __executeSql)
-        await dedupExisting(edgeRows, 'edge_id', EDGE_DATASET, query, storage, config, maxHeapBytes, __executeSql)
+        await dedup(nodes, 'node_id', NODE_DATASET, scan, true)
+        await dedup(edges, 'edge_id', EDGE_DATASET, scan, true)
         await refreshGraphRows({ storage, query, config, dataset: NODE_DATASET, rows: nodeRows, signal })
         await refreshGraphRows({ storage, query, config, dataset: EDGE_DATASET, rows: edgeRows, signal })
       }
 
-      const freshNodes = await dedupExisting(nodeRows, 'node_id', NODE_DATASET, query, storage, config, maxHeapBytes, __executeSql)
-      const freshEdges = await dedupExisting(edgeRows, 'edge_id', EDGE_DATASET, query, storage, config, maxHeapBytes, __executeSql)
+      await dedup(nodes, 'node_id', NODE_DATASET, scan)
+      await dedup(edges, 'edge_id', EDGE_DATASET, scan)
 
+      const freshNodes = [...nodes.values()]
+      const freshEdges = [...edges.values()]
       if (!refresh) {
-        const freshIds = new Set(freshEdges.filter(row => row.edge_type === 'ran' && row.dst_type === 'Skill').map(row => row.edge_id))
-        const skillUpdates = edgeRows.filter(row => row.edge_type === 'ran' && row.dst_type === 'Skill' && !freshIds.has(row.edge_id))
+        const skillUpdates = edgeRows.filter(row => row.edge_type === 'ran' && row.dst_type === 'Skill' && !edges.has(/** @type {string} */ (row.edge_id)))
         if (skillUpdates.length) {
           const { refreshGraphRows } = await import('./maintenance.js')
           await refreshGraphRows({ storage, query, config, dataset: EDGE_DATASET, rows: skillUpdates, signal, mergeEvidence: true })
@@ -352,32 +354,34 @@ function sourceProvenance(query, dataset) {
 }
 
 /**
- * Filter out rows whose id is already committed in the dataset: the
- * pre-write dedup that keeps re-projection idempotent at query time.
- * Duplicates that slip past it (concurrent projections, partial
- * failures) are merged later by `compactGraphTables` (maintenance.js).
+ * Remove committed ids from this slice's maps in place, preserving the
+ * order of new rows without indexing the entire committed graph.
  *
- * @param {GraphRow[]} rows
+ * @param {Map<string, GraphRow>} candidates
  * @param {'node_id' | 'edge_id'} idCol
  * @param {string} dataset
- * @param {QueryRegistry} query
- * @param {ExtendedQueryStorageService} storage
- * @param {HypAwareV2Config | undefined} config
- * @param {number} maxHeapBytes
- * @param {(args: ExecuteSqlOptions) => Promise<ExecuteSqlResult>} executeSql
- * @returns {Promise<GraphRow[]>}
+ * @param {{
+ *   query: QueryRegistry,
+ *   storage: ExtendedQueryStorageService,
+ *   config: HypAwareV2Config | undefined,
+ *   maxHeapBytes: number,
+ *   executeSql: (args: ExecuteSqlOptions) => Promise<ExecuteSqlResult>,
+ *   yieldDue: (index: number) => boolean,
+ *   yieldNow: () => Promise<void>,
+ * }} scan
+ * @param {boolean} [settleOnly] Refresh needs a read before maintenance without removing candidates.
  * @ref LLP 0023#pre-write-dedup [implements]: only a missing dataset is benign; real failures abort instead of duplicating
  */
-async function dedupExisting(rows, idCol, dataset, query, storage, config, maxHeapBytes, executeSql) {
-  if (rows.length === 0) return rows
-  /** @type {Set<string>} */
-  const seen = new Set()
+async function dedup(candidates, idCol, dataset, scan, settleOnly = false) {
+  if (!candidates.size) return
+  const { query, storage, config, maxHeapBytes, executeSql, yieldDue, yieldNow } = scan
+  let res
   try {
     // Dedup must see EVERY committed id (ids are content-addressed hashes,
     // not content): a visibility-filtered id set would re-append rows the
     // filter hid and corrupt idempotency. Cache-internal, so bypass. Same
     // dedicated projection budget as the source scans (never the 1 GiB default).
-    const res = await executeSql({
+    res = await executeSql({
       query: `SELECT ${idCol} FROM ${dataset}`,
       registry: query,
       storage,
@@ -386,18 +390,20 @@ async function dedupExisting(rows, idCol, dataset, query, storage, config, maxHe
       includeLocalOnly: true,
       maxHeapBytes,
     })
-    for (const r of res.rows) {
-      const v = r[idCol]
-      if (typeof v === 'string') seen.add(v)
-    }
   } catch (err) {
     // Only "the dataset isn't there yet" is benign (nothing to dedup
     // against). A real query/storage failure must abort the projection:
     // treating it as an empty id set would append duplicates and report
     // success while the cache is unreadable.
     if (!isMissingDatasetError(err)) throw err
+    return
   }
-  return rows.filter((r) => !seen.has(/** @type {string} */ (r[idCol])))
+  if (settleOnly) return
+  for (let i = 0; i < res.rows.length && candidates.size; i++) {
+    if (yieldDue(i)) await yieldNow()
+    const id = res.rows[i][idCol]
+    if (typeof id === 'string') candidates.delete(id)
+  }
 }
 
 /**
