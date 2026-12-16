@@ -951,8 +951,10 @@ hyp session <subcommand> [args...]
 hyp session --help
 ```
 
-If you omit the session ID, HypAware derives it from a supported Claude Code or
-Codex context. It refuses rather than guessing. An ignored session is saved
+If you omit the session ID, HypAware derives it from a supported Claude Code,
+Codex or Pi context. OpenCode states no session ID, so pass it explicitly there.
+From a separate terminal only a Codex chat resolves, through the one recent
+Codex session started in that folder. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
 and daemon restarts until you unignore it. The Cursor recorder is the
 exception: it advertises the control route but still holds its set in memory,

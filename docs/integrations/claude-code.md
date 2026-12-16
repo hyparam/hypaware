@@ -49,6 +49,16 @@ Attach writes HypAware's managed OpenTelemetry settings into
 skills in `~/.claude/skills` and its `hypaware-analyst` subagent in
 `~/.claude/agents`. Start a new Claude Code session so it reads the settings.
 
+### The recording notice
+
+When a chat opens, resumes or is cleared, Claude Code shows a hook message
+saying whether HypAware records the chat and whether it leaves this machine
+([the wording](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)). It is not
+shown after compaction or in CI. The hook attach already installs carries it,
+so no re-attach is needed. It states the policy in force and does not check
+that the daemon is running. To turn it off, set `session_notice` to `"off"` on
+`@hypaware/claude` ([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+
 ## Import existing history
 
 ```sh

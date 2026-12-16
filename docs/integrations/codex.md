@@ -37,6 +37,28 @@ Attach covers both the CLI and the desktop app, and installs HypAware's skills
 in `~/.codex/skills` and its `hypaware-analyst` agent in `~/.codex/agents`.
 Each session's working directory comes from its session file.
 
+### The recording notice
+
+Attach also adds one `SessionStart` handler to `~/.codex/hooks.json`, in both
+capture modes. The next Codex CLI session shows "Hooks need review" once; review
+it with `/hooks`. Once you trust it, the Codex CLI shows a line after your first
+prompt saying whether HypAware records the chat and whether it leaves this
+machine ([the wording](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)), and
+asks about a folder you have not marked when
+[`ask` is on](../PRIVACY.md#marking-directories). The line states the policy in
+force and does not check that the daemon is running. Whether the desktop app
+shows it is not documented here.
+
+- Your own hooks in `hooks.json` are kept. HypAware's handler is the one whose
+  command runs `codex-hook classify-cwd`. Attach rewrites the file as 2-space JSON.
+- A second attach from the same install writes nothing. If `hyp` moves, attach
+  replaces the handler and Codex asks you to review it again.
+- Run from `npx` with no installed `hyp`, attach installs no hook and says why.
+- With `session_notice` set to `"off"` on `@hypaware/codex`, attach removes the
+  hook ([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+- `hyp client detach codex` removes it, and deletes `hooks.json` when nothing
+  else is left in it.
+
 ## Import existing history
 
 ```sh

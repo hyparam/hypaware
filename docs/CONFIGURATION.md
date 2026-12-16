@@ -218,6 +218,25 @@ Check directory permissions and the [diagnostic logs](TROUBLESHOOTING.md#find-di
 `hyp sink maintain` maintains export tables; it is not a command for pruning
 these diagnostics.
 
+## Turn off the start-of-chat notice
+
+Claude Code, Codex, Pi and OpenCode show a line when a chat starts saying
+whether HypAware records it ([what it says](PRIVACY.md#what-a-chat-tells-you-when-it-starts)).
+Each client's plugin has its own `session_notice` key, `"on"` or `"off"`;
+absent means on. No command writes it: edit the plugin's entry in
+`hypaware-config.json`:
+
+```json
+{ "name": "@hypaware/codex", "config": { "session_notice": "off" } }
+```
+
+The plugins are `@hypaware/claude`, `@hypaware/codex`, `@hypaware/pi` and
+`@hypaware/opencode`. The two layers are not alike: your local `"off"` turns
+the line off, an organization's `"on"` keeps it on even over your `"off"`, and
+an organization's `"off"` is ignored. For Codex, `"off"` also means attach
+removes HypAware's hook; after turning it back on, run `hyp client attach codex`
+again.
+
 ## Manage optional plugins
 
 ```sh
