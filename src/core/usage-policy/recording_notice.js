@@ -100,10 +100,12 @@ export const RECORDING_NOTICE_PATH = '/notice'
  * is running, which a hook reading files cannot.
  *
  * Bounded: a 4 KiB body under a 2.5 s deadline, no storage, and no admission
- * slot, so a busy capture batch neither delays nor silences it. Called once
- * per session start, never per message. JSON content type is required for the
- * same reason capture requires it: a page in a browser cannot send it without
- * a preflight this listener never grants.
+ * slot, so a busy capture batch neither delays nor silences it. Called when a
+ * chat opens and, for Pi's footer, each time an agent run ends (issue #3231),
+ * never per message. Each answer reloads the opt-out store (at most 10,000
+ * files or 4 MiB), so it sees an opt-out made a moment ago. JSON content type
+ * is required for the same reason capture requires it: a page in a browser
+ * cannot send it without a preflight this listener never grants.
  *
  * @param {IncomingMessage} req
  * @param {ServerResponse} res
