@@ -9,7 +9,7 @@ import { SessionIgnoreSet } from '../../../../src/core/control/session_ignore_st
 
 import { findInstalledHypawareBin, isEphemeralBinPath } from '../../../../src/core/cli/global_install.js'
 import { isSessionNoticeOn } from '../../../../src/core/config/session_notice.js'
-import { codexHooksPath, installCodexNoticeHook, removeCodexNoticeHook } from '../../../../src/core/config/codex_hooks.js'
+import { codexHooksPath, installCodexNoticeHook, quoteHookBin, removeCodexNoticeHook } from '../../../../src/core/config/codex_hooks.js'
 import { Attr, getLogger, withSpan } from '../../../../src/core/observability/index.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
@@ -554,8 +554,7 @@ async function installNoticeHook(ctx, attachCtx, configPath) {
       : !isEphemeralBinPath(CLI_BIN_PATH, ctx.env) ? CLI_BIN_PATH
         : findInstalledHypawareBin(ctx.env)
     if (!bin) return { changed: false, hooksPath, skipped: 'no installed hyp binary to point the hook at' }
-    const quoted = /^[A-Za-z0-9_./:-]+$/.test(bin) ? bin : `'${bin.replace(/'/g, `'\\''`)}'`
-    return await installCodexNoticeHook({ hooksPath, command: `${quoted} codex-hook classify-cwd`, dryRun: attachCtx.dryRun === true })
+    return await installCodexNoticeHook({ hooksPath, command: `${quoteHookBin(bin)} codex-hook classify-cwd`, dryRun: attachCtx.dryRun === true })
   } catch {
     return { changed: false, hooksPath, skipped: 'hooks.json could not be written' }
   }

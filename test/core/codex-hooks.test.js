@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { codexHooksPath, installCodexNoticeHook, removeCodexNoticeHook } from '../../src/core/config/codex_hooks.js'
+import { codexHooksPath, installCodexNoticeHook, quoteHookBin, removeCodexNoticeHook } from '../../src/core/config/codex_hooks.js'
 import { detachClientFromDisk } from '../../src/core/config/client_detach_disk.js'
 
 const COMMAND = '/opt/hyp/bin/hypaware.js codex-hook classify-cwd'
@@ -90,4 +90,29 @@ test('the shared disk detach removes the Codex notice hook even with no managed 
     await assert.rejects(fs.stat(hooksPath), { code: 'ENOENT' })
     assert.match(await fs.readFile(configPath, 'utf8'), /^model = "gpt-5"\n/)
   } finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+test('the hook binary is quoted for the shell Codex runs it in: POSIX quotes, double quotes on Windows', () => {
+  assert.equal(quoteHookBin('/usr/local/bin/hyp', 'linux'), '/usr/local/bin/hyp')
+  assert.equal(quoteHookBin("/opt/my hyp/it's/hyp", 'darwin'), "'/opt/my hyp/it'\\''s/hyp'")
+  // Codex runs a Windows hook as `cmd /C "<command>"`, where a single quote is a literal character.
+  assert.equal(quoteHookBin('C:\\Users\\me\\AppData\\Roaming\\npm\\hyp.js', 'win32'), '"C:\\Users\\me\\AppData\\Roaming\\npm\\hyp.js"')
+})
+
+test('a double-quoted (Windows) handler is ours: a re-attach replaces it and detach removes it', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-codex-hooks-win-'))
+  try {
+    const hooksPath = path.join(dir, 'hooks.json')
+    const command = `${quoteHookBin('C:\\Program Files\\hyp\\bin\\hypaware.js', 'win32')} codex-hook classify-cwd`
+    assert.equal((await installCodexNoticeHook({ hooksPath, command })).changed, true)
+    assert.equal((await installCodexNoticeHook({ hooksPath, command })).changed, false, 'the same command writes nothing')
+    const moved = `${quoteHookBin('D:\\hyp\\hypaware.js', 'win32')} codex-hook classify-cwd`
+    await installCodexNoticeHook({ hooksPath, command: moved })
+    const handlers = JSON.parse(await fs.readFile(hooksPath, 'utf8')).hooks.SessionStart.flatMap((group) => group.hooks)
+    assert.deepEqual(handlers.map((handler) => handler.command), [moved], 'a moved binary replaces the handler, never stacks a second')
+    assert.equal((await removeCodexNoticeHook({ hooksPath })).changed, true)
+    await assert.rejects(fs.stat(hooksPath), { code: 'ENOENT' })
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })

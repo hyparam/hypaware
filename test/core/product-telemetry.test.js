@@ -1388,6 +1388,23 @@ test('the daemon reports first capture once rows are written, keeping the CLI ma
   )
 })
 
+test('a successful codex-hook run queues no batch: it runs at every Codex chat start', async (t) => {
+  const home = temp(t)
+  const env = { HYP_HOME: home }
+  const root = productRoot(env)
+  writePolicy(root, 'local')
+  await invoke(env, 'codex-hook classify-cwd')
+  assert.equal(createOutbox(root).entries().length, 0, 'the notice hook fires on every Codex session')
+  await invoke(env, 'codex-hook classify-cwd', 1)
+  const records = createOutbox(root)
+    .entries()
+    .flatMap((e) => JSON.parse(e.wire).records)
+  assert.deepEqual(
+    records.filter((r) => r.name !== 'installation.inventory').map((r) => r.name),
+    ['cli.invocation', 'coded.failure']
+  )
+})
+
 test('a successful claude-hook run queues no batch, a failed one still does', async (t) => {
   const home = temp(t)
   const env = { HYP_HOME: home }

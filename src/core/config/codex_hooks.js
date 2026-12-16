@@ -22,7 +22,24 @@ import { isPlainObject } from '../util/json_util.js'
  *
  * @ref LLP 0650#ownership [implements]: ours by command, never by a marker key in a file whose schema Codex owns
  */
-const CODEX_NOTICE_HOOK_PATTERN = /^(?:[A-Za-z0-9_./:-]+|'(?:[^']|'\\'')+') codex-hook classify-cwd$/
+const CODEX_NOTICE_HOOK_PATTERN = /^(?:[A-Za-z0-9_./:-]+|'(?:[^']|'\\'')+'|"[^"]+") codex-hook classify-cwd$/
+
+/**
+ * The binary path as the managed handler's command spells it. Codex runs a
+ * hook through `sh -lc` on POSIX but `cmd /C` on Windows, where a single quote
+ * is a literal character, so a Windows path is wrapped in double quotes (a
+ * Windows path cannot contain one). The same rule Claude's attach uses for its
+ * own hook commands.
+ *
+ * @param {string} bin
+ * @param {NodeJS.Platform} [platform]
+ * @returns {string}
+ */
+export function quoteHookBin(bin, platform = process.platform) {
+  if (/^[A-Za-z0-9_./:-]+$/.test(bin)) return bin
+  if (platform === 'win32') return `"${bin}"`
+  return `'${bin.replace(/'/g, `'\\''`)}'`
+}
 
 const EVENT = 'SessionStart'
 
