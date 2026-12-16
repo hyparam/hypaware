@@ -1032,7 +1032,7 @@ export function resolveGatewayEndpointForCli(ctx) {
  *
  * Order:
  *
- * 0. `OPENCODE_SESSION_ID`. OpenCode 2.x states it to every shell command;
+ * 0. `OPENCODE_SESSION_ID`. OpenCode 2.0.19+ states it to every shell command;
  *    for 1.x, HypAware's OpenCode plugin states it through `shell.env`. It is
  *    the session id the OpenCode projector stamps, so it is the drop key.
  * 1. `PI_SESSION_ID`. Pi states its session id in the environment it gives
@@ -1097,7 +1097,7 @@ export function resolveSessionIdForCli(args) {
       error: `could not resolve a session id: more than one client states one for this invocation - ${stated.join(', ')}. Only one of them is the session this command is in, and picking either would act on the wrong one while reporting success. Pass the intended session id explicitly: hyp session status <session-id>.`,
     }
   }
-  // OpenCode's session id is the drop key its projector stamps. OpenCode 2.x
+  // OpenCode's session id is the drop key its projector stamps. OpenCode 2.0.19+
   // states it in every shell command's environment; for 1.x, HypAware's plugin
   // states it through the `shell.env` hook.
   if (openCodeSessionId) return { ok: true, sessionId: openCodeSessionId, source: 'opencode_env' }

@@ -340,7 +340,10 @@ To turn the line off for one client, see
 
 Run `hyp session ignore` from a shell inside the chat to resolve its ID
 automatically. Claude Code, Codex, Pi and OpenCode tell HypAware which session
-a command runs in (OpenCode 1.x through HypAware's plugin). Typed in a separate
+a command runs in (OpenCode 1.x through HypAware's plugin; OpenCode 2.0.0 to
+2.0.18 do not). An OpenCode subagent runs in its own session, so a
+`hyp session ignore` it runs opts out that subagent's session, not the chat.
+Typed in a separate
 terminal, it resolves a Codex chat only when
 exactly one recent Codex session was started in that folder, and refuses for
 Claude Code, Pi and OpenCode chats. If it cannot establish the ID, the command

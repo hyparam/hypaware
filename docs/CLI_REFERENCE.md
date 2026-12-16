@@ -952,8 +952,8 @@ hyp session --help
 ```
 
 If you omit the session ID, HypAware derives it from a supported Claude Code,
-Codex, Pi or OpenCode context (`OPENCODE_SESSION_ID`, which OpenCode 2.x sets and
-HypAware's plugin sets on 1.x).
+Codex, Pi or OpenCode context (`OPENCODE_SESSION_ID`, which OpenCode 2.0.19 and
+later sets and HypAware's plugin sets on 1.x).
 From a separate terminal only a Codex chat resolves, through the one recent
 Codex session started in that folder. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
