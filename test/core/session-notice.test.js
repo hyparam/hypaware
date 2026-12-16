@@ -6,7 +6,9 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { isSessionNoticeOn, validateSessionNotice } from '../../src/core/config/session_notice.js'
+import { isSessionNoticeOn, isSessionNoticeShown, validateSessionNotice } from '../../src/core/config/session_notice.js'
+import { answerRecordingNotice, isSessionIgnoredOnDisk } from '../../src/core/usage-policy/recording_notice.js'
+import http from 'node:http'
 import { resolveCentralLayerPath } from '../../src/core/config/apply.js'
 import { readObservabilityEnv } from '../../src/core/observability/env.js'
 import { configControlSeedPath } from '../../src/core/runtime/paths.js'
@@ -15,6 +17,7 @@ import { validateCodexConfig } from '../../hypaware-core/plugins-workspace/codex
 import { validateOpenCodeConfig } from '../../hypaware-core/plugins-workspace/opencode/src/config.js'
 import { validatePiConfig } from '../../hypaware-core/plugins-workspace/pi/src/config.js'
 import { runClaudeClassifyHook } from '../../hypaware-core/plugins-workspace/claude/src/classify_hook.js'
+import { runCodexClassifyHook } from '../../hypaware-core/plugins-workspace/codex/src/classify_hook.js'
 import { Readable } from 'node:stream'
 
 const PLUGIN = '@hypaware/pi'
@@ -78,4 +81,62 @@ test('a collector hook with the notice off still delivers the classification pro
   const payload = JSON.parse(out.join(''))
   assert.equal(payload.systemMessage, undefined)
   assert.equal(payload.hookSpecificOutput.additionalContext, 'classify')
+})
+
+// @ref LLP 0648#verdict [tests]: a client whose recording switch is off gets no notice, never a "recording" line
+test('no notice is shown while the client\'s own recording switch is off, in either layer', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-notice-'))
+  try {
+    const env = { HYP_HOME: root }
+    const { stateDir } = readObservabilityEnv(env)
+    const local = path.join(root, 'hypaware-config.json')
+    const seed = configControlSeedPath(stateDir)
+    const entry = (/** @type {Record<string, unknown>} */ extra) => JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: {}, ...extra }] })
+    await fs.writeFile(local, entry({ recording: false }))
+    assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), false, 'a local recording:false (hyp client detach) shows nothing')
+    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'the key alone, which attach reads, is unchanged')
+    assert.equal(await isSessionNoticeShown({ env, plugin: '@hypaware/claude' }), true, 'the switch is per plugin')
+    await fs.mkdir(path.dirname(seed), { recursive: true })
+    await fs.writeFile(seed, entry({}))
+    assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), true, 'a central entry outranks the local recording:false, as at merge')
+    await fs.writeFile(local, entry({}))
+    await fs.writeFile(seed, entry({ recording: false }))
+    assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), false, 'a central recording:false shows nothing')
+
+    // The listener answers "nothing to show", so the in-app code stays quiet.
+    const server = http.createServer((req, res) => { void answerRecordingNotice(req, res, { plugin: PLUGIN, ignoredSessions: new Set(), env }) })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)))
+    try {
+      const port = /** @type {any} */ (server.address()).port
+      const response = await fetch(`http://127.0.0.1:${port}/notice`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: { id: 's1', cwd: root } }) })
+      assert.deepEqual(await response.json(), { recording: null })
+    } finally { server.close() }
+  } finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+// @ref LLP 0648#verdict [tests]: a hook that cannot read the opt-out store shows nothing rather than "recording"
+test('an opt-out store the hook cannot stat reads as unknown, and the hook shows no notice', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return t.skip('needs a POSIX permission the user cannot bypass')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-notice-'))
+  try {
+    assert.equal(isSessionIgnoredOnDisk(root, 's1'), false, 'no store yet: not opted out')
+    const { sessionIgnoresDir } = await import('../../src/core/runtime/paths.js')
+    const dir = sessionIgnoresDir(root)
+    await fs.mkdir(dir, { recursive: true })
+    await fs.chmod(dir, 0)
+    assert.equal(isSessionIgnoredOnDisk(root, 's1'), undefined, 'an unreadable store cannot be told')
+    await fs.chmod(dir, 0o700)
+    for (const run of [runClaudeClassifyHook, runCodexClassifyHook]) {
+      /** @type {string[]} */
+      const chunks = []
+      const stdout = /** @type {any} */ ({ write: (/** @type {string} */ chunk) => { chunks.push(chunk); return true } })
+      const stdin = /** @type {any} */ (Readable.from([JSON.stringify({ session_id: 's1', cwd: root, source: 'startup', hook_event_name: 'SessionStart' })]))
+      await run(['classify-cwd'], /** @type {any} */ ({ stdout, stderr: stdout, stdin, env: {}, cwd: root }), {
+        evaluate: async ({ cwd }) => /** @type {any} */ ({ prompt: false, reason: 'classified', cwd, enrolled: true, governed: true, askMode: 'sync', usageClass: 'full' }),
+        isSessionIgnored: () => undefined,
+        isNoticeOn: async () => true,
+      })
+      assert.equal(chunks.join(''), '', `no systemMessage when the opt-out cannot be told (${run.name})`)
+    }
+  } finally { await fs.rm(root, { recursive: true, force: true }) }
 })

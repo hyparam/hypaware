@@ -152,11 +152,14 @@ export function createClientRecordingPolicyReader({ env, plugin }) {
 }
 
 /**
+ * The detached set from the two raw layers: a central entry outranks the local
+ * one, and `recording: false` in the layer that counts switches a client off.
+ *
  * @param {RawPluginEntry[]} local
  * @param {RawPluginEntry[]} central
  * @returns {RecordingState}
  */
-function recordingState(local, central) {
+export function recordingState(local, central) {
   /** @type {Set<string>} */
   const centralNames = new Set()
   /** @type {Set<string>} */

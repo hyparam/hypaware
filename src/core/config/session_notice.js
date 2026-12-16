@@ -3,7 +3,7 @@
 import { readObservabilityEnv } from '../observability/env.js'
 import { resolveConfigPath } from '../runtime/boot.js'
 import { resolveCentralLayerPath } from './apply.js'
-import { readRawPlugins } from './client_recording.js'
+import { readRawPlugins, recordingState } from './client_recording.js'
 
 /**
  * @import { PluginName, ValidationError } from '../../../hypaware-plugin-kernel-types.js'
@@ -37,17 +37,50 @@ export const SESSION_NOTICE_KEY = 'session_notice'
  */
 export async function isSessionNoticeOn({ env, plugin }) {
   try {
-    const { stateDir, hypHome } = readObservabilityEnv(env)
-    const centralPath = resolveCentralLayerPath({ stateRoot: stateDir })
-    const [local, central] = await Promise.all([
-      readRawPlugins(resolveConfigPath({ env, hypHome })),
-      centralPath ? readRawPlugins(centralPath) : [],
-    ])
-    if (noticeValue(central, plugin) === 'on') return true
-    return noticeValue(local, plugin) !== 'off'
+    const { local, central } = await readLayers(env)
+    return keyOn(local, central, plugin)
   } catch {
     return true
   }
+}
+
+/**
+ * Whether a notice is shown for a chat starting now: the key above, and the
+ * client's own recording switch (LLP 0466) on. A client whose recording is off
+ * records nothing, so there is no true "recording" line to show; the switch is
+ * read the way backfill and attach read it, both layers. Attach keeps using
+ * {@link isSessionNoticeOn}: `hyp client attach` turns recording back on only
+ * after the plugin's attach ran, so the hook must not depend on the switch.
+ *
+ * @ref LLP 0648#verdict: silence, not a wrong statement
+ * @param {{ env: NodeJS.ProcessEnv, plugin: PluginName }} args
+ * @returns {Promise<boolean>}
+ */
+export async function isSessionNoticeShown({ env, plugin }) {
+  try {
+    const { local, central } = await readLayers(env)
+    if (recordingState(local, central).detached.has(plugin)) return false
+    return keyOn(local, central, plugin)
+  } catch {
+    return true
+  }
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+async function readLayers(env) {
+  const { stateDir, hypHome } = readObservabilityEnv(env)
+  const centralPath = resolveCentralLayerPath({ stateRoot: stateDir })
+  const [local, central] = await Promise.all([
+    readRawPlugins(resolveConfigPath({ env, hypHome })),
+    centralPath ? readRawPlugins(centralPath) : [],
+  ])
+  return { local, central }
+}
+
+/** @param {ReadonlyArray<RawPluginEntry>} local @param {ReadonlyArray<RawPluginEntry>} central @param {string} plugin */
+function keyOn(local, central, plugin) {
+  if (noticeValue(central, plugin) === 'on') return true
+  return noticeValue(local, plugin) !== 'off'
 }
 
 /**

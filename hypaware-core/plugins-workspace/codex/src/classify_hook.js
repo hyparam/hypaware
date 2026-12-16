@@ -1,6 +1,6 @@
 // @ts-check
 
-import { isSessionNoticeOn } from '../../../../src/core/config/session_notice.js'
+import { isSessionNoticeShown } from '../../../../src/core/config/session_notice.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { evaluateCwdClassification } from '../../../../src/core/usage-policy/classification.js'
 import { buildRecordingNotice, isSessionIgnoredOnDisk } from '../../../../src/core/usage-policy/recording_notice.js'
@@ -21,7 +21,7 @@ import { buildRecordingNotice, isSessionIgnoredOnDisk } from '../../../../src/co
  * @ref LLP 0106 [implements]: Claude and Codex share the folder classification decision and copy
  * @param {string[]} argv
  * @param {CommandRunContext} ctx
- * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: (env: NodeJS.ProcessEnv) => boolean, isSessionIgnored?: typeof isSessionIgnoredOnDisk, isNoticeOn?: typeof isSessionNoticeOn }} [deps]
+ * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: (env: NodeJS.ProcessEnv) => boolean, isSessionIgnored?: typeof isSessionIgnoredOnDisk, isNoticeOn?: typeof isSessionNoticeShown }} [deps]
  * @returns {Promise<number>}
  */
 export async function runCodexClassifyHook(argv, ctx, deps = {}) {
@@ -51,9 +51,9 @@ export async function runCodexClassifyHook(argv, ctx, deps = {}) {
       if (interactive && str(event.source) !== 'compact') {
         const sessionIgnored = (deps.isSessionIgnored ?? isSessionIgnoredOnDisk)(
           readObservabilityEnv(ctx.env).stateDir, str(event.session_id))
-        const notice = buildRecordingNotice({ ...evaluation, sessionIgnored })
+        const notice = sessionIgnored === undefined ? undefined : buildRecordingNotice({ ...evaluation, sessionIgnored })
         // @ref LLP 0649#key: the person can turn this collector's notice off
-        if (notice && await (deps.isNoticeOn ?? isSessionNoticeOn)({ env: ctx.env, plugin: '@hypaware/codex' })) payload.systemMessage = notice
+        if (notice && await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/codex' })) payload.systemMessage = notice
       }
       if (evaluation.prompt && evaluation.promptText) {
         payload.hookSpecificOutput = { hookEventName: 'SessionStart', additionalContext: evaluation.promptText }

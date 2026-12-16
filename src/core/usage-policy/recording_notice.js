@@ -5,10 +5,10 @@ import path from 'node:path'
 
 import { markerName } from '../control/session_ignore_store.js'
 import { syncDestinationName } from '../remote/builtin_remotes.js'
-import { isSessionNoticeOn } from '../config/session_notice.js'
+import { isSessionNoticeShown } from '../config/session_notice.js'
 import { sessionIgnoresDir } from '../runtime/paths.js'
 import { drainRequestBody } from '../util/reject_body.js'
-import { refreshSessionIgnores, sessionIgnoreLoadError } from '../control/session_ignore_store.js'
+import { refreshSessionIgnores } from '../control/session_ignore_store.js'
 import { evaluateCwdClassification } from './classification.js'
 import { createUsagePolicyResolver } from './matcher.js'
 
@@ -67,19 +67,23 @@ export function describeRecording({ usageClass, unanswered = false, destinations
 
 /**
  * Whether a session id carries a persistent opt-out (LLP 0403): one stat of
- * its marker file, never a load of the whole store. Any error reads as "not
- * opted out", so a broken store cannot make a hook claim an opt-out.
+ * its marker file, never a load of the whole store. `undefined` when the stat
+ * fails for any reason but a missing file (an unreadable store, say): the
+ * hook cannot tell, and the capture path refuses everything while the store
+ * cannot be read, so the hook shows nothing rather than "recording". A store
+ * whose files are corrupt is not caught here; only a full load sees that.
  *
  * @param {string} stateDir
  * @param {string | undefined} sessionId
- * @returns {boolean}
+ * @returns {boolean | undefined}
  */
 export function isSessionIgnoredOnDisk(stateDir, sessionId) {
   if (!sessionId) return false
   try {
-    return fs.existsSync(path.join(sessionIgnoresDir(stateDir), markerName(sessionId)))
-  } catch {
-    return false
+    fs.statSync(path.join(sessionIgnoresDir(stateDir), markerName(sessionId)))
+    return true
+  } catch (err) {
+    return /** @type {NodeJS.ErrnoException} */ (err)?.code === 'ENOENT' ? false : undefined
   }
 }
 
@@ -135,9 +139,9 @@ export async function answerRecordingNotice(req, res, { plugin, ignoredSessions,
     const cwd = raw?.session?.cwd
     if (typeof id !== 'string' || !id || typeof cwd !== 'string' || !path.isAbsolute(cwd)) return refuse(400, 'invalid_request')
     // @ref LLP 0649#key: off is an answer with nothing to show, so the in-app code needs no re-attach to go quiet
-    if (!await isSessionNoticeOn({ env, plugin })) return send(200, { recording: null })
+    if (!await isSessionNoticeShown({ env, plugin })) return send(200, { recording: null })
     refreshSessionIgnores(ignoredSessions)
-    const sessionIgnored = Boolean(sessionIgnoreLoadError(ignoredSessions)) || ignoredSessions.has(id)
+    const sessionIgnored = ignoredSessions.has(id)
     const evaluation = await evaluateCwdClassification({
       cwd, interactive: false, env,
       deps: { createResolver: () => createUsagePolicyResolver({ localOnlyListPath }) },

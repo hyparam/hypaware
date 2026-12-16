@@ -1,6 +1,6 @@
 // @ts-check
 
-import { isSessionNoticeOn } from '../../../../src/core/config/session_notice.js'
+import { isSessionNoticeShown } from '../../../../src/core/config/session_notice.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { evaluateCwdClassification } from '../../../../src/core/usage-policy/classification.js'
 import { buildRecordingNotice, isSessionIgnoredOnDisk } from '../../../../src/core/usage-policy/recording_notice.js'
@@ -33,7 +33,7 @@ import { buildRecordingNotice, isSessionIgnoredOnDisk } from '../../../../src/co
  * @ref LLP 0106 [implements]: forwarding (LLP 0510) + interactive + unclassified -> a SessionStart classification prompt; the Claude "force" is additionalContext injection
  * @param {string[]} argv
  * @param {CommandRunContext} ctx
- * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: typeof isInteractiveClaudeSession, isSessionIgnored?: typeof isSessionIgnoredOnDisk, isNoticeOn?: typeof isSessionNoticeOn }} [deps]
+ * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: typeof isInteractiveClaudeSession, isSessionIgnored?: typeof isSessionIgnoredOnDisk, isNoticeOn?: typeof isSessionNoticeShown }} [deps]
  * @returns {Promise<number>}
  */
 export async function runClaudeClassifyHook(argv, ctx, deps = {}) {
@@ -78,9 +78,9 @@ export async function runClaudeClassifyHook(argv, ctx, deps = {}) {
     if (interactive && event.hook_event_name === 'SessionStart') {
       const sessionIgnored = (deps.isSessionIgnored ?? isSessionIgnoredOnDisk)(
         readObservabilityEnv(ctx.env).stateDir, str(event.session_id))
-      const notice = buildRecordingNotice({ ...evaluation, sessionIgnored })
+      const notice = sessionIgnored === undefined ? undefined : buildRecordingNotice({ ...evaluation, sessionIgnored })
       // @ref LLP 0649#key: the person can turn this collector's notice off
-      if (notice && await (deps.isNoticeOn ?? isSessionNoticeOn)({ env: ctx.env, plugin: '@hypaware/claude' })) payload.systemMessage = notice
+      if (notice && await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/claude' })) payload.systemMessage = notice
     }
     // SessionStart hooks inject context by emitting a hookSpecificOutput
     // envelope on stdout; the additionalContext is prepended to the session.
