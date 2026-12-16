@@ -14,8 +14,12 @@ in the [CLI command reference](CLI_REFERENCE.md).
 [start-of-chat notice](PRIVACY.md#what-a-chat-tells-you-when-it-starts). The
 next Codex CLI session shows "Hooks need review" once; review it with `/hooks`.
 Until you trust it, Codex shows no notice and no folder question. Your own hooks
-in that file are kept. Pi, OpenCode and Codex need `hyp client attach <client>`
-again to pick up the notice; Claude Code needs nothing. On OpenCode 1.x the same
+in that file are kept.
+
+### Re-attach Pi, OpenCode and Codex
+
+Pi, OpenCode and Codex need `hyp client attach <client>` again to pick up the
+start-of-chat notice; Claude Code needs nothing. On OpenCode 1.x the same
 re-attach lets `hyp session ignore` find the chat it runs in.
 
 ## v1.40.0

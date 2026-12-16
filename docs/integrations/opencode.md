@@ -39,10 +39,13 @@ is unknown. An existing install keeps its old plugin until you run
 it off, the toast still says the status is unknown when the recorder does not
 answer.
 
-Run inside the chat, `hyp session ignore` opts out that chat: OpenCode 2.x
-states its session ID to the commands it runs, and on 1.x HypAware's plugin
-states it. On 1.x, an install that predates this needs
-`hyp client attach opencode` again
+Run inside the chat, `hyp session ignore` opts out that chat: OpenCode 2.0.19
+and later states its session ID to the commands it runs, and on 1.x HypAware's
+plugin states it. On 1.x, an install that predates this needs
+`hyp client attach opencode` again. OpenCode 2.0.0 to 2.0.18 state no session
+ID, so there the command refuses: pass the session ID explicitly. A subagent
+runs in its own session, so the command opts out that subagent's session when
+a subagent runs it, not the chat
 ([pausing a session](../PRIVACY.md#pausing-a-single-session)).
 
 ## Import existing history

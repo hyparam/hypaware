@@ -89,7 +89,8 @@ by client and no `hypaware-ignore` skill ships.
 ## Consequences
 
 - The start notice is a snapshot. A mid-chat opt-out does not change a line
-  already printed; only Pi's footer could, and it does not yet.
+  already printed. Only Pi's footer follows it: it asks again each time the
+  agent finishes a prompt (issue #3231).
 - Codex and OpenCode create the session at the first prompt, so their notice
   arrives after the first message has been sent.
 - Existing Pi and OpenCode installs keep their old plugin file until the next
