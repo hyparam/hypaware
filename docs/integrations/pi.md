@@ -34,7 +34,10 @@ a short label in the footer. The extension asks the running recorder; when it
 does not answer, Pi warns that the status is unknown. An existing install keeps
 its old extension until you run `hyp client attach pi` again. To turn it off,
 set `session_notice` to `"off"` on `@hypaware/pi`
-([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)). With
+it off, Pi still warns when the recorder does not answer, and still says "HypAware
+is NOT recording this chat: the session is not saved." for a chat Pi does not
+save.
 
 ## Import existing history
 

@@ -235,7 +235,10 @@ The plugins are `@hypaware/claude`, `@hypaware/codex`, `@hypaware/pi` and
 the line off, an organization's `"on"` keeps it on even over your `"off"`, and
 an organization's `"off"` is ignored. For Codex, `"off"` also means attach
 removes HypAware's hook; after turning it back on, run `hyp client attach codex`
-again.
+again. In Pi and OpenCode, `"off"` does not silence everything: when the
+recorder does not answer they still say "HypAware could not confirm recording
+status. This chat may be recorded or imported later.", and Pi still says the
+chat is not recorded when Pi does not save the session.
 
 ## Manage optional plugins
 
