@@ -109,7 +109,7 @@ export default function hypawarePi(pi) {
       if (!header) return
       const response = await askNotice(header)
       if (!response.ok) { await response.body?.cancel(); return }
-      const verdict = await response.json()
+      const verdict = /** @type {any} */ (await response.json())
       if (typeof verdict?.label !== 'string' || stopping || shared[LEASE] !== owner) return
       const label = verdict.label.slice(0, 80)
       if (label !== footer) { footer = label; ctx.ui.setStatus('hypaware', label) }
