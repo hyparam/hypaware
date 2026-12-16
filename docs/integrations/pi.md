@@ -25,6 +25,17 @@ Attach installs the extension at `~/.pi/agent/extensions/hypaware.js` and
 HypAware's skills in `~/.pi/agent/skills`. Start a new Pi session so it loads the
 extension.
 
+### The recording notice
+
+When a chat opens, Pi shows a notification saying whether HypAware records the
+chat and whether it leaves this machine
+([the wording](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)), and keeps
+a short label in the footer. The extension asks the running recorder; when it
+does not answer, Pi warns that the status is unknown. An existing install keeps
+its old extension until you run `hyp client attach pi` again. To turn it off,
+set `session_notice` to `"off"` on `@hypaware/pi`
+([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+
 ## Import existing history
 
 ```sh

@@ -26,6 +26,20 @@ Attach installs the plugin at `~/.config/opencode/plugins/hypaware.js`, shared b
 the CLI and the desktop app, and HypAware's skills in
 `~/.config/opencode/skills`. Start a new OpenCode process so it loads the plugin.
 
+### The recording notice
+
+After your first prompt, OpenCode shows a toast saying whether HypAware records
+the chat and whether it leaves this machine
+([the wording](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)). The plugin
+asks the running recorder; when it does not answer, the toast says the status
+is unknown. An existing install keeps its old plugin until you run
+`hyp client attach opencode` again. To turn it off, set `session_notice` to
+`"off"` on `@hypaware/opencode`
+([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+`hyp session ignore` cannot tell which OpenCode session it runs in: pass the
+session ID explicitly
+([pausing a session](../PRIVACY.md#pausing-a-single-session)).
+
 ## Import existing history
 
 ```sh

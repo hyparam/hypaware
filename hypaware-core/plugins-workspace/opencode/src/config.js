@@ -1,5 +1,7 @@
 // @ts-check
 
+import { validateSessionNotice } from '../../../../src/core/config/session_notice.js'
+
 import { validateAttachSection, validateBackfillSection } from '../../codex/src/config.js'
 
 /** @import { ValidationError, ValidationResult } from '../../../../hypaware-plugin-kernel-types.js' */
@@ -18,6 +20,7 @@ export function validateOpenCodeConfig(value) {
   const errors = [
     ...validateBackfillSection(raw.backfill, '/backfill'),
     ...validateAttachSection(raw.attach, '/attach'),
+    ...validateSessionNotice(raw.session_notice),
   ]
   if (raw.listen_port !== undefined) {
     if (!Number.isInteger(raw.listen_port) || Number(raw.listen_port) < 1 || Number(raw.listen_port) > 65535) {
@@ -25,7 +28,7 @@ export function validateOpenCodeConfig(value) {
     }
   }
   for (const key of Object.keys(raw)) {
-    if (key !== 'backfill' && key !== 'attach' && key !== 'listen_port') {
+    if (key !== 'backfill' && key !== 'attach' && key !== 'listen_port' && key !== 'session_notice') {
       errors.push({ pointer: `/${key}`, message: `unknown opencode key '${key}'` })
     }
   }

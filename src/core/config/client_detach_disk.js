@@ -13,6 +13,7 @@ import { Attr, getLogger } from '../observability/index.js'
 import { readObservabilityEnv } from '../observability/env.js'
 import { ConcurrentEditError, atomicWriteFile } from '../util/fs_atomic.js'
 import { errCode, getAtDottedPath, isPlainObject, redactUrlUserinfo } from '../util/json_util.js'
+import { codexHooksPath, removeCodexNoticeHook } from './codex_hooks.js'
 import { prepareDetach } from './codex_toml.js'
 import { restoreSettingsFiles } from './jsonc_settings.js'
 import { isOwnedProviderEntry } from './provider_entry_ownership.js'
@@ -143,7 +144,13 @@ export async function detachClientFromDisk({
     })
   }
   if (probe.format === 'toml') {
-    return await detachTomlManagedBlock({ settingsPath, fs })
+    const result = await detachTomlManagedBlock({ settingsPath, fs })
+    // @ref LLP 0650#detach [implements]: Codex's attach also keeps one handler in the sibling
+    // `hooks.json` (the recording notice). It is removed here, by its command,
+    // so the one disk-driven undo still leaves nothing of ours behind.
+    if (descriptor.name !== 'codex') return result
+    const hook = await removeCodexNoticeHook({ hooksPath: codexHooksPath(settingsPath), fs })
+    return hook.changed ? { ...result, changed: true } : result
   }
   if (probe.format === 'managed_file' && probe.marker_text) {
     return await detachManagedFile({ settingsPath, markerText: probe.marker_text, fs })

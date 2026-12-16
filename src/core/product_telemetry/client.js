@@ -165,7 +165,7 @@ export async function withProductInvocation(
     }
     for (const flush of state.flushers) flush()
     // @ref LLP 0561#hooks [implements]: a successful hook run queues nothing
-    if (!(result === 'success' && state.command.startsWith('claude-hook ')))
+    if (!(result === 'success' && /^(?:claude|codex)-hook /.test(state.command)))
       client.emit(state.records)
     client.close()
   }

@@ -42,6 +42,31 @@ test('a classified / unenrolled / non-interactive evaluation emits nothing', asy
   }
 })
 
+test('a session opening shows the recording notice as systemMessage, beside any prompt', async () => {
+  /** @param {Record<string, unknown>} evaluation @param {Record<string, unknown>} [event] @param {boolean} [ignored] */
+  const run = async (evaluation, event = {}, ignored = false) => {
+    const stdout = makeBuf()
+    await runClaudeClassifyHook(
+      ['classify-cwd'],
+      ctx({ stdout, stdin: stdinFor({ session_id: 's1', cwd: '/work/x', source: 'startup', hook_event_name: 'SessionStart', ...event }) }),
+      { evaluate: async ({ cwd }) => /** @type {any} */ ({ prompt: false, reason: 'classified', cwd, enrolled: true, governed: true, askMode: 'sync', ...evaluation }), isSessionIgnored: () => ignored, isNoticeOn: async () => true }
+    )
+    return stdout.text() ? JSON.parse(stdout.text()) : undefined
+  }
+  assert.match((await run({ usageClass: 'full', destinations: ['https://hyp.example'] })).systemMessage, /^HypAware is recording this chat and syncs it to /)
+  assert.match((await run({ usageClass: 'full', destinations: [] })).systemMessage, /on this machine only\. If this chat will contain sensitive information, say \"don't record this chat\" or run `hyp session ignore`\.$/)
+  assert.match((await run({ usageClass: 'local-only', destinations: ['https://hyp.example'] })).systemMessage, /this machine only: this folder is marked local-only/)
+  assert.match((await run({ usageClass: 'ignore' })).systemMessage, /NOT recording this chat: this folder is marked ignore/)
+  assert.match((await run({ usageClass: 'full' }, {}, true)).systemMessage, /NOT recording this chat: this session is opted out/)
+  const asked = await run({ usageClass: 'ignore', unanswered: true, prompt: true, promptText: 'classify' })
+  assert.match(asked.systemMessage, /has not been marked yet/)
+  assert.equal(asked.hookSpecificOutput.additionalContext, 'classify')
+  // Silent when the class is unreadable, on a cwd change, and on compaction.
+  assert.equal(await run({}), undefined)
+  assert.equal(await run({ usageClass: 'full' }, { hook_event_name: 'CwdChanged' }), undefined)
+  assert.equal(await run({ usageClass: 'full' }, { source: 'compact' }), undefined)
+})
+
 test('a session-start event with no cwd is a passthrough (no evaluation, no output)', async () => {
   const stdout = makeBuf()
   let evaluated = false

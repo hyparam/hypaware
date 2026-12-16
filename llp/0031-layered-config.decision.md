@@ -12,6 +12,7 @@
 **Author:** Phil / Claude
 **Date:** 2026-06-16
 **Related:** LLP 0003, LLP 0004, LLP 0009, LLP 0010, LLP 0011, LLP 0013, LLP 0014, LLP 0017, LLP 0025; hypaware-server LLP 0009 (out of tree, design authority)
+**Extended-by:** [LLP 0649](./0649-session-notice-is-a-per-plugin-key.decision.md) (the notice reads both layers so central can require disclosure but cannot silence it)
 
 > A joined gateway boots an **effective config that is the merge of two
 > layers**: a server-owned **central** layer (authoritative, locked) and a

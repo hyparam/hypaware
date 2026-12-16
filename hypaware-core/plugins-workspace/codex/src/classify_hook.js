@@ -1,6 +1,9 @@
 // @ts-check
 
+import { isSessionNoticeShown } from '../../../../src/core/config/session_notice.js'
+import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { evaluateCwdClassification } from '../../../../src/core/usage-policy/classification.js'
+import { buildRecordingNotice, isSessionIgnoredOnDisk } from '../../../../src/core/usage-policy/recording_notice.js'
 
 /**
  * @import { CommandRunContext } from '../../../../hypaware-plugin-kernel-types.js'
@@ -9,26 +12,16 @@ import { evaluateCwdClassification } from '../../../../src/core/usage-policy/cla
 /**
  * `hyp codex-hook classify-cwd`
  *
- * Codex's degraded classification prompt (LLP 0106). Codex has no
- * SessionStart hook that can inject session context the way Claude's does, so
- * the "force" degrades to a firm first-prompt nag (LLP 0106 "force is
- * per-client mechanics"): this command prints the classification prompt as
- * plain text to stdout so it can be surfaced at the top of a Codex session -
- * the `hypaware-privacy` skill (T9) drives it, and a Codex `notify`/wrapper
- * integration can invoke it on the first turn. The decision, the copy, and the
- * verbs are identical to Claude's; only the delivery differs.
+ * Codex reads the recording notice from systemMessage and the optional
+ * folder question from additionalContext. Manual invocations, including
+ * the privacy skill, still get the folder question as plain text.
  *
- * The cwd comes from the hook event when one is supplied on stdin, else from
- * the command context's cwd - Codex does not always hand a hook a JSON event.
+ * The hook must never interrupt the client. A failed lookup exits 0.
  *
- * Like every client hook, this MUST never interrupt the client: on a
- * machine that forwards nowhere, a non-interactive run, an already-classified folder, or
- * any lookup error it prints nothing and exits 0.
- *
- * @ref LLP 0106 [implements]: Codex "force" degrades to a first-prompt nag; same decision, copy, and verbs as Claude
+ * @ref LLP 0106 [implements]: Claude and Codex share the folder classification decision and copy
  * @param {string[]} argv
  * @param {CommandRunContext} ctx
- * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: (env: NodeJS.ProcessEnv) => boolean }} [deps]
+ * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: (env: NodeJS.ProcessEnv) => boolean, isSessionIgnored?: typeof isSessionIgnoredOnDisk, isNoticeOn?: typeof isSessionNoticeShown }} [deps]
  * @returns {Promise<number>}
  */
 export async function runCodexClassifyHook(argv, ctx, deps = {}) {
@@ -45,10 +38,31 @@ export async function runCodexClassifyHook(argv, ctx, deps = {}) {
     const interactive = (deps.isInteractive ?? isInteractiveCodexSession)(ctx.env)
     const evaluate = deps.evaluate ?? evaluateCwdClassification
     const evaluation = await evaluate({ cwd, interactive, env: ctx.env })
+
+    // @ref LLP 0648#delivery [implements]: run as a real Codex `SessionStart` hook (Codex has had
+    // lifecycle hooks since this command was written), answer in the hook's
+    // JSON: `systemMessage` is the field Codex shows the person, and it
+    // carries the recording notice; the classification prompt rides
+    // `additionalContext`. Run any other way (by hand, from the privacy
+    // skill) the plain-text nag below is unchanged.
+    if (event.hook_event_name === 'SessionStart') {
+      /** @type {Record<string, unknown>} */
+      const payload = {}
+      if (interactive && str(event.source) !== 'compact') {
+        const sessionIgnored = (deps.isSessionIgnored ?? isSessionIgnoredOnDisk)(
+          readObservabilityEnv(ctx.env).stateDir, str(event.session_id))
+        const notice = sessionIgnored === undefined ? undefined : buildRecordingNotice({ ...evaluation, sessionIgnored })
+        // @ref LLP 0649#key: the person can turn this collector's notice off
+        if (notice && await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/codex' })) payload.systemMessage = notice
+      }
+      if (evaluation.prompt && evaluation.promptText) {
+        payload.hookSpecificOutput = { hookEventName: 'SessionStart', additionalContext: evaluation.promptText }
+      }
+      if (Object.keys(payload).length > 0) ctx.stdout.write(JSON.stringify(payload) + '\n')
+      return 0
+    }
     if (!evaluation.prompt || !evaluation.promptText) return 0
 
-    // Plain text nag (no hookSpecificOutput envelope: Codex has no context
-    // injection channel), framed so it reads as a firm session-opening notice.
     ctx.stdout.write('[HypAware] Classify this folder before continuing:\n')
     ctx.stdout.write(evaluation.promptText + '\n')
     return 0

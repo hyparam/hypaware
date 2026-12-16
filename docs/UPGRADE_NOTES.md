@@ -5,6 +5,18 @@ when you upgrade past the named version. Each entry names what was removed or
 changed and what to use instead. Command syntax for your installed version is
 in the [CLI command reference](CLI_REFERENCE.md).
 
+## v1.61.0
+
+### Codex asks you to review HypAware's hook once
+
+`hyp client attach codex` now adds one `SessionStart` handler to
+`~/.codex/hooks.json`, in both capture modes, for the
+[start-of-chat notice](PRIVACY.md#what-a-chat-tells-you-when-it-starts). The
+next Codex CLI session shows "Hooks need review" once; review it with `/hooks`.
+Until you trust it, Codex shows no notice and no folder question. Your own hooks
+in that file are kept. Pi, OpenCode and Codex need `hyp client attach <client>`
+again to pick up the notice; Claude Code needs nothing.
+
 ## v1.40.0
 
 ### `hyp report render` was removed

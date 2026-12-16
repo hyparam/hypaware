@@ -220,7 +220,9 @@ hyp privacy folders        # report which is in force
 
 With `ask` on, nothing is collected from a folder you have not marked, in
 any client, until you mark it. Claude Code asks you the first time you open
-a session there. Other clients do not ask, so answer for a folder yourself:
+a session there. The Codex CLI asks too, after its first prompt, once you
+have reviewed HypAware's hook in Codex ([Codex](integrations/codex.md#the-recording-notice)).
+Other clients do not ask, so answer for a folder yourself:
 
 ```sh
 hyp privacy set <path> sync          # or local-only, or ignore
@@ -300,12 +302,51 @@ Returning a client to `sync` affects future exports; previously withheld history
 requires a separate, confirmed `hyp sync --history codex`. Completing team setup
 can clear client-level local-only choices; review the [setup prompts](TEAM_SETUP.md#follow-the-prompts).
 
+## What a chat tells you when it starts
+
+When a chat starts, Claude Code, the Codex CLI, Pi and OpenCode show one line
+saying whether HypAware records it and whether it leaves this machine. The line
+is one of:
+
+- "HypAware is recording this chat and syncs it to <destination>. If this chat will contain sensitive information, say "don't record this chat" or run `hyp session ignore`."
+- "HypAware is recording this chat on this machine only. If this chat will contain sensitive information, say "don't record this chat" or run `hyp session ignore`."
+- "HypAware is recording this chat on this machine only: this folder is marked local-only. If this chat will contain sensitive information, say "don't record this chat" or run `hyp session ignore`."
+- "HypAware is NOT recording this chat: this folder is marked ignore."
+- "HypAware is NOT recording this chat: this folder has not been marked yet."
+- "HypAware is NOT recording this chat: this session is opted out (`hyp session unignore` turns it back on)."
+- In Pi only, for a chat Pi does not save: "HypAware is NOT recording this chat: the session is not saved."
+
+| Client | Where it shows | When |
+| --- | --- | --- |
+| Claude Code | a hook message | when a chat opens, resumes or is cleared; not after compaction, and not in CI |
+| Codex CLI | a hook message | after your first prompt, once you have reviewed the hook |
+| Pi | a notification, and a footer label | when the chat opens |
+| OpenCode | a toast | after your first prompt |
+
+In Codex and OpenCode the first message has already been sent when the line
+appears. In Claude Code and Codex the line states the policy in force; it does
+not check that the daemon is running. Pi and OpenCode ask the running recorder,
+and when it does not answer they say "HypAware could not confirm recording
+status. This chat may be recorded or imported later."
+
+No line is shown when the folder's class cannot be read (unless the session
+is opted out), when the client's recording is switched off (for example after
+`hyp client detach`, or by your organization), or when a hook cannot tell
+whether the session is opted out.
+To turn the line off for one client, see
+[the start-of-chat notice](CONFIGURATION.md#turn-off-the-start-of-chat-notice).
+
 ## Pausing a single session
 
-Run `hyp session ignore` inside a Claude Code or Codex session to resolve its
-ID automatically. If it cannot establish the ID, the command refuses to guess.
-For another supported recorder, pass an explicitly verified session ID as
-shown in the [session reference](CLI_REFERENCE.md#control-the-current-session).
+Run `hyp session ignore` from a shell inside the chat to resolve its ID
+automatically. Claude Code, Codex and Pi tell HypAware which session a command
+runs in. OpenCode does not, so in OpenCode the command refuses: pass the session
+ID explicitly. Typed in a separate terminal, it resolves a Codex chat only when
+exactly one recent Codex session was started in that folder, and refuses for
+Claude Code, Pi and OpenCode chats. If it cannot establish the ID, the command
+refuses to guess. For another supported recorder, pass an explicitly verified
+session ID as shown in the
+[session reference](CLI_REFERENCE.md#control-the-current-session).
 
 The command sends the exclusion to local recorder control routes for the
 gateway, Claude telemetry, OpenCode, Pi, Droid, Grok Build, and Cursor when they

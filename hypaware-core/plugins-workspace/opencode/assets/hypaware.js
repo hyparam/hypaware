@@ -130,8 +130,50 @@ const HypAware = async ({ client, directory, worktree, project, entrypoint = pro
     wake()
   }
 
+  // @ref LLP 0648#delivery [implements]: tell the person, once as a chat opens, whether it is being
+  // recorded. The listener owns the verdict and the wording (it is what
+  // records or drops the session). A timeout leaves recording status unknown.
+  // Bounded like the queue above, and never awaited by OpenCode's event loop.
+  const announced = new Set()
+  async function announce(event) {
+    try {
+      const id = sessionID(event)
+      const toast = client.tui && client.tui.showToast
+      if (!id || disposed || typeof toast !== 'function' || announced.has(id)) return
+      if (announced.size >= MAX_PENDING_SESSIONS) announced.delete(announced.values().next().value)
+      announced.add(id)
+      // @ref LLP 0576#interfaces: a shared server's setup directory can belong to another session
+      const info = (event.properties ?? event.data)?.info ?? value(await client.session.get({
+        path: { id }, signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(1500)]),
+      }))
+      if (!info || info.parentID || disposed) return
+      const cwd = info.directory || info.location?.directory || (event.properties && directory)
+      if (typeof cwd !== 'string') return
+      const show = (message, variant) => toast.call(client.tui, { body: { title: 'HypAware', message, variant, duration: 10000 } })
+      let response
+      try {
+        response = await fetch(`${HYPWARE_ENDPOINT}/notice`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: { id, cwd } }),
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(1500)]),
+        })
+      } catch {
+        if (!disposed) await show('HypAware could not confirm recording status. This chat may be recorded or imported later.', 'warning')
+        return
+      }
+      // An older listener (404) says nothing: no guess beats a wrong one.
+      if (!response.ok) { await response.body?.cancel(); return }
+      const verdict = await response.json()
+      if (typeof verdict?.notice !== 'string') return
+      await show(verdict.notice.slice(0, 400), verdict.recording ? 'info' : 'warning')
+    } catch {
+      // A notice must never fail or delay OpenCode.
+    }
+  }
+
   return {
     event({ event }) {
+      if (event && event.type === 'session.created') void announce(event)
       schedule(event)
     },
     dispose() {
@@ -164,7 +206,7 @@ export default {
       client: { session: {
         get: ({ path, signal }) => context.session.get({ sessionID: path.id }, { signal }),
         messages: ({ path, signal }) => context.session.context({ sessionID: path.id }, { signal }),
-      } },
+      }, tui: context.ui?.toast?.show && { showToast: ({ body }) => context.ui.toast.show(body) } },
     })
     /** @type {Set<object>} */
     const setups = globalThis[V2_SETUPS] ??= new Set()

@@ -1,6 +1,9 @@
 // @ts-check
 
+import { isSessionNoticeShown } from '../../../../src/core/config/session_notice.js'
+import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { evaluateCwdClassification } from '../../../../src/core/usage-policy/classification.js'
+import { buildRecordingNotice, isSessionIgnoredOnDisk } from '../../../../src/core/usage-policy/recording_notice.js'
 
 /**
  * @import { CommandRunContext } from '../../../../hypaware-plugin-kernel-types.js'
@@ -24,15 +27,13 @@ import { evaluateCwdClassification } from '../../../../src/core/usage-policy/cla
  * first, not a hard process block (which SessionStart does not offer), so it
  * never wedges the session.
  *
- * Like every client hook, this MUST never interrupt Claude Code: malformed
- * input, a missing cwd, a machine that forwards nowhere, a non-interactive
- * run, an already-classified folder, or any lookup error all degrade to "no
- * prompt" with exit 0 and no output.
+ * The recording notice is independent of the folder question. An already
+ * classified folder can still produce a systemMessage. Hook errors exit 0.
  *
  * @ref LLP 0106 [implements]: forwarding (LLP 0510) + interactive + unclassified -> a SessionStart classification prompt; the Claude "force" is additionalContext injection
  * @param {string[]} argv
  * @param {CommandRunContext} ctx
- * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: typeof isInteractiveClaudeSession }} [deps]
+ * @param {{ evaluate?: typeof evaluateCwdClassification, isInteractive?: typeof isInteractiveClaudeSession, isSessionIgnored?: typeof isSessionIgnoredOnDisk, isNoticeOn?: typeof isSessionNoticeShown }} [deps]
  * @returns {Promise<number>}
  */
 export async function runClaudeClassifyHook(argv, ctx, deps = {}) {
@@ -64,17 +65,32 @@ export async function runClaudeClassifyHook(argv, ctx, deps = {}) {
     const interactive = (deps.isInteractive ?? isInteractiveClaudeSession)(event, ctx.env)
     const evaluate = deps.evaluate ?? evaluateCwdClassification
     const evaluation = await evaluate({ cwd, interactive, env: ctx.env })
-    if (!evaluation.prompt || !evaluation.promptText) return 0
 
+    /** @type {Record<string, unknown>} */
+    const payload = {}
+    // @ref LLP 0648#delivery [implements]: the recording notice. `systemMessage` is the one SessionStart
+    // field Claude Code prints for the human ("SessionStart:startup says: ..."),
+    // where additionalContext reaches only the model. It rides this hook
+    // because the evaluation above already resolved the folder's class, so
+    // the notice costs one stat and no second process. Session opening only:
+    // CwdChanged also runs this command, and a headless or compacting run has
+    // nobody to tell.
+    if (interactive && event.hook_event_name === 'SessionStart') {
+      const sessionIgnored = (deps.isSessionIgnored ?? isSessionIgnoredOnDisk)(
+        readObservabilityEnv(ctx.env).stateDir, str(event.session_id))
+      const notice = sessionIgnored === undefined ? undefined : buildRecordingNotice({ ...evaluation, sessionIgnored })
+      // @ref LLP 0649#key: the person can turn this collector's notice off
+      if (notice && await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/claude' })) payload.systemMessage = notice
+    }
     // SessionStart hooks inject context by emitting a hookSpecificOutput
     // envelope on stdout; the additionalContext is prepended to the session.
-    const payload = {
-      hookSpecificOutput: {
+    if (evaluation.prompt && evaluation.promptText) {
+      payload.hookSpecificOutput = {
         hookEventName: 'SessionStart',
         additionalContext: evaluation.promptText,
-      },
+      }
     }
-    ctx.stdout.write(JSON.stringify(payload) + '\n')
+    if (Object.keys(payload).length > 0) ctx.stdout.write(JSON.stringify(payload) + '\n')
     return 0
   } catch {
     // A hook must never throw back into Claude Code.

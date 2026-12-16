@@ -6,6 +6,7 @@ import { refreshSessionIgnores, sessionIgnoreLoadError } from '../../../../src/c
 import { SESSION_IGNORE_ROUTE, createControlHandler, isControlPath } from '../../../../src/core/control/session_ignore.js'
 import { isMisdirectedHost, listenAndResolve, requestUrlOf } from '../../../../src/core/otlp/server.js'
 import { createUsagePolicyResolver } from '../../../../src/core/usage-policy/index.js'
+import { RECORDING_NOTICE_PATH, answerRecordingNotice } from '../../../../src/core/usage-policy/recording_notice.js'
 import { drainRequestBody } from '../../../../src/core/util/reject_body.js'
 import { createProjectedExchangeWriter } from '../../ai-gateway/src/exchange_writer.js'
 import { piListenPort } from './config.js'
@@ -51,6 +52,7 @@ export function createStartPiSource(deps) {
       if (!url) return reject(req, res, 400, 'invalid_request')
       if (isControlPath(url.pathname)) { control(req, res, url); return }
       if (req.method === 'GET' && url.pathname === '/') { send(res, 200, { name: 'hypaware/pi', version: 2 }); return }
+      if (req.method === 'POST' && url.pathname === RECORDING_NOTICE_PATH) { void answerRecordingNotice(req, res, { plugin: '@hypaware/pi', ignoredSessions: ignored, localOnlyListPath: deps.localOnlyListPath, env: ctx.env }); return }
       if (req.method !== 'POST' || url.pathname !== '/entries') return reject(req, res, 404, 'not_found')
       if ((req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') {
         state.rejected++
