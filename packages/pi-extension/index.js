@@ -26,6 +26,8 @@ export default function hypawarePi(pi) {
   const queue = []
   /** @type {Promise<void> | undefined} */
   let sending
+  let footer = ''
+  let rechecking = false
 
   async function drain() {
     while (queue.length && !stopping) {
@@ -61,7 +63,7 @@ export default function hypawarePi(pi) {
     try {
       if (!ctx.hasUI || !ctx.ui) return
       /** @param {string} label @param {string} text @param {string} level */
-      const show = (label, text, level) => { ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
+      const show = (label, text, level) => { footer = label; ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
       const header = ctx.sessionManager.getHeader()
       if (!enabled || !header) {
         if (lastStatus.startsWith('ephemeral')) show('HypAware: not recording', 'HypAware is NOT recording this chat: the session is not saved.', 'warning')
@@ -69,11 +71,7 @@ export default function hypawarePi(pi) {
       }
       let response
       try {
-        response = await fetch(`${endpoint}/notice`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ session: { id: header.id, cwd: header.cwd } }),
-          signal: AbortSignal.timeout(1500),
-        })
+        response = await askNotice(header)
       } catch {
         show('HypAware: status unknown', 'HypAware could not confirm recording status. This chat may be recorded or imported later.', 'warning')
         return
@@ -83,6 +81,39 @@ export default function hypawarePi(pi) {
       if (typeof verdict?.notice !== 'string' || typeof verdict.label !== 'string') return
       show(verdict.label.slice(0, 80), verdict.notice.slice(0, 400), verdict.recording ? 'info' : 'warning')
     } catch { /* a notice is never worth a failed session start */ }
+  }
+
+  /** @param {any} header */
+  function askNotice(header) {
+    return fetch(`${endpoint}/notice`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: { id: header.id, cwd: header.cwd } }),
+      signal: AbortSignal.timeout(1500),
+    })
+  }
+
+  /**
+   * A chat can be opted out or back in while it runs (`hyp session ignore`
+   * or `unignore`), so the footer asks again once each time the agent
+   * finishes a prompt. Only the footer changes: the chat-start notice is
+   * not repeated, and a check that fails or gets no label leaves the footer
+   * as it is. At most one check is in flight.
+   * @param {any} _event @param {any} ctx
+   */
+  async function recheck(_event, ctx) {
+    if (rechecking || !enabled || stopping || shared[LEASE] !== owner) return
+    rechecking = true
+    try {
+      if (!ctx.hasUI || !ctx.ui) return
+      const header = ctx.sessionManager.getHeader()
+      if (!header) return
+      const response = await askNotice(header)
+      if (!response.ok) { await response.body?.cancel(); return }
+      const verdict = await response.json()
+      if (typeof verdict?.label !== 'string' || stopping || shared[LEASE] !== owner) return
+      const label = verdict.label.slice(0, 80)
+      if (label !== footer) { footer = label; ctx.ui.setStatus('hypaware', label) }
+    } catch { /* keep the footer as it was */ } finally { rechecking = false }
   }
 
   /** @param {any} session @param {any[]} entries @param {string} mode @param {number[]} positions */
@@ -215,6 +246,7 @@ export default function hypawarePi(pi) {
     if (shared[LEASE] && shared[LEASE] !== owner) return
     shared[LEASE] = owner
     stopping = false
+    footer = ''
     try {
       const url = new URL(process.env.HYP_PI_ENDPOINT ?? DEFAULT_ENDPOINT)
       if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('not loopback')
@@ -229,6 +261,7 @@ export default function hypawarePi(pi) {
     void announce(ctx)
   })
   for (const event of ['turn_end', 'agent_end', 'agent_settled', 'session_compact']) pi.on(event, capture)
+  pi.on('agent_end', recheck)
   pi.on('session_before_tree', capture)
   pi.on('session_tree', (event, ctx) => {
     if (!enabled || stopping || shared[LEASE] !== owner) return

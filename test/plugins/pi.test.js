@@ -932,3 +932,72 @@ test('Pi extension shows the recording notice once per session and stays quiet w
     assert.match(String(shown[1][1]), /NOT recording this chat: the session is not saved/)
   } finally { globalThis.fetch = originalFetch; delete (/** @type {any} */ (globalThis))[Symbol.for('hypaware.pi-extension.v1')] }
 })
+
+test('Pi extension re-checks the footer when the agent finishes, so a mid-chat opt-out or unignore shows (#3231)', async () => {
+  const originalFetch = globalThis.fetch
+  /** @type {string[]} */
+  const asked = []
+  /** @param {boolean} recording */
+  const verdict = recording => async () => new Response(JSON.stringify(recording
+    ? { recording: true, label: 'HypAware: recording', notice: 'HypAware is recording this chat.' }
+    : { recording: false, label: 'HypAware: not recording', notice: 'HypAware is NOT recording this chat: this session is opted out.' }))
+  /** @type {() => Promise<Response>} */
+  let answer = verdict(true)
+  globalThis.fetch = async (url) => { asked.push(new URL(String(url)).pathname); return answer() }
+  /** @type {Map<string, Function[]>} */
+  const hooks = new Map()
+  const api = { on(/** @type {string} */ name, /** @type {Function} */ fn) { hooks.set(name, [...(hooks.get(name) ?? []), fn]) }, registerCommand() {} }
+  const raw = copy()
+  /** @type {unknown[][]} */
+  const shown = []
+  const ui = { notify: (/** @type {unknown[]} */ ...args) => shown.push(['notify', ...args]), setStatus: (/** @type {unknown[]} */ ...args) => shown.push(['status', ...args]) }
+  const ctx = { mode: 'tui', hasUI: true, ui, sessionManager: { getEntries: () => [], getLeafId: () => null, getEntry: () => undefined, getHeader: () => raw.session, getSessionFile: () => '/session.jsonl' } }
+  const fire = async (/** @type {string} */ name, /** @type {any} */ context = ctx) => { await Promise.all((hooks.get(name) ?? []).map(fn => fn({}, context))) }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+  try {
+    extension(api)
+    await fire('session_start')
+    await settle()
+    shown.length = 0
+    asked.length = 0
+    // Opted out mid-chat: the footer follows by the end of the agent's run, with no second notice.
+    answer = verdict(false)
+    await fire('agent_end')
+    assert.deepEqual(shown, [['status', 'hypaware', 'HypAware: not recording']])
+    assert.deepEqual(asked, ['/notice'])
+    shown.length = 0
+    // An unchanged answer redraws nothing.
+    await fire('agent_end')
+    assert.deepEqual(shown, [])
+    // A failed or unanswerable check leaves the footer as it is and shows nothing new.
+    answer = async () => { throw new Error('ECONNREFUSED') }
+    await fire('agent_end')
+    answer = async () => new Response('{"error":"not_found"}', { status: 404 })
+    await fire('agent_end')
+    answer = async () => new Response(JSON.stringify({ recording: null }))
+    await fire('agent_end')
+    assert.deepEqual(shown, [])
+    // Unignored: back to recording.
+    answer = verdict(true)
+    await fire('agent_end')
+    assert.deepEqual(shown, [['status', 'hypaware', 'HypAware: recording']])
+    // At most one check in flight.
+    shown.length = 0
+    asked.length = 0
+    /** @type {(value: Response) => void} */
+    let release = () => {}
+    answer = () => new Promise(resolve => { release = resolve })
+    const first = fire('agent_end')
+    await fire('agent_end')
+    assert.deepEqual(asked, ['/notice'])
+    release(await verdict(false)())
+    await first
+    assert.deepEqual(shown, [['status', 'hypaware', 'HypAware: not recording']])
+    // No UI, or after shutdown: no request at all.
+    asked.length = 0
+    await fire('agent_end', { ...ctx, hasUI: false })
+    await fire('session_shutdown')
+    await fire('agent_end')
+    assert.deepEqual(asked, [])
+  } finally { globalThis.fetch = originalFetch; delete (/** @type {any} */ (globalThis))[Symbol.for('hypaware.pi-extension.v1')] }
+})
