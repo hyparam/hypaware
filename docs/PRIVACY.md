@@ -339,9 +339,9 @@ To turn the line off for one client, see
 ## Pausing a single session
 
 Run `hyp session ignore` from a shell inside the chat to resolve its ID
-automatically. Claude Code, Codex and Pi tell HypAware which session a command
-runs in. OpenCode does not, so in OpenCode the command refuses: pass the session
-ID explicitly. Typed in a separate terminal, it resolves a Codex chat only when
+automatically. Claude Code, Codex, Pi and OpenCode tell HypAware which session
+a command runs in (OpenCode 1.x through HypAware's plugin). Typed in a separate
+terminal, it resolves a Codex chat only when
 exactly one recent Codex session was started in that folder, and refuses for
 Claude Code, Pi and OpenCode chats. If it cannot establish the ID, the command
 refuses to guess. For another supported recorder, pass an explicitly verified
