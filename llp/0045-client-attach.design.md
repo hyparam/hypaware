@@ -14,6 +14,7 @@
 **Extended-by:** LLP 0306, client invocation moves to an intrinsic registry and an adapter may declare endpoint-free attach; the disk-driven undo gains an exact-marker managed-file format for OpenCode's global plugin
 **Extended-by:** LLP 0466, manual detach also switches recording off (`recording: false` on the plugin entry) and attach switches it back on; the §Part 3 disk-driven undo is unchanged
 **Extended-by:** LLP 0523, the reconciler's `reverse()`, `hyp attach`, `hyp detach` and `hyp leave` take one per-key lock around the effect and its marker commit; a detach whose marker clear fails now fails (§Part 3's single core undo is unchanged)
+**Extended-by:** [LLP 0650](./0650-codex-notice-hook-is-owned-by-command.decision.md) (Codex detach also removes the managed SessionStart command from hooks.json)
 
 > [LLP 0044](./0044-client-attach-on-join.decision.md) decided **client attach on
 > join**, the reversible instance of the [LLP 0036](./0036-central-config-driven-client-actions.decision.md)

@@ -1,5 +1,7 @@
 // @ts-check
 
+import { validateSessionNotice } from '../../../../src/core/config/session_notice.js'
+
 /**
  * Config validation for the `@hypaware/claude` plugin's own `config`
  * block. It validates the optional `backfill` sub-object that drives
@@ -48,6 +50,7 @@ export function validateClaudeConfig(value) {
     ...validateBackfillSection(raw.backfill, '/backfill'),
     ...validateAttachSection(raw.attach, '/attach'),
     ...validateTelemetrySection(raw.telemetry, '/telemetry'),
+    ...validateSessionNotice(raw.session_notice),
   ]
   if (errors.length > 0) return { ok: false, errors }
   return { ok: true }

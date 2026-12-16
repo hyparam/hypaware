@@ -1,6 +1,7 @@
 // @ts-check
 
 import { isCronExpression } from '../../../../src/core/config/validate.js'
+import { validateSessionNotice } from '../../../../src/core/config/session_notice.js'
 
 /**
  * Config validation for the `@hypaware/codex` plugin's own `config`
@@ -44,6 +45,7 @@ export function validateCodexConfig(value) {
   const errors = [
     ...validateBackfillSection(raw.backfill, '/backfill', true),
     ...validateAttachSection(raw.attach, '/attach'),
+    ...validateSessionNotice(raw.session_notice),
   ]
   if (raw.capture_mode !== undefined && raw.capture_mode !== 'transcript' && raw.capture_mode !== 'gateway') {
     errors.push({ pointer: '/capture_mode', message: 'capture_mode must be transcript or gateway' })

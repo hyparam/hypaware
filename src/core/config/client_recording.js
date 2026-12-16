@@ -242,7 +242,7 @@ export async function writeClientRecording({ env, plugin, recording, dryRun = fa
  * @param {string} filePath
  * @returns {Promise<RawPluginEntry[]>}
  */
-async function readRawPlugins(filePath) {
+export async function readRawPlugins(filePath) {
   try {
     return rawPlugins(JSON.parse(await fs.readFile(filePath, 'utf8')))
   } catch {

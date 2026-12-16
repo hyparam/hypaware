@@ -48,6 +48,43 @@ export default function hypawarePi(pi) {
     }
   }
 
+  /**
+   * @ref LLP 0648#delivery [implements]: tell the person, once as the chat opens, whether it is being
+   * recorded, and keep a short label in the footer. The daemon decides the
+   * wording because it is what records or drops the session. Never awaited
+   * by the session and never thrown from: a notice must not slow or break Pi.
+   * Silent without a UI (print, JSON) and against a listener too old to
+   * answer, where a guess would be worse than nothing.
+   * @param {any} ctx
+   */
+  async function announce(ctx) {
+    try {
+      if (!ctx.hasUI || !ctx.ui) return
+      /** @param {string} label @param {string} text @param {string} level */
+      const show = (label, text, level) => { ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
+      const header = ctx.sessionManager.getHeader()
+      if (!enabled || !header) {
+        if (lastStatus.startsWith('ephemeral')) show('HypAware: not recording', 'HypAware is NOT recording this chat: the session is not saved.', 'warning')
+        return
+      }
+      let response
+      try {
+        response = await fetch(`${endpoint}/notice`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: { id: header.id, cwd: header.cwd } }),
+          signal: AbortSignal.timeout(1500),
+        })
+      } catch {
+        show('HypAware: status unknown', 'HypAware could not confirm recording status. This chat may be recorded or imported later.', 'warning')
+        return
+      }
+      if (!response.ok) { await response.body?.cancel(); return }
+      const verdict = await response.json()
+      if (typeof verdict?.notice !== 'string' || typeof verdict.label !== 'string') return
+      show(verdict.label.slice(0, 80), verdict.notice.slice(0, 400), verdict.recording ? 'info' : 'warning')
+    } catch { /* a notice is never worth a failed session start */ }
+  }
+
   /** @param {any} session @param {any[]} entries @param {string} mode @param {number[]} positions */
   function enqueue(session, entries, mode, positions) {
     if (!entries.length) return
@@ -189,6 +226,7 @@ export default function hypawarePi(pi) {
       lastStatus = 'invalid HYP_PI_ENDPOINT; expected http://127.0.0.1:port'
     }
     if (enabled) checkpoint(ctx, false)
+    void announce(ctx)
   })
   for (const event of ['turn_end', 'agent_end', 'agent_settled', 'session_compact']) pi.on(event, capture)
   pi.on('session_before_tree', capture)

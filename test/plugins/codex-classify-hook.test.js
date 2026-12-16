@@ -31,6 +31,26 @@ test('an unclassified interactive session prints a plain-text classification nag
   assert.equal(text.includes('hookSpecificOutput'), false)
 })
 
+test('as a real SessionStart hook it answers in JSON: the notice as systemMessage, the prompt as context', async () => {
+  /** @param {Record<string, unknown>} evaluation @param {Record<string, unknown>} [event] */
+  const run = async (evaluation, event = {}) => {
+    const stdout = makeBuf()
+    await runCodexClassifyHook(
+      ['classify-cwd'],
+      ctx({ stdout, stdin: stdinFor({ session_id: 't1', cwd: '/work/x', source: 'startup', hook_event_name: 'SessionStart', ...event }) }),
+      { evaluate: async ({ cwd }) => /** @type {any} */ ({ prompt: false, reason: 'classified', cwd, enrolled: true, governed: true, askMode: 'sync', ...evaluation }), isSessionIgnored: () => false, isNoticeOn: async () => true }
+    )
+    return stdout.text() ? JSON.parse(stdout.text()) : undefined
+  }
+  assert.match((await run({ usageClass: 'full', destinations: [] })).systemMessage, /^HypAware is recording this chat on this machine only\. If this chat will contain sensitive information/)
+  assert.match((await run({ usageClass: 'ignore' })).systemMessage, /NOT recording this chat: this folder is marked ignore/)
+  const asked = await run({ usageClass: 'ignore', unanswered: true, prompt: true, promptText: 'classify' })
+  assert.match(asked.systemMessage, /has not been marked yet/)
+  assert.equal(asked.hookSpecificOutput.additionalContext, 'classify')
+  assert.equal(await run({}), undefined)
+  assert.equal(await run({ usageClass: 'full' }, { source: 'compact' }), undefined)
+})
+
 test('no prompt -> no output', async () => {
   const stdout = makeBuf()
   const code = await runCodexClassifyHook(

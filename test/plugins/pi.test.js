@@ -863,3 +863,72 @@ test('Pi capture health surfaces a skewed sender that a current-version sender i
     }
   } finally { await source.stop(); await fs.rm(root, { recursive: true, force: true }) }
 })
+
+test('Pi listener answers the recording notice with the verdict it records by', async () => {
+  const root = await temp()
+  const ignored = new SessionIgnoreSet(path.join(root, 'state'))
+  const source = await createStartPiSource({ ignoredSessions: ignored })(/** @type {any} */ ({ config: { listen_port: 0 }, storage: {}, log: silent, env: { HYP_HOME: path.join(root, 'hyp') } }))
+  try {
+    const endpoint = `http://127.0.0.1:${(await source.status?.())?.details?.listen_port}`
+    const ask = async (/** @type {unknown} */ session) => {
+      const response = await fetch(endpoint + '/notice', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }) })
+      return { status: response.status, body: /** @type {any} */ (await response.json()) }
+    }
+    const recorded = await ask({ id: 's1', cwd: root })
+    assert.equal(recorded.status, 200)
+    assert.equal(recorded.body.recording, true)
+    assert.match(recorded.body.notice, /^HypAware is recording this chat on this machine only\. If this chat will contain sensitive information/)
+    assert.equal(recorded.body.label, 'HypAware: recording (local only)')
+    ignored.add('s1')
+    assert.match((await ask({ id: 's1', cwd: root })).body.notice, /NOT recording this chat: this session is opted out/)
+    await fs.writeFile(path.join(root, '.hypignore'), 'ignore\n')
+    const dropped = await ask({ id: 's2', cwd: root })
+    assert.equal(dropped.body.recording, false)
+    assert.match(dropped.body.notice, /this folder is marked ignore/)
+    assert.equal((await ask({ id: 's2' })).status, 400)
+    assert.equal((await ask({ id: 's2', cwd: 'x'.repeat(5000) })).status, 413)
+  } finally { await source.stop(); await fs.rm(root, { recursive: true, force: true }) }
+})
+
+test('Pi extension shows the recording notice once per session and stays quiet without a UI', async () => {
+  const originalFetch = globalThis.fetch
+  /** @type {string[]} */
+  const asked = []
+  /** @type {() => Promise<Response>} */
+  let answer = async () => new Response(JSON.stringify({ recording: true, label: 'HypAware: recording', notice: 'HypAware is recording this chat.' }))
+  globalThis.fetch = async (url) => { asked.push(String(url)); return answer() }
+  /** @type {Map<string, Function[]>} */
+  const hooks = new Map()
+  const api = { on(/** @type {string} */ name, /** @type {Function} */ fn) { hooks.set(name, [...(hooks.get(name) ?? []), fn]) }, registerCommand() {} }
+  const raw = copy()
+  /** @type {unknown[][]} */
+  const shown = []
+  let persisted = true
+  const ui = { notify: (/** @type {unknown[]} */ ...args) => shown.push(['notify', ...args]), setStatus: (/** @type {unknown[]} */ ...args) => shown.push(['status', ...args]) }
+  const ctx = { mode: 'tui', hasUI: true, ui, sessionManager: { getEntries: () => [], getLeafId: () => null, getEntry: () => undefined, getHeader: () => raw.session, getSessionFile: () => persisted ? '/session.jsonl' : undefined } }
+  const start = async (/** @type {any} */ context = ctx) => {
+    for (const fn of hooks.get('session_start') ?? []) await fn({}, context)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    for (const fn of hooks.get('session_shutdown') ?? []) await fn({}, context)
+  }
+  try {
+    extension(api)
+    await start()
+    assert.deepEqual(asked.map(url => new URL(url).pathname), ['/notice'])
+    assert.deepEqual(shown, [['status', 'hypaware', 'HypAware: recording'], ['notify', 'HypAware is recording this chat.', 'info']])
+    shown.length = 0
+    answer = async () => { throw new Error('ECONNREFUSED') }
+    await start()
+    assert.match(String(shown[1][1]), /could not confirm recording status/)
+    assert.equal(shown[1][2], 'warning')
+    shown.length = 0
+    // An older listener (404) and a UI-less mode say nothing rather than guess.
+    answer = async () => new Response('{"error":"not_found"}', { status: 404 })
+    await start()
+    await start({ ...ctx, hasUI: false })
+    assert.deepEqual(shown, [])
+    persisted = false
+    await start()
+    assert.match(String(shown[1][1]), /NOT recording this chat: the session is not saved/)
+  } finally { globalThis.fetch = originalFetch; delete (/** @type {any} */ (globalThis))[Symbol.for('hypaware.pi-extension.v1')] }
+})

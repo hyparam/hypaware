@@ -7,6 +7,7 @@ import { sessionIgnoreLoadError } from '../../../../src/core/control/session_ign
 import { SESSION_IGNORE_ROUTE, createControlHandler, isControlPath } from '../../../../src/core/control/session_ignore.js'
 import { isMisdirectedHost, listenAndResolve, requestUrlOf } from '../../../../src/core/otlp/server.js'
 import { createUsagePolicyResolver } from '../../../../src/core/usage-policy/index.js'
+import { RECORDING_NOTICE_PATH, answerRecordingNotice } from '../../../../src/core/usage-policy/recording_notice.js'
 import { declaresBodyOverDrainCap, drainRequestBody } from '../../../../src/core/util/reject_body.js'
 import { createProjectedExchangeWriter } from '../../ai-gateway/src/exchange_writer.js'
 import { createOpenCodeCommandRunner, exportOpenCodeSession, isMissingBinary } from './backfill.js'
@@ -109,6 +110,12 @@ export function createStartOpenCodeSource(deps) {
         }
         drainRequestBody(req, res)
         sendJson(res, 200, { name: 'hypaware/opencode', status: 'ready' })
+        return
+      }
+      // @ref LLP 0648#verdict: the plugin's start-of-chat recording notice, answered from
+      // the same ignore set and policy list the snapshot path decides with.
+      if (req.method === 'POST' && url.pathname === RECORDING_NOTICE_PATH) {
+        void answerRecordingNotice(req, res, { plugin: PLUGIN_NAME, ignoredSessions, localOnlyListPath: deps.localOnlyListPath, env: ctx.env })
         return
       }
       if (req.method !== 'POST' || url.pathname !== '/snapshot') {

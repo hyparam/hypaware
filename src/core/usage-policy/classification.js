@@ -7,7 +7,7 @@ import { defaultConfigPath } from '../config/schema.js'
 import { readObservabilityEnv } from '../observability/env.js'
 import { syncDestinationName } from '../remote/builtin_remotes.js'
 import { readSinkOrigins } from '../remote/gateway_seed.js'
-import { createUsagePolicyResolver, scopeGoverns } from './matcher.js'
+import { createUsagePolicyResolver, isUnanswered, scopeGoverns } from './matcher.js'
 import { localOnlyListPath, readLocalOnlyEntries, writeLocalOnlyEntries } from './local_only.js'
 import { DEFAULT_FOLDER_ASK_MODE, readFolderAskModeSafe, readFolderAskStateSafe, writeFolderAskMode } from './folder_ask.js'
 
@@ -22,15 +22,12 @@ import { DEFAULT_FOLDER_ASK_MODE, readFolderAskModeSafe, readFolderAskStateSafe,
  * suppresses the next prompt.
  *
  * This module is the shared, client-agnostic core the per-client hooks call:
- * the Claude hook (`hyp claude-hook classify-cwd`, a blocking SessionStart
- * prompt) and the Codex hook (`hyp codex-hook classify-cwd`, a degraded
- * first-prompt nag) differ only in how they deliver the prompt, never in the
- * decision or the copy. Keeping the decision, the prompt text, and the
- * verb mapping here means there is exactly one consent surface to pin with
+ * Claude and Codex share the decision and copy for the folder question.
+ * Sharing the verb mapping too gives one consent surface to pin with
  * tests (LLP 0106 consequences: "the prompt copy is load-bearing").
  *
- * The ask is opt-in (LLP 0200): new folders sync by default and the hook is
- * silent unless the user chose the per-folder question, in the wizard's
+ * The ask is opt-in (LLP 0200): new folders sync by default and the hook skips
+ * the question unless the user chose the per-folder question, in the wizard's
  * new-folder step or with `hyp policy folders ask`. That preference is read
  * here, so both hooks honor it for the same reason they share everything
  * else.
@@ -230,7 +227,8 @@ export function decideClassification({ forwards, interactive, governed, askMode 
  *     readFolderAskMode?: typeof readFolderAskModeSafe,
  *   },
  * }} args
- * @returns {Promise<{ prompt: boolean, reason: string, cwd: string, enrolled: boolean, governed: boolean, askMode: FolderAskMode, promptText?: string }>}
+ * @returns {Promise<{ prompt: boolean, reason: string, cwd: string, enrolled: boolean, governed: boolean, askMode: FolderAskMode, promptText?: string, usageClass?: UsageClass, unanswered?: boolean, destinations?: ReadonlyArray<string> }>}
+ *   `usageClass` is absent when the folder's class could not be read; with `unanswered` and `destinations` it feeds the recording notice.
  */
 export async function evaluateCwdClassification({ cwd, interactive, env, deps = {} }) {
   const obsEnv = (deps.readObservabilityEnv ?? readObservabilityEnv)(env)
@@ -264,6 +262,9 @@ export async function evaluateCwdClassification({ cwd, interactive, env, deps = 
 
   let governed = false
   let resolveFailed = false
+  /** @type {UsageClass | undefined} */
+  let usageClass
+  let unanswered = false
   try {
     const resolver = deps.createResolver
       ? deps.createResolver(listPath)
@@ -275,6 +276,8 @@ export async function evaluateCwdClassification({ cwd, interactive, env, deps = 
     // explicit-full, LLP 0106): the implicit `full` default, or a folder
     // waiting for an answer while the ask is in force (LLP 0622).
     governed = result.governedBy !== null
+    usageClass = result.class
+    unanswered = isUnanswered(result)
   } catch {
     // A corrupt/unreadable machine-local list throws here. Do not prompt on a
     // broken read (and do not crash the session); the mark verbs / hyp status
@@ -284,7 +287,7 @@ export async function evaluateCwdClassification({ cwd, interactive, env, deps = 
   }
 
   const decision = decideClassification({ forwards: destinations.length > 0, interactive, governed, askMode })
-  /** @type {{ prompt: boolean, reason: string, cwd: string, enrolled: boolean, governed: boolean, askMode: FolderAskMode, promptText?: string }} */
+  /** @type {{ prompt: boolean, reason: string, cwd: string, enrolled: boolean, governed: boolean, askMode: FolderAskMode, promptText?: string, usageClass?: UsageClass, unanswered?: boolean, destinations?: ReadonlyArray<string> }} */
   const out = {
     prompt: decision.prompt,
     // A resolve error is only the reason when it is what stopped the prompt;
@@ -295,6 +298,9 @@ export async function evaluateCwdClassification({ cwd, interactive, env, deps = 
     enrolled,
     governed,
     askMode,
+    usageClass,
+    unanswered,
+    destinations,
   }
   if (decision.prompt) {
     const { enforced } = await readFolderAskStateSafe({ stateDir })
