@@ -176,6 +176,13 @@ const HypAware = async ({ client, directory, worktree, project, entrypoint = pro
       if (event && event.type === 'session.created') void announce(event)
       schedule(event)
     },
+    // OpenCode 1.x runs this before each shell command and merges `env` into
+    // its environment. Stating the session id there lets `hyp session ignore`
+    // find the chat, as Pi's PI_SESSION_ID does; OpenCode 2.x states it itself.
+    async 'shell.env'(input, output) {
+      const id = input && typeof input.sessionID === 'string' ? input.sessionID : ''
+      if (id && output && output.env && typeof output.env === 'object') output.env.OPENCODE_SESSION_ID = id
+    },
     dispose() {
       disposed = true
       clearTimeout(timer)

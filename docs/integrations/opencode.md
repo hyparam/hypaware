@@ -36,8 +36,10 @@ is unknown. An existing install keeps its old plugin until you run
 `hyp client attach opencode` again. To turn it off, set `session_notice` to
 `"off"` on `@hypaware/opencode`
 ([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
-`hyp session ignore` cannot tell which OpenCode session it runs in: pass the
-session ID explicitly
+Run inside the chat, `hyp session ignore` opts out that chat: OpenCode 2.x
+states its session ID to the commands it runs, and on 1.x HypAware's plugin
+states it. On 1.x, an install that predates this needs
+`hyp client attach opencode` again
 ([pausing a session](../PRIVACY.md#pausing-a-single-session)).
 
 ## Import existing history
