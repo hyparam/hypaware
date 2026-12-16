@@ -45,6 +45,9 @@ daemon is up.
 
 If the folder's class cannot be read, nothing is shown. A guess is worse than
 silence on this surface.
+The same holds when the client's own recording switch is off
+([LLP 0466](./0466-detach-stops-recording.decision.md#switch)), read the way backfill and
+attach read it, and when a hook cannot tell whether the session is opted out.
 
 ### Each plugin delivers on its own surface {#delivery}
 
