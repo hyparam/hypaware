@@ -314,6 +314,7 @@ is one of:
 - "HypAware is NOT recording this chat: this folder is marked ignore."
 - "HypAware is NOT recording this chat: this folder has not been marked yet."
 - "HypAware is NOT recording this chat: this session is opted out (`hyp session unignore` turns it back on)."
+- In Pi only, for a chat Pi does not save: "HypAware is NOT recording this chat: the session is not saved."
 
 | Client | Where it shows | When |
 | --- | --- | --- |
@@ -328,9 +329,10 @@ not check that the daemon is running. Pi and OpenCode ask the running recorder,
 and when it does not answer they say "HypAware could not confirm recording
 status. This chat may be recorded or imported later."
 
-No line is shown when the folder's class cannot be read, when the client's
-recording is switched off (for example after `hyp client detach`, or by your
-organization), or when a hook cannot tell whether the session is opted out.
+No line is shown when the folder's class cannot be read (unless the session
+is opted out), when the client's recording is switched off (for example after
+`hyp client detach`, or by your organization), or when a hook cannot tell
+whether the session is opted out.
 To turn the line off for one client, see
 [the start-of-chat notice](CONFIGURATION.md#turn-off-the-start-of-chat-notice).
 
