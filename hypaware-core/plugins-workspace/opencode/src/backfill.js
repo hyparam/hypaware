@@ -28,11 +28,12 @@ const LIST_TIMEOUT_MS = 10_000
 const EXPORT_TIMEOUT_MS = 60_000
 
 /**
- * @param {{ localOnlyListPath?: string, runCommand?: (args: string[], timeoutMs: number) => Promise<string>, exactSessionIds?: string[], ignoredSessions?: Set<string> }} [opts]
+ * @param {{ localOnlyListPath?: string, runCommand?: (args: string[], timeoutMs: number) => Promise<string>, exactSessionIds?: string[], ignoredSessions?: Set<string>, titleRevisions?: Map<string, { name: string, revision: string }> }} [opts]
  * @returns {BackfillContribution}
  */
 export function createOpenCodeBackfillProvider(opts = {}) {
   const resolver = createUsagePolicyResolver({ localOnlyListPath: opts.localOnlyListPath })
+  const titleRevisions = opts.titleRevisions ?? new Map()
   return {
     name: 'opencode',
     plugin: '@hypaware/opencode',
@@ -46,12 +47,13 @@ export function createOpenCodeBackfillProvider(opts = {}) {
         runCommand: opts.runCommand ?? createOpenCodeCommandRunner(),
         exactSessionIds: opts.exactSessionIds,
         ignoredSessions: opts.ignoredSessions,
+        titleRevisions,
       })
     },
   }
 }
 
-/** @param {{ ctx: BackfillRunContext, resolver: ReturnType<typeof createUsagePolicyResolver>, runCommand: ((args: string[], timeoutMs: number) => Promise<string>) & { commandLine?: (args: string[]) => string }, exactSessionIds?: string[], ignoredSessions?: Set<string> }} deps */
+/** @param {{ ctx: BackfillRunContext, resolver: ReturnType<typeof createUsagePolicyResolver>, runCommand: ((args: string[], timeoutMs: number) => Promise<string>) & { commandLine?: (args: string[]) => string }, exactSessionIds?: string[], ignoredSessions?: Set<string>, titleRevisions: Map<string, { name: string, revision: string }> }} deps */
 async function* runBackfill(deps) {
   const window = resolveWindow(deps.ctx)
   let emptyStdout = false
@@ -142,7 +144,7 @@ async function* runBackfill(deps) {
         continue
       }
     }
-    const result = await exportOpenCodeSession(item.id, deps, { entrypoint: 'unknown', entrypointSource: 'historical-export' })
+    const result = await exportOpenCodeSession(item.id, deps, { entrypoint: 'unknown', entrypointSource: 'historical-export', titleRevisions: deps.titleRevisions })
     // One unreadable session must not sink the rest of the run: the peer
     // adapters (codex, openclaw) warn and continue, and this loop can hold up
     // to MAX_SESSION_LIST sessions behind a single bad export.
@@ -194,7 +196,7 @@ const SKIP_EVENTS = /** @type {const} */ ({
  *
  * @param {string} id
  * @param {{ resolver: ReturnType<typeof createUsagePolicyResolver>, runCommand: (args: string[], timeoutMs: number) => Promise<string>, ignoredSessions?: Set<string> }} deps
- * @param {{ entrypoint: string, entrypointSource: string }} projectOpts
+ * @param {{ entrypoint: string, entrypointSource: string, titleRevisions?: Map<string, { name: string, revision: string }> }} projectOpts
  * @returns {Promise<{ status: 'ok', projection: AiGatewayProjectedExchange } | { status: 'skipped', reason: 'session_ignored' | 'usage_policy' | 'missing_cwd' | 'empty' } | { status: 'failed', error: unknown }>}
  */
 export async function exportOpenCodeSession(id, deps, projectOpts) {
