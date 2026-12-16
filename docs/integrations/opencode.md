@@ -35,7 +35,10 @@ asks the running recorder; when it does not answer, the toast says the status
 is unknown. An existing install keeps its old plugin until you run
 `hyp client attach opencode` again. To turn it off, set `session_notice` to
 `"off"` on `@hypaware/opencode`
-([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)). With
+it off, the toast still says the status is unknown when the recorder does not
+answer.
+
 Run inside the chat, `hyp session ignore` opts out that chat: OpenCode 2.x
 states its session ID to the commands it runs, and on 1.x HypAware's plugin
 states it. On 1.x, an install that predates this needs
