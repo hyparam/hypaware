@@ -98,5 +98,7 @@ by client and no `hypaware-ignore` skill ships.
   arrives after the first message has been sent.
 - Existing Pi and OpenCode installs keep their old plugin file until the next
   attach rewrites it.
-- Pi stops rechecking when the listener clears the label. With notices off,
-  the extension makes just one loopback request at session start.
+- When notices are turned off, Pi's next check clears the label and the
+  checks continue, so turning them back on restores it in the same chat. A
+  chat that opened with notices off never showed a label, so the extension
+  makes just one loopback request, at session start.
