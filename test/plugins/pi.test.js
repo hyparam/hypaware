@@ -996,13 +996,20 @@ test('Pi extension re-checks the footer when the agent finishes, so a mid-chat o
     asked.length = 0
     await fire('agent_end', { ...ctx, hasUI: false })
     assert.deepEqual(asked, [])
-    // Turning notices off clears the existing label and stops polling.
+    // A null answer (notices off, or a class read that failed once) clears the label, and only once.
     shown.length = 0
     answer = async () => new Response(JSON.stringify({ recording: null }))
     await fire('agent_end')
     assert.deepEqual(shown, [['status', 'hypaware', undefined]])
-    asked.length = 0
+    shown.length = 0
     await fire('agent_end')
+    assert.deepEqual(shown, [])
+    // The chat is still recorded (or notices are on again): the next check brings the label back.
+    answer = verdict(true)
+    await fire('agent_end')
+    assert.deepEqual(shown, [['status', 'hypaware', 'HypAware: recording']])
+    // A shut-down session asks nothing.
+    asked.length = 0
     await fire('session_shutdown')
     await fire('agent_end')
     assert.deepEqual(asked, [])

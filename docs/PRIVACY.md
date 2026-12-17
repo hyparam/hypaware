@@ -324,7 +324,7 @@ is one of:
 | --- | --- | --- |
 | Claude Code | a hook message | when a chat opens, resumes or is cleared; not after compaction, and not in CI |
 | Codex CLI | a hook message | after your first prompt, once you have reviewed the hook |
-| Pi | a notification, and a footer label | when the chat opens; the label updates after each reply |
+| Pi | a notification, and a footer label | when the chat opens; once the label has shown, Pi checks it again after each reply |
 | OpenCode | a toast | after your first prompt |
 
 In Codex and OpenCode the first message has already been sent when the line

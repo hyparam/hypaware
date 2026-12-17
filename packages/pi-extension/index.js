@@ -27,6 +27,7 @@ export default function hypawarePi(pi) {
   /** @type {Promise<void> | undefined} */
   let sending
   let footer = ''
+  let footerShown = false
   let rechecking = false
 
   async function drain() {
@@ -63,7 +64,7 @@ export default function hypawarePi(pi) {
     try {
       if (!ctx.hasUI || !ctx.ui) return
       /** @param {string} label @param {string} text @param {string} level */
-      const show = (label, text, level) => { footer = label; ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
+      const show = (label, text, level) => { footer = label; footerShown = true; ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
       const header = ctx.sessionManager.getHeader()
       if (!enabled || !header) return
       const response = await askNotice(header)
@@ -87,12 +88,14 @@ export default function hypawarePi(pi) {
    * A chat can be opted out or back in while it runs (`hyp session ignore`
    * or `unignore`), so the footer asks again once each time the agent
    * finishes a prompt. Only the footer changes: the chat-start notice is
-   * not repeated. Stop polling when notices are off. A failed request
-   * leaves the footer as it is. At most one check is in flight.
+   * not repeated. Only a chat that showed a label is checked. A null
+   * answer (notices off, or a read that failed once) clears the label and
+   * the next check can bring it back. A failed request leaves the footer as
+   * it is. At most one check is in flight.
    * @param {any} _event @param {any} ctx
    */
   async function recheck(_event, ctx) {
-    if (!footer || rechecking || !enabled || stopping || shared[LEASE] !== owner) return
+    if (!footerShown || rechecking || !enabled || stopping || shared[LEASE] !== owner) return
     rechecking = true
     try {
       if (!ctx.hasUI || !ctx.ui) return
@@ -103,8 +106,7 @@ export default function hypawarePi(pi) {
       const verdict = /** @type {any} */ (await response.json())
       if (stopping || shared[LEASE] !== owner) return
       if (verdict?.recording === null) {
-        footer = ''
-        ctx.ui.setStatus('hypaware', undefined)
+        if (footer) { footer = ''; ctx.ui.setStatus('hypaware', undefined) }
         return
       }
       if (typeof verdict?.label !== 'string') return
@@ -244,6 +246,7 @@ export default function hypawarePi(pi) {
     shared[LEASE] = owner
     stopping = false
     footer = ''
+    footerShown = false
     try {
       const url = new URL(process.env.HYP_PI_ENDPOINT ?? DEFAULT_ENDPOINT)
       if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('not loopback')

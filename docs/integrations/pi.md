@@ -33,7 +33,7 @@ footer label for saved chats. Older installations need `hyp client attach pi`
 to update the extension. Pi stays quiet if the recorder does not answer
 when the chat opens.
 
-While the label is visible, Pi checks again after each agent run, usually
+Once the label has shown, Pi checks again after each agent run, usually
 once per reply. A `hyp session ignore` or `unignore` typed with `!` or run
 in another terminal shows after the next reply. If the recorder does not
 answer then, the footer stays as it was.
