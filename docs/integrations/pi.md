@@ -36,7 +36,10 @@ when the chat opens.
 Once the label has shown, Pi checks again after each agent run, usually
 once per reply. A `hyp session ignore` or `unignore` typed with `!` or run
 in another terminal shows after the next reply. If the recorder does not
-answer then, the footer stays as it was.
+answer then, the footer stays as it was. A check that finds notices turned
+off clears the label, and a later check brings it back if you turn them on
+again while the chat is open. A chat that opened with notices off shows no
+label until you start a new one.
 
 ## Import existing history
 
