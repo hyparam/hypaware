@@ -101,4 +101,5 @@ by client and no `hypaware-ignore` skill ships.
 - When notices are turned off, Pi's next check clears the label and the
   checks continue, so turning them back on restores it in the same chat. A
   chat that opened with notices off never showed a label, so the extension
-  makes just one loopback request, at session start.
+  makes one loopback request when it opens and no more until it is opened
+  again.

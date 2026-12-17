@@ -39,7 +39,7 @@ in another terminal shows after the next reply. If the recorder does not
 answer then, the footer stays as it was. A check that finds notices turned
 off clears the label, and a later check brings it back if you turn them on
 again while the chat is open. A chat that opened with notices off shows no
-label until you start a new one.
+label until it is opened again, as a new chat or by resuming it.
 
 ## Import existing history
 
