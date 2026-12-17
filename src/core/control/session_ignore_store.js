@@ -29,7 +29,10 @@ export class SessionIgnoreSet extends Set {
     try { this.refresh() } catch { /* refresh records the failure */ }
   }
 
-  /** Reload once before each backfill run, never per live message. */
+  /**
+   * Reload once per backfill run, poll tick or recording-notice answer, never
+   * per live message.
+   */
   refresh() {
     try {
       this.load()
