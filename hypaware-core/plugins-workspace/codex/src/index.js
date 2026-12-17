@@ -4,9 +4,11 @@ import { registerSkills } from '../../../skills/index.js'
 
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { SessionIgnoreSet } from '../../../../src/core/control/session_ignore_store.js'
 
-import { syncCodexNoticeHook, writeNoticeHookLine } from '../../../../src/core/config/codex_hooks.js'
+import { findInstalledHypawareBin, isEphemeralBinPath } from '../../../../src/core/cli/global_install.js'
+import { codexHooksPath, installCodexNoticeHook, quoteHookBin } from '../../../../src/core/config/codex_hooks.js'
 import { Attr, getLogger, withSpan } from '../../../../src/core/observability/index.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
@@ -23,6 +25,8 @@ import { createAutomaticCodexProviderRepair, runCodexRepair } from './provider_r
  */
 
 const PLUGIN_NAME = '@hypaware/codex'
+/** This package's own CLI, the binary the managed SessionStart hook runs. */
+const CLI_BIN_PATH = fileURLToPath(new URL('../../../../bin/hypaware.js', import.meta.url))
 const CLIENT_NAME = 'codex'
 const UPSTREAM_NAME = 'openai'
 const CHATGPT_UPSTREAM_NAME = 'chatgpt'
@@ -212,7 +216,7 @@ export async function activate(ctx) {
           async (span) => {
             const result = await detach({ configPath, dryRun: attachCtx.dryRun === true })
             if ('warning' in result && result.warning) attachCtx.stderr?.write(result.warning + '\n')
-            const notice = await syncCodexNoticeHook(ctx.env, configPath, attachCtx.dryRun)
+            const hook = await installSessionStartHook(ctx, attachCtx, configPath)
             span.setAttribute('status', 'ok')
             span.setAttribute('restored', result.changed === true)
             logger.info('client.attach.write', {
@@ -249,7 +253,7 @@ export async function activate(ctx) {
               ? '  Would capture Codex CLI and Desktop from their local rollout files.\n'
               : '  Codex CLI and Desktop capture uses local rollout files; inference connects directly to your provider.\n')
             attachCtx.stdout.write('  Full tool definitions are unavailable. Restart existing Codex clients after changing capture mode.\n')
-            writeNoticeHookLine(attachCtx, notice)
+            writeSessionStartHookLine(attachCtx, hook)
           },
           { component: 'plugin.codex' }
         )
@@ -291,7 +295,7 @@ export async function activate(ctx) {
               baseUrl: route.baseUrl,
               providerName: route.providerName,
             })
-            const notice = await syncCodexNoticeHook(ctx.env, configPath, attachCtx.dryRun)
+            const hook = await installSessionStartHook(ctx, attachCtx, configPath)
             span.setAttribute('status', 'ok')
             span.setAttribute('restored', false)
             logger.info('client.attach.write', {
@@ -313,7 +317,7 @@ export async function activate(ctx) {
                 ? result.prevValue
                 : undefined,
             })
-            if (!attachCtx.json) writeNoticeHookLine(attachCtx, notice)
+            if (!attachCtx.json) writeSessionStartHookLine(attachCtx, hook)
           } catch (err) {
             span.setAttribute('status', 'failed')
             span.setAttribute('restored', false)
@@ -520,6 +524,43 @@ function headerValue(headers, name) {
     }
   }
   return undefined
+}
+
+/**
+ * @ref LLP 0649#codex [implements]: folder classification uses this hook even with notices off
+ * @ref LLP 0650#attach [implements]: report a skipped hook without failing the attach
+ *
+ * An `npx` run has no binary that will still exist when Codex next starts, so
+ * it prefers an installed one and skips when there is none.
+ *
+ * @param {PluginActivationContext} ctx
+ * @param {{ dryRun?: boolean }} attachCtx
+ * @param {string} configPath
+ * @returns {Promise<{ changed: boolean, hooksPath: string, skipped?: string }>}
+ */
+async function installSessionStartHook(ctx, attachCtx, configPath) {
+  const hooksPath = codexHooksPath(configPath)
+  try {
+    const explicit = [ctx.env.HYPAWARE_BIN, ctx.env.HYP_BIN].find((value) => typeof value === 'string' && value.trim() !== '')
+    const bin = explicit ? path.resolve(explicit)
+      : !isEphemeralBinPath(CLI_BIN_PATH, ctx.env) ? CLI_BIN_PATH
+        : findInstalledHypawareBin(ctx.env)
+    if (!bin) return { changed: false, hooksPath, skipped: 'no installed hyp binary to point the hook at' }
+    return await installCodexNoticeHook({ hooksPath, command: `${quoteHookBin(bin)} codex-hook classify-cwd`, dryRun: attachCtx.dryRun === true })
+  } catch {
+    return { changed: false, hooksPath, skipped: 'hooks.json could not be written' }
+  }
+}
+
+/**
+ * @param {{ stdout: { write(chunk: string): unknown }, dryRun?: boolean }} attachCtx
+ * @param {{ changed: boolean, hooksPath: string, skipped?: string }} hook
+ */
+function writeSessionStartHookLine(attachCtx, hook) {
+  if (hook.skipped) attachCtx.stdout.write(`  SessionStart hook not installed: ${hook.skipped} (${hook.hooksPath}).\n`)
+  else if (hook.changed) attachCtx.stdout.write(attachCtx.dryRun
+    ? `  Would add the SessionStart hook to ${hook.hooksPath}.\n`
+    : `  Added the SessionStart hook to ${hook.hooksPath}. Codex asks you to review it once (\`/hooks\`).\n`)
 }
 
 /**

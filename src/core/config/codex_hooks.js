@@ -2,16 +2,13 @@
 
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-import { findInstalledHypawareBin, isEphemeralBinPath } from '../cli/global_install.js'
-import { isSessionNoticeOn } from './session_notice.js'
 import { atomicWriteFile } from '../util/fs_atomic.js'
 import { isPlainObject } from '../util/json_util.js'
 
 /**
  * The one hook HypAware keeps in Codex's `hooks.json`, the
- * `SessionStart` handler that prints the recording notice.
+ * `SessionStart` handler for folder classification and optional recording notices.
  *
  * Ownership is by command, not by a marker key: Codex owns this file's schema
  * and a key it does not know is not ours to add. A handler is ours when its
@@ -42,52 +39,6 @@ export function quoteHookBin(bin, platform = process.platform) {
   if (/^[A-Za-z0-9_./:-]+$/.test(bin)) return bin
   if (platform === 'win32') return `"${bin}"`
   return `'${bin.replace(/'/g, `'\\''`)}'`
-}
-
-const CLI_BIN_PATH = fileURLToPath(new URL('../../../bin/hypaware.js', import.meta.url))
-
-/**
- * @ref LLP 0650#attach [implements]: install the `SessionStart` handler that shows the recording
- * notice (Codex prints a hook's `systemMessage` to its user). Best effort by
- * construction: the notice is never worth a failed attach, so every failure
- * becomes a `skipped` reason the attach output can say.
- *
- * An `npx` run has no binary that will still exist when Codex next starts, so
- * it prefers an installed one and skips when there is none.
- *
- * @param {NodeJS.ProcessEnv} env
- * @param {string} configPath
- * @param {boolean} [dryRun]
- * @returns {Promise<{ changed: boolean, hooksPath: string, skipped?: string }>}
- */
-export async function syncCodexNoticeHook(env, configPath, dryRun = false) {
-  const hooksPath = codexHooksPath(configPath)
-  try {
-    // @ref LLP 0649#codex [implements]: notice off means no hook, so Codex never asks anyone to review a handler that prints nothing
-    if (!await isSessionNoticeOn({ env, plugin: '@hypaware/codex' })) {
-      if (!dryRun) await removeCodexNoticeHook({ hooksPath })
-      return { changed: false, hooksPath }
-    }
-    const explicit = [env.HYPAWARE_BIN, env.HYP_BIN].find((value) => typeof value === 'string' && value.trim() !== '')
-    const bin = explicit ? path.resolve(explicit)
-      : !isEphemeralBinPath(CLI_BIN_PATH, env) ? CLI_BIN_PATH
-        : findInstalledHypawareBin(env)
-    if (!bin) return { changed: false, hooksPath, skipped: 'no installed hyp binary to point the hook at' }
-    return await installCodexNoticeHook({ hooksPath, command: `${quoteHookBin(bin)} codex-hook classify-cwd`, dryRun })
-  } catch {
-    return { changed: false, hooksPath, skipped: 'hooks.json could not be written' }
-  }
-}
-
-/**
- * @param {{ stdout: { write(chunk: string): unknown }, dryRun?: boolean }} attachCtx
- * @param {{ changed: boolean, hooksPath: string, skipped?: string }} notice
- */
-export function writeNoticeHookLine(attachCtx, notice) {
-  if (notice.skipped) attachCtx.stdout.write(`  Recording notice not installed: ${notice.skipped} (${notice.hooksPath}).\n`)
-  else if (notice.changed) attachCtx.stdout.write(attachCtx.dryRun
-    ? `  Would add the recording notice hook to ${notice.hooksPath}.\n`
-    : `  Added the recording notice hook to ${notice.hooksPath}. Codex asks you to review it once (\`/hooks\`); the notice shows after your first prompt.\n`)
 }
 
 const EVENT = 'SessionStart'

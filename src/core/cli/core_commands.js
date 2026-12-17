@@ -595,7 +595,7 @@ function buildCoreCommands(registry) {
         'Choose claude, codex, pi or opencode, or omit the name for all four',
         'that are configured locally. Notices default to off. Your organization',
         'can require them. Changing notices leaves recording and sync alone.',
-        'Codex asks you to review its hook with /hooks when you enable notices.',
+        'The Codex folder question follows hyp privacy folders independently.',
       ].join('\n'),
       run: runClientNotice,
     },

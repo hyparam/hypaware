@@ -240,9 +240,8 @@ Either a local or an organization setting of `"on"` enables notices. An
 organization can require notices even if you set `"off"` locally. An
 organization setting of `"off"` leaves your choice in effect.
 
-The command also installs or removes the Codex notice hook. If you change
-the setting by editing the file, run `hyp client attach codex` to update
-the hook. Review a new hook with `/hooks` in Codex.
+Changing notices leaves the [Codex hook](integrations/codex.md#the-recording-notice)
+in place. The folder question follows `hyp privacy folders` independently.
 
 ## Manage optional plugins
 

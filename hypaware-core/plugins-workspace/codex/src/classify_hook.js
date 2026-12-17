@@ -48,12 +48,13 @@ export async function runCodexClassifyHook(argv, ctx, deps = {}) {
     if (event.hook_event_name === 'SessionStart') {
       /** @type {Record<string, unknown>} */
       const payload = {}
-      if (interactive && str(event.source) !== 'compact') {
+      // @ref LLP 0649#codex: gate only systemMessage, leaving the folder question independent
+      if (interactive && str(event.source) !== 'compact' &&
+          await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/codex' })) {
         const sessionIgnored = (deps.isSessionIgnored ?? isSessionIgnoredOnDisk)(
           readObservabilityEnv(ctx.env).stateDir, str(event.session_id))
         const notice = sessionIgnored === undefined ? undefined : buildRecordingNotice({ ...evaluation, sessionIgnored })
-        // @ref LLP 0649#key: the person can turn this collector's notice off
-        if (notice && await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/codex' })) payload.systemMessage = notice
+        if (notice) payload.systemMessage = notice
       }
       if (evaluation.prompt && evaluation.promptText) {
         payload.hookSpecificOutput = { hookEventName: 'SessionStart', additionalContext: evaluation.promptText }

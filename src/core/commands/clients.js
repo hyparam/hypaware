@@ -32,7 +32,6 @@ import { configuredGatewayEndpoint, portFromEndpoint } from '../config/gateway_e
 import { defaultConfigPath, loadConfigFile } from '../config/schema.js'
 import { enableClientAdapter } from '../config/client_enable.js'
 import { enableGatewayProxyMode } from '../config/gateway_proxy_enable.js'
-import { syncCodexNoticeHook, writeNoticeHookLine } from '../config/codex_hooks.js'
 import { updateLocalPluginSelection } from '../config/local_plugin_selection.js'
 import { SESSION_NOTICE_KEY } from '../config/session_notice.js'
 import { resolveConfigPath, resolveLayeredConfigFromDisk } from '../runtime/boot.js'
@@ -100,7 +99,6 @@ export async function runClientNotice(argv, ctx) {
     const selected = []
     /** @type {string[]} */
     const required = []
-    let syncCodex = false
     try {
       const changed = await updateLocalPluginSelection({
         stateRoot: stateDir, configPath,
@@ -112,8 +110,6 @@ export async function runClientNotice(argv, ctx) {
             if (!entry) continue
             const central = centralConfig?.plugins?.find(item => item.name === plugin)
             if (central?.config?.[SESSION_NOTICE_KEY] === 'on') required.push(name)
-            const owner = central ?? entry
-            if (name === 'codex' && owner.enabled !== false && owner.recording !== false) syncCodex = true
             entry.config = { ...entry.config, [SESSION_NOTICE_KEY]: String(mode) }
             selected.push(name)
           }
@@ -123,15 +119,6 @@ export async function runClientNotice(argv, ctx) {
       span.setAttribute('config_changed', changed)
       ctx.stdout.write(`Local recording notices ${mode} for ${selected.join(', ')}. Recording and sync are unchanged.\n`)
       if (mode === 'off' && required.length) ctx.stdout.write(`Your organization still requires notices for ${required.join(', ')}.\n`)
-      if (syncCodex) {
-        const settings = resolveClientSettingsPath('codex', '.codex/config.toml', ctx.env, ctx.env.HOME ?? os.homedir())
-        const notice = await syncCodexNoticeHook(ctx.env, settings)
-        writeNoticeHookLine(ctx, notice)
-        if (notice.skipped) {
-          span.setAttribute('status', 'hook_skipped')
-          return 1
-        }
-      }
       span.setAttribute('status', 'ok')
       return 0
     } catch (err) {

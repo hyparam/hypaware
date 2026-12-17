@@ -44,13 +44,13 @@ This is a narrow exception to [LLP 0031](./0031-layered-config.decision.md).
 Even when a central plugin entry wins at merge, the reader honors the
 person's local notice choice. The daemon still boots the merged config.
 
-### Off means no hook in Codex {#codex}
+### The Codex hook serves both preferences {#codex}
 
-Both `hyp client attach codex` and the notice command manage the same
-[Codex hook](./0650-codex-notice-hook-is-owned-by-command.decision.md).
-With notices off they remove the handler so Codex does not ask users to
-review an unused hook. The notice command skips disabled or detached Codex
-installations. After a manual or central edit, attach to update the hook.
+[Codex attach](./0650-codex-notice-hook-is-owned-by-command.decision.md)
+installs the shared handler regardless of `session_notice`. The key controls
+only the recording `systemMessage`. The folder question reaches the model
+through `additionalContext` whenever classification asks for it. Changing
+the notice setting leaves the hook and its approval alone.
 
 ## Alternatives rejected
 

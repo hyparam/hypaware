@@ -39,25 +39,24 @@ Each session's working directory comes from its session file.
 
 ### The recording notice
 
-Notices default to off. Run `hyp client notice on codex` to enable them.
-This adds one `SessionStart` handler to `~/.codex/hooks.json` in both
-capture modes. The next Codex CLI session shows "Hooks need review" once; review
-it with `/hooks`. Once you trust it, the Codex CLI shows a line after your first
-prompt saying whether HypAware records the chat and whether it leaves this
-machine ([the wording](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)), and
-asks about a folder you have not marked when
-[`ask` is on](../PRIVACY.md#marking-directories). The line states the policy in
-force and does not check that the daemon is running. Whether the desktop app
-shows it is not documented here.
+In both capture modes, `hyp client attach codex` installs one `SessionStart`
+handler in `~/.codex/hooks.json`. Review it once with `/hooks` in Codex.
+After the first prompt, the hook checks two independent settings.
+
+- With [`hyp privacy folders ask`](../PRIVACY.md#marking-directories), Codex
+  asks about unmarked folders even with recording notices off.
+- With `hyp client notice on codex`, the CLI shows the
+  [recording policy](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)
+  for the chat. This notice defaults to off. It does not check whether the
+  daemon is running.
+
+Changing notices leaves the hook and its approval alone.
 
 - Your own hooks in `hooks.json` are kept. HypAware's handler is the one whose
   command runs `codex-hook classify-cwd`. Attach rewrites the file as 2-space JSON.
 - A second attach from the same install writes nothing. If `hyp` moves, attach
   replaces the handler and Codex asks you to review it again.
 - Run from `npx` with no installed `hyp`, attach installs no hook and says why.
-- With `session_notice` set to `"off"` on `@hypaware/codex`, attach removes the
-  hook ([configuration](../CONFIGURATION.md#start-of-chat-recording-notices)).
-  Without this hook, Codex also skips the folder question.
 - `hyp client detach codex` removes it, and deletes `hooks.json` when nothing
   else is left in it.
 

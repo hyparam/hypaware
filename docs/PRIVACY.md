@@ -220,8 +220,9 @@ hyp privacy folders        # report which is in force
 
 With `ask` on, nothing is collected from a folder you have not marked, in
 any client, until you mark it. Claude Code asks you the first time you open
-a session there. The Codex CLI asks after its first prompt if you have enabled
-recording notices and reviewed the hook in Codex ([Codex](integrations/codex.md#the-recording-notice)).
+a session there. The Codex CLI asks after its first prompt once you have
+reviewed [the hook](integrations/codex.md#the-recording-notice) in Codex,
+even with recording notices off.
 Other clients do not ask, so answer for a folder yourself:
 
 ```sh

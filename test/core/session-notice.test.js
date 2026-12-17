@@ -75,14 +75,17 @@ test('only the local layer can turn the notice off, and the org layer can requir
   } finally { await fs.rm(root, { recursive: true, force: true }) }
 })
 
-test('client notice changes only configured collectors and maintains just the Codex notice hook', async t => {
+test('client notice changes only configured collectors and leaves the Codex classification hook untouched', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-notice-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const file = path.join(root, 'local.json')
   const env = { HYP_HOME: root, HYP_CONFIG: file, CODEX_HOME: root, HYPAWARE_BIN: path.join(root, 'hyp') }
   const hooks = path.join(root, 'hooks.json')
-  const mine = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'my-hook' }] }] } }
-  await fs.writeFile(hooks, JSON.stringify(mine))
+  const installed = JSON.stringify({ hooks: { SessionStart: [{ hooks: [
+    { type: 'command', command: 'my-hook' },
+    { type: 'command', command: '/opt/hyp codex-hook classify-cwd' },
+  ] }] } })
+  await fs.writeFile(hooks, installed)
   const config = { version: 2, plugins: [
     { name: PLUGIN, config: { listen_port: 4322 } },
     { name: '@hypaware/codex' },
@@ -107,9 +110,9 @@ test('client notice changes only configured collectors and maintains just the Co
   const before = await fs.stat(file)
   assert.equal(await run('on'), 0)
   assert.equal((await fs.stat(file)).ino, before.ino)
-  assert.equal(JSON.parse(await fs.readFile(hooks, 'utf8')).hooks.SessionStart.length, 2)
+  assert.equal(await fs.readFile(hooks, 'utf8'), installed)
   assert.equal(await run('off', 'codex'), 0)
-  assert.deepEqual(JSON.parse(await fs.readFile(hooks, 'utf8')), mine)
+  assert.equal(await fs.readFile(hooks, 'utf8'), installed)
   assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), true)
   assert.equal(await isSessionNoticeShown({ env, plugin: '@hypaware/codex' }), false)
   const seed = configControlSeedPath(readObservabilityEnv(env).stateDir)
@@ -120,10 +123,10 @@ test('client notice changes only configured collectors and maintains just the Co
   assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), true)
 })
 
-test('a collector hook with the notice off still delivers the classification prompt', async () => {
+for (const run of [runClaudeClassifyHook, runCodexClassifyHook]) test(`${run.name} still delivers the classification prompt with notices off`, async () => {
   /** @type {string[]} */
   const out = []
-  await runClaudeClassifyHook(['classify-cwd'], /** @type {any} */ ({
+  await run(['classify-cwd'], /** @type {any} */ ({
     stdout: { write: (/** @type {string} */ chunk) => out.push(chunk) }, env: {},
     stdin: Readable.from([JSON.stringify({ session_id: 's', cwd: '/w', source: 'startup', hook_event_name: 'SessionStart' })]),
   }), {
@@ -146,7 +149,7 @@ test('no notice is shown while the client\'s own recording switch is off, in eit
     const entry = (/** @type {Record<string, unknown>} */ extra) => JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: { session_notice: 'on' }, ...extra }, { name: '@hypaware/claude', config: { session_notice: 'on' } }] })
     await fs.writeFile(local, entry({ recording: false }))
     assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), false, 'a local recording:false (hyp client detach) shows nothing')
-    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'the key alone, which attach reads, is unchanged')
+    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'the notice preference is unchanged')
     assert.equal(await isSessionNoticeShown({ env, plugin: '@hypaware/claude' }), true, 'the switch is per plugin')
     await fs.mkdir(path.dirname(seed), { recursive: true })
     await fs.writeFile(seed, entry({}))

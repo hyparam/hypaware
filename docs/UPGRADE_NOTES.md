@@ -11,9 +11,11 @@ in the [CLI command reference](CLI_REFERENCE.md).
 
 Run `hyp client notice on` to enable the
 [start-of-chat notice](PRIVACY.md#what-a-chat-tells-you-when-it-starts).
-It defaults to off. For Codex this adds a `SessionStart` handler to
-`~/.codex/hooks.json` in both capture modes. Review it with `/hooks`.
-The Codex folder question also needs this hook.
+It defaults to off.
+
+Run `hyp client attach codex` to install the shared `SessionStart` hook
+if it is missing. Review it with `/hooks` in Codex. Folder questions work
+with recording notices on or off.
 
 Run `hyp client attach pi` or `hyp client attach opencode` to update an
 older extension. On OpenCode 1.x this also lets `hyp session ignore` find

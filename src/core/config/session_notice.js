@@ -35,9 +35,7 @@ export async function isSessionNoticeOn({ env, plugin }) {
  * Whether a notice is shown for a chat starting now: the key above, and the
  * client's own recording switch (LLP 0466) on. A client whose recording is off
  * records nothing, so there is no true "recording" line to show; the switch is
- * read the way backfill and attach read it, both layers. Attach keeps using
- * {@link isSessionNoticeOn}: `hyp client attach` turns recording back on only
- * after the plugin's attach ran, so the hook must not depend on the switch.
+ * read the way backfill and attach read it, across both layers.
  *
  * @ref LLP 0648#verdict: silence, not a wrong statement
  * @param {{ env: NodeJS.ProcessEnv, plugin: PluginName }} args
