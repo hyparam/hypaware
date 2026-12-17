@@ -150,20 +150,14 @@ const HypAware = async ({ client, directory, worktree, project, entrypoint = pro
       const cwd = info.directory || info.location?.directory || (event.properties && directory)
       if (typeof cwd !== 'string') return
       const show = (message, variant) => toast.call(client.tui, { body: { title: 'HypAware', message, variant, duration: 10000 } })
-      let response
-      try {
-        response = await fetch(`${HYPWARE_ENDPOINT}/notice`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ session: { id, cwd } }),
-          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(1500)]),
-        })
-      } catch {
-        if (!disposed) await show('HypAware could not confirm recording status. This chat may be recorded or imported later.', 'warning')
-        return
-      }
+      const response = await fetch(`${HYPWARE_ENDPOINT}/notice`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ session: { id, cwd } }),
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(1500)]),
+      })
       // An older listener (404) says nothing: no guess beats a wrong one.
       if (!response.ok) { await response.body?.cancel(); return }
-      const verdict = await response.json()
+      const verdict = /** @type {Record<string, unknown>} */ (await response.json())
       if (typeof verdict?.notice !== 'string') return
       await show(verdict.notice.slice(0, 400), verdict.recording ? 'info' : 'warning')
     } catch {

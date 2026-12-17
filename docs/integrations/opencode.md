@@ -28,16 +28,10 @@ the CLI and the desktop app, and HypAware's skills in
 
 ### The recording notice
 
-After your first prompt, OpenCode shows a toast saying whether HypAware records
-the chat and whether it leaves this machine
-([the wording](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)). The plugin
-asks the running recorder; when it does not answer, the toast says the status
-is unknown. An existing install keeps its old plugin until you run
-`hyp client attach opencode` again. To turn it off, set `session_notice` to
-`"off"` on `@hypaware/opencode`
-([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)). With
-it off, the toast still says the status is unknown when the recorder does not
-answer.
+Run `hyp client notice on opencode` to show a
+[recording notice](../PRIVACY.md#what-a-chat-tells-you-when-it-starts)
+after your first prompt. OpenCode stays quiet if the recorder does not
+answer. Run `hyp client attach opencode` to update an older plugin.
 
 Run inside the chat, `hyp session ignore` opts out that chat: OpenCode 2.0.19
 and later states its session ID to the commands it runs, and on 1.x HypAware's

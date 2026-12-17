@@ -1,6 +1,7 @@
 // @ts-check
 
 import fs from 'node:fs/promises'
+import { NOTICE_CLIENTS, parseCoreCommandArgv } from '../cli/command_args.js'
 import { parseCommandArgv, STRICT_SHORT_FLAGS } from '../cli/verb_codec.js'
 import os from 'node:os'
 import path from 'node:path'
@@ -31,7 +32,9 @@ import { configuredGatewayEndpoint, portFromEndpoint } from '../config/gateway_e
 import { defaultConfigPath, loadConfigFile } from '../config/schema.js'
 import { enableClientAdapter } from '../config/client_enable.js'
 import { enableGatewayProxyMode } from '../config/gateway_proxy_enable.js'
-import { resolveLayeredConfigFromDisk } from '../runtime/boot.js'
+import { updateLocalPluginSelection } from '../config/local_plugin_selection.js'
+import { SESSION_NOTICE_KEY } from '../config/session_notice.js'
+import { resolveConfigPath, resolveLayeredConfigFromDisk } from '../runtime/boot.js'
 import { loaderActivationKind } from '../runtime/loader.js'
 import { resolveClientSettingsPath } from '../daemon/client_settings_path.js'
 import { probeAttachedClients, probeClientAttachFromDescriptor, resolveLiveGatewayEndpointFromStatus } from '../daemon/status.js'
@@ -78,6 +81,52 @@ import { escapeForDisplay } from '../util/json_util.js'
  */
 export async function runAttach(argv, ctx) {
   return runClientLifecycle('attach', argv, ctx)
+}
+
+/**
+ * @ref LLP 0649#key [implements]: edit existing entries only, never enable a collector to show a notice
+ * @param {string[]} argv
+ * @param {CommandRunContext} ctx
+ */
+export async function runClientNotice(argv, ctx) {
+  const parsed = parseCoreCommandArgv('client notice', argv, ctx)
+  if (!parsed.ok) return parsed.code
+  const { client, mode } = parsed.params
+  const { stateDir, hypHome } = readObservabilityEnv(ctx.env)
+  const configPath = resolveConfigPath({ env: ctx.env, hypHome })
+  return withSpan('client.notice', { component: 'clients', operation: 'notice' }, async span => {
+    /** @type {string[]} */
+    const selected = []
+    /** @type {string[]} */
+    const required = []
+    try {
+      const changed = await updateLocalPluginSelection({
+        stateRoot: stateDir, configPath,
+        select(config, { centralConfig }) {
+          for (const name of NOTICE_CLIENTS) {
+            if (client !== undefined && client !== name) continue
+            const plugin = '@hypaware/' + name
+            const entry = config.plugins?.find(item => item.name === plugin)
+            if (!entry) continue
+            const central = centralConfig?.plugins?.find(item => item.name === plugin)
+            if (central?.config?.[SESSION_NOTICE_KEY] === 'on') required.push(name)
+            entry.config = { ...entry.config, [SESSION_NOTICE_KEY]: String(mode) }
+            selected.push(name)
+          }
+          if (!selected.length) throw new Error(client ? `${client} is not configured locally.` : 'No supported client is configured locally.')
+        },
+      })
+      span.setAttribute('config_changed', changed)
+      ctx.stdout.write(`Local recording notices ${mode} for ${selected.join(', ')}. Recording and sync are unchanged.\n`)
+      if (mode === 'off' && required.length) ctx.stdout.write(`Your organization still requires notices for ${required.join(', ')}.\n`)
+      span.setAttribute('status', 'ok')
+      return 0
+    } catch (err) {
+      span.setAttribute('status', 'error')
+      ctx.stderr.write(`hyp client notice: ${err instanceof Error ? err.message : String(err)}\n`)
+      return 1
+    }
+  })
 }
 
 /**

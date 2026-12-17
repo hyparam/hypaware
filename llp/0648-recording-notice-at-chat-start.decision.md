@@ -1,4 +1,4 @@
-# LLP 0648: A chat says whether it is being recorded when it starts
+# LLP 0648: When notices are on, a chat says whether it is being recorded when it starts
 
 **Type:** Decision
 **Status:** Draft
@@ -8,7 +8,7 @@
 **Extends:** LLP 0106
 **Related:** LLP 0049 (the usage classes the notice reports), LLP 0066 (session opt-out), LLP 0106 (the session-start hook the Claude and Codex notices ride), LLP 0113 (why text sent to the model is not a notice), LLP 0403 (persistent session exclusions), LLP 0622 (an unmarked folder under the ask), LLP 0649 (the on/off key), LLP 0650 (the Codex hook)
 
-> Where the client has a way to put text in front of the person, HypAware
+> When enabled for a supported client (LLP 0649), HypAware
 > tells them at the start of a chat whether that chat is being recorded and
 > whether it leaves the machine. Core owns the verdict and the wording; each
 > collector plugin owns only how it is shown. Chosen over leaving recording
@@ -39,7 +39,8 @@ answers `POST /notice`, not the in-app code. The listener is what records or
 drops the session, so the notice reads the same ignore set and policy list
 the capture path decides with, and the two cannot disagree. An answer also
 proves the recorder is running. If the request fails or times out, the client
-warns that recording status is unknown. Where a collector has only a hook process (Claude Code, Codex), the hook
+cannot confirm opt-in and stays quiet. Pi also skips unsaved sessions.
+Where a collector has only a hook process (Claude Code, Codex), the hook
 reads the same stores from disk and can state the policy but not that the
 daemon is up.
 
@@ -89,7 +90,7 @@ by client and no `hypaware-ignore` skill ships.
 ## Consequences
 
 - The start notice is a snapshot. A mid-chat opt-out does not change a line
-  already printed. Only Pi's footer follows it: it asks again each time an
+  already printed. Once shown, Pi's footer asks again each time an
   agent run ends (issue #3231). That is usually once per prompt; a retry or a
   queued follow-up is another run. An opt-out typed with `!` or run in another
   terminal starts no run, so it shows after the next reply.
@@ -97,5 +98,5 @@ by client and no `hypaware-ignore` skill ships.
   arrives after the first message has been sent.
 - Existing Pi and OpenCode installs keep their old plugin file until the next
   attach rewrites it.
-- Cost is one small read or one loopback request per session start, never per
-  message.
+- Pi stops rechecking when the listener clears the label. With notices off,
+  the extension makes just one loopback request at session start.

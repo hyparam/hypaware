@@ -8,7 +8,7 @@
 **Extends:** LLP 0045
 **Related:** LLP 0045 (the disk-driven undo), LLP 0141 (one Codex config serves CLI and Desktop), LLP 0429 (transcript capture writes no managed route), LLP 0648 (the notice), LLP 0649 (the on/off key)
 
-> `hyp client attach codex` adds one `SessionStart` handler to
+> Codex attach adds one `SessionStart` handler to
 > `$CODEX_HOME/hooks.json`, in both capture modes, and the shared disk detach
 > removes it. The handler is recognised by its command, not by a marker key.
 > Chosen over an inline `[hooks]` block in `config.toml`, where an existing
@@ -22,7 +22,7 @@ it offers for the recording notice
 ([LLP 0648 #delivery](./0648-recording-notice-at-chat-start.decision.md#delivery)).
 Until now attach wrote nothing for a transcript-mode Codex
 ([LLP 0429](./0429-codex-capture-leaves-inference.spec.md)), so this is
-the first thing HypAware keeps in Codex's config on a default install.
+the first thing HypAware keeps in a transcript-mode Codex config.
 
 Codex asks its user to review a new or changed hook before it runs, and ties
 that approval to the command text.
@@ -38,11 +38,13 @@ it. The person's own hooks, on `SessionStart` or any other event, are never
 edited.
 
 A `hooks.json` that is not valid JSON, or not the shape Codex documents, is
-left byte for byte as it was. Attach still succeeds and says the notice was
+left byte for byte as it was. Attach still succeeds and says the hook was
 not installed.
 
 ### Attach {#attach}
 
+Attach installs the handler even when recording notices are off, so the
+folder question still works. Changing either preference needs no re-attach.
 The command is `<hyp binary> codex-hook classify-cwd`. A second attach with
 the same binary path writes nothing, so the approval the person gave stays
 valid. A moved binary replaces the handler and Codex asks again.
@@ -71,9 +73,9 @@ transcript-mode install has the hook and no block.
 
 ## Consequences
 
-- Every Codex user sees "Hooks need review" once after the attach that adds
-  the handler, and the notice stays silent until they trust it.
-- The notice appears after the first prompt, because that is when Codex
+- Codex shows "Hooks need review" once after attach adds the handler.
+  Neither the folder question nor the notice runs until the user trusts it.
+- When enabled, the notice appears after the first prompt, because that is when Codex
   starts the session.
 - The same handler now also delivers the folder classification prompt
   ([LLP 0106](./0106-session-start-classification-hook.decision.md)) as

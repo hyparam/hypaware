@@ -7,20 +7,19 @@ in the [CLI command reference](CLI_REFERENCE.md).
 
 ## v1.61.0
 
-### Codex asks you to review HypAware's hook once
+### Optional recording notices
 
-`hyp client attach codex` now adds one `SessionStart` handler to
-`~/.codex/hooks.json`, in both capture modes, for the
-[start-of-chat notice](PRIVACY.md#what-a-chat-tells-you-when-it-starts). The
-next Codex CLI session shows "Hooks need review" once; review it with `/hooks`.
-Until you trust it, Codex shows no notice and no folder question. Your own hooks
-in that file are kept.
+Run `hyp client notice on` to enable the
+[start-of-chat notice](PRIVACY.md#what-a-chat-tells-you-when-it-starts).
+It defaults to off.
 
-### Re-attach Pi, OpenCode and Codex
+Run `hyp client attach codex` to install the shared `SessionStart` hook
+if it is missing. Review it with `/hooks` in Codex. Folder questions work
+with recording notices on or off.
 
-Pi, OpenCode and Codex need `hyp client attach <client>` again to pick up the
-start-of-chat notice; Claude Code needs nothing. On OpenCode 1.x the same
-re-attach lets `hyp session ignore` find the chat it runs in.
+Run `hyp client attach pi` or `hyp client attach opencode` to update an
+older extension. On OpenCode 1.x this also lets `hyp session ignore` find
+the chat it runs in. Claude Code needs no re-attach.
 
 ## v1.40.0
 

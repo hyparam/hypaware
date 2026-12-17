@@ -28,7 +28,9 @@ for (const initial of [undefined, 'model_provider = "custom"\nmodel = "test"\n']
       assert.equal(client.requiresEndpoint, false)
       let stdout = ''
       const attachCtx = /** @type {any} */ ({ json: true, stdout: { write: (/** @type {string} */ s) => { stdout += s } } })
+      const hooksPath = path.join(home, '.codex', 'hooks.json')
       await client.attach({ ...attachCtx, dryRun: true })
+      await assert.rejects(fs.access(hooksPath), { code: 'ENOENT' })
       // The dry run writes nothing AND reports what it would have done: on an
       // install carrying a managed block, `changed: false` would tell the
       // operator the opposite of the truth on the one command that inspects.
@@ -37,16 +39,20 @@ for (const initial of [undefined, 'model_provider = "custom"\nmodel = "test"\n']
       stdout = ''
       await client.attach(attachCtx)
       assert.equal(JSON.parse(stdout).mode, 'transcript')
+      // @ref LLP 0649#codex [tests]: the default-off notice must not remove folder classification
+      const hooks = await fs.readFile(hooksPath, 'utf8')
+      assert.match(JSON.parse(hooks).hooks.SessionStart[0].hooks[0].command, / codex-hook classify-cwd$/)
       if (initial) assert.match(await fs.readFile(configPath, 'utf8'), /^model = "test"\nmodel_provider = "custom"\n/)
       else await assert.rejects(fs.access(configPath), { code: 'ENOENT' })
       stdout = ''
       await client.attach(attachCtx)
       assert.equal(JSON.parse(stdout).changed, false)
+      assert.equal(await fs.readFile(hooksPath, 'utf8'), hooks)
 
       // The prose always names config.toml (a dry run that names no path
       // cannot be inspected, and two release smokes assert it), but promises
       // the removal only when there is a managed route to remove. On a fresh
-      // install - the common case under the new default - nothing is written,
+      // install - the common case under the new default - no route is written,
       // so announcing a removal would describe work that never happens.
       let prose = ''
       const proseCtx = /** @type {any} */ ({
@@ -107,6 +113,7 @@ for (const authFile of [
       }
 
       const written = await runAttach(home)
+      assert.match(await fs.readFile(path.join(codexHome, 'hooks.json'), 'utf8'), / codex-hook classify-cwd/)
       assert.match(written.config, /name = "HypAware Codex Gateway"/)
       assert.match(written.config, /base_url = "http:\/\/127\.0\.0\.1:4388\/backend-api\/codex"/)
       assert.equal(written.stdout.includes(NEUTRAL_BASE_URL), true)

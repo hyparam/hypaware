@@ -79,7 +79,7 @@ export async function runClaudeClassifyHook(argv, ctx, deps = {}) {
       const sessionIgnored = (deps.isSessionIgnored ?? isSessionIgnoredOnDisk)(
         readObservabilityEnv(ctx.env).stateDir, str(event.session_id))
       const notice = sessionIgnored === undefined ? undefined : buildRecordingNotice({ ...evaluation, sessionIgnored })
-      // @ref LLP 0649#key: the person can turn this collector's notice off
+      // @ref LLP 0649#key: shown only when this collector's notice is on (absent means off)
       if (notice && await (deps.isNoticeOn ?? isSessionNoticeShown)({ env: ctx.env, plugin: '@hypaware/claude' })) payload.systemMessage = notice
     }
     // SessionStart hooks inject context by emitting a hookSpecificOutput

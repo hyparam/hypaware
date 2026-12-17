@@ -27,6 +27,7 @@ export default function hypawarePi(pi) {
   /** @type {Promise<void> | undefined} */
   let sending
   let footer = ''
+  let footerShown = false
   let rechecking = false
 
   async function drain() {
@@ -63,21 +64,12 @@ export default function hypawarePi(pi) {
     try {
       if (!ctx.hasUI || !ctx.ui) return
       /** @param {string} label @param {string} text @param {string} level */
-      const show = (label, text, level) => { footer = label; ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
+      const show = (label, text, level) => { footer = label; footerShown = true; ctx.ui.setStatus('hypaware', label); ctx.ui.notify(text, level) }
       const header = ctx.sessionManager.getHeader()
-      if (!enabled || !header) {
-        if (lastStatus.startsWith('ephemeral')) show('HypAware: not recording', 'HypAware is NOT recording this chat: the session is not saved.', 'warning')
-        return
-      }
-      let response
-      try {
-        response = await askNotice(header)
-      } catch {
-        show('HypAware: status unknown', 'HypAware could not confirm recording status. This chat may be recorded or imported later.', 'warning')
-        return
-      }
+      if (!enabled || !header) return
+      const response = await askNotice(header)
       if (!response.ok) { await response.body?.cancel(); return }
-      const verdict = await response.json()
+      const verdict = /** @type {Record<string, unknown>} */ (await response.json())
       if (typeof verdict?.notice !== 'string' || typeof verdict.label !== 'string') return
       show(verdict.label.slice(0, 80), verdict.notice.slice(0, 400), verdict.recording ? 'info' : 'warning')
     } catch { /* a notice is never worth a failed session start */ }
@@ -96,12 +88,14 @@ export default function hypawarePi(pi) {
    * A chat can be opted out or back in while it runs (`hyp session ignore`
    * or `unignore`), so the footer asks again once each time the agent
    * finishes a prompt. Only the footer changes: the chat-start notice is
-   * not repeated, and a check that fails or gets no label leaves the footer
-   * as it is. At most one check is in flight.
+   * not repeated. Only a chat that showed a label is checked. A null
+   * answer (notices off, or a read that failed once) clears the label and
+   * the next check can bring it back. A failed request leaves the footer as
+   * it is. At most one check is in flight.
    * @param {any} _event @param {any} ctx
    */
   async function recheck(_event, ctx) {
-    if (rechecking || !enabled || stopping || shared[LEASE] !== owner) return
+    if (!footerShown || rechecking || !enabled || stopping || shared[LEASE] !== owner) return
     rechecking = true
     try {
       if (!ctx.hasUI || !ctx.ui) return
@@ -110,7 +104,12 @@ export default function hypawarePi(pi) {
       const response = await askNotice(header)
       if (!response.ok) { await response.body?.cancel(); return }
       const verdict = /** @type {any} */ (await response.json())
-      if (typeof verdict?.label !== 'string' || stopping || shared[LEASE] !== owner) return
+      if (stopping || shared[LEASE] !== owner) return
+      if (verdict?.recording === null) {
+        if (footer) { footer = ''; ctx.ui.setStatus('hypaware', undefined) }
+        return
+      }
+      if (typeof verdict?.label !== 'string') return
       const label = verdict.label.slice(0, 80)
       if (label !== footer) { footer = label; ctx.ui.setStatus('hypaware', label) }
     } catch { /* keep the footer as it was */ } finally { rechecking = false }
@@ -247,6 +246,7 @@ export default function hypawarePi(pi) {
     shared[LEASE] = owner
     stopping = false
     footer = ''
+    footerShown = false
     try {
       const url = new URL(process.env.HYP_PI_ENDPOINT ?? DEFAULT_ENDPOINT)
       if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('not loopback')

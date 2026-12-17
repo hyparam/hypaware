@@ -87,6 +87,7 @@ const runLinearConnect = lazy(() => import('../commands/linear.js'), 'runLinearC
 const runPurge = lazy(() => import('../commands/purge.js'), 'runPurge')
 const runAttach = lazy(() => import('../commands/clients.js'), 'runAttach')
 const runNanoclawDiscover = lazy(() => import('../commands/clients.js'), 'runNanoclawDiscover')
+const runClientNotice = lazy(() => import('../commands/clients.js'), 'runClientNotice')
 const runDetach = lazy(() => import('../commands/clients.js'), 'runDetach')
 const runIgnore = lazy(() => import('../commands/clients.js'), 'runIgnore')
 const runSkillsInstall = lazy(() => import('../commands/clients.js'), 'runSkillsInstall')
@@ -582,6 +583,21 @@ function buildCoreCommands(registry) {
       summary: 'Find local NanoClaw installation roots without enabling capture',
       usage: 'hyp nanoclaw discover [root] [--json]',
       run: runNanoclawDiscover,
+    },
+    {
+      name: 'client notice',
+      category: 'capture-movement',
+      audience: 'everyday',
+      bootProfile: 'none',
+      summary: 'Turn the start-of-chat recording notice on or off',
+      usage: coreUsage('client notice'),
+      help: [
+        'Choose claude, codex, pi or opencode, or omit the name for all four',
+        'that are configured locally. Notices default to off. Your organization',
+        'can require them. Changing notices leaves recording and sync alone.',
+        'The Codex folder question follows hyp privacy folders independently.',
+      ].join('\n'),
+      run: runClientNotice,
     },
     {
       name: 'client status',

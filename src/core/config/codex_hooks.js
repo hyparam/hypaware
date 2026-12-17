@@ -8,7 +8,7 @@ import { isPlainObject } from '../util/json_util.js'
 
 /**
  * The one hook HypAware keeps in Codex's `hooks.json`, the
- * `SessionStart` handler that prints the recording notice.
+ * `SessionStart` handler for folder classification and optional recording notices.
  *
  * Ownership is by command, not by a marker key: Codex owns this file's schema
  * and a key it does not know is not ours to add. A handler is ours when its
