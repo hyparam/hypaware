@@ -1,4 +1,4 @@
-# LLP 0648: A chat says whether it is being recorded when it starts
+# LLP 0648: When notices are on, a chat says whether it is being recorded when it starts
 
 **Type:** Decision
 **Status:** Draft
@@ -90,7 +90,7 @@ by client and no `hypaware-ignore` skill ships.
 ## Consequences
 
 - The start notice is a snapshot. A mid-chat opt-out does not change a line
-  already printed. While visible, Pi's footer asks again each time an
+  already printed. Once shown, Pi's footer asks again each time an
   agent run ends (issue #3231). That is usually once per prompt; a retry or a
   queued follow-up is another run. An opt-out typed with `!` or run in another
   terminal starts no run, so it shows after the next reply.

@@ -48,8 +48,8 @@ test('session_notice defaults off and validates in every collector section', asy
   }
 })
 
-// @ref LLP 0649#layers [tests]: local off silences even an org-managed plugin; central on requires; central off is ignored
-test('only the local layer can turn the notice off, and the org layer can require it', async () => {
+// @ref LLP 0649#layers [tests]: absent is off; an "on" in either layer enables; neither layer's "off" silences the other's "on"
+test('an "on" in either layer turns the notice on, and the other layer\'s "off" does not undo it', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-notice-'))
   try {
     const env = { HYP_HOME: root }
