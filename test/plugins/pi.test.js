@@ -874,6 +874,9 @@ test('Pi listener answers the recording notice with the verdict it records by', 
       const response = await fetch(endpoint + '/notice', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session }) })
       return { status: response.status, body: /** @type {any} */ (await response.json()) }
     }
+    assert.deepEqual((await ask({ id: 's1', cwd: root })).body, { recording: null })
+    await fs.mkdir(path.join(root, 'hyp'), { recursive: true })
+    await fs.writeFile(path.join(root, 'hyp', 'hypaware-config.json'), JSON.stringify({ version: 2, plugins: [{ name: '@hypaware/pi', config: { session_notice: 'on' } }] }))
     const recorded = await ask({ id: 's1', cwd: root })
     assert.equal(recorded.status, 200)
     assert.equal(recorded.body.recording, true)
@@ -919,9 +922,7 @@ test('Pi extension shows the recording notice once per session and stays quiet w
     shown.length = 0
     answer = async () => { throw new Error('ECONNREFUSED') }
     await start()
-    assert.match(String(shown[1][1]), /could not confirm recording status/)
-    assert.equal(shown[1][2], 'warning')
-    shown.length = 0
+    assert.deepEqual(shown, [], 'no opt-in can be confirmed without the listener')
     // An older listener (404) and a UI-less mode say nothing rather than guess.
     answer = async () => new Response('{"error":"not_found"}', { status: 404 })
     await start()
@@ -929,7 +930,7 @@ test('Pi extension shows the recording notice once per session and stays quiet w
     assert.deepEqual(shown, [])
     persisted = false
     await start()
-    assert.match(String(shown[1][1]), /NOT recording this chat: the session is not saved/)
+    assert.deepEqual(shown, [], 'an ephemeral session has no notice')
   } finally { globalThis.fetch = originalFetch; delete (/** @type {any} */ (globalThis))[Symbol.for('hypaware.pi-extension.v1')] }
 })
 
@@ -974,8 +975,6 @@ test('Pi extension re-checks the footer when the agent finishes, so a mid-chat o
     await fire('agent_end')
     answer = async () => new Response('{"error":"not_found"}', { status: 404 })
     await fire('agent_end')
-    answer = async () => new Response(JSON.stringify({ recording: null }))
-    await fire('agent_end')
     assert.deepEqual(shown, [])
     // Unignored: back to recording.
     answer = verdict(true)
@@ -993,9 +992,17 @@ test('Pi extension re-checks the footer when the agent finishes, so a mid-chat o
     release(await verdict(false)())
     await first
     assert.deepEqual(shown, [['status', 'hypaware', 'HypAware: not recording']])
-    // No UI, or after shutdown: no request at all.
+    // No UI: no request at all.
     asked.length = 0
     await fire('agent_end', { ...ctx, hasUI: false })
+    assert.deepEqual(asked, [])
+    // Turning notices off clears the existing label and stops polling.
+    shown.length = 0
+    answer = async () => new Response(JSON.stringify({ recording: null }))
+    await fire('agent_end')
+    assert.deepEqual(shown, [['status', 'hypaware', undefined]])
+    asked.length = 0
+    await fire('agent_end')
     await fire('session_shutdown')
     await fire('agent_end')
     assert.deepEqual(asked, [])

@@ -218,27 +218,31 @@ Check directory permissions and the [diagnostic logs](TROUBLESHOOTING.md#find-di
 `hyp sink maintain` maintains export tables; it is not a command for pruning
 these diagnostics.
 
-## Turn off the start-of-chat notice
+## Start-of-chat recording notices
 
-Claude Code, Codex, Pi and OpenCode show a line when a chat starts saying
-whether HypAware records it ([what it says](PRIVACY.md#what-a-chat-tells-you-when-it-starts)).
-Each client's plugin has its own `session_notice` key, `"on"` or `"off"`;
-absent means on. No command writes it: edit the plugin's entry in
-`hypaware-config.json`:
+[Recording notices](PRIVACY.md#what-a-chat-tells-you-when-it-starts) are off
+by default. Change them for all locally configured clients that support them,
+or name one of `claude`, `codex`, `pi` or `opencode`.
 
-```json
-{ "name": "@hypaware/codex", "config": { "session_notice": "off" } }
+```sh
+hyp client notice on
+hyp client notice off pi
 ```
 
-The plugins are `@hypaware/claude`, `@hypaware/codex`, `@hypaware/pi` and
-`@hypaware/opencode`. The two layers are not alike: your local `"off"` turns
-the line off, an organization's `"on"` keeps it on even over your `"off"`, and
-an organization's `"off"` is ignored. For Codex, `"off"` also means attach
-removes HypAware's hook; after turning it back on, run `hyp client attach codex`
-again. In Pi and OpenCode, `"off"` does not silence everything: when the
-recorder does not answer they still say "HypAware could not confirm recording
-status. This chat may be recorded or imported later.", and Pi still says the
-chat is not recorded when Pi does not save the session.
+The command writes `session_notice` in each selected plugin's `config` in
+`hypaware-config.json`. It leaves recording and sync unchanged.
+
+```json
+{ "name": "@hypaware/codex", "config": { "session_notice": "on" } }
+```
+
+Either a local or an organization setting of `"on"` enables notices. An
+organization can require notices even if you set `"off"` locally. An
+organization setting of `"off"` leaves your choice in effect.
+
+The command also installs or removes the Codex notice hook. If you change
+the setting by editing the file, run `hyp client attach codex` to update
+the hook. Review a new hook with `/hooks` in Codex.
 
 ## Manage optional plugins
 

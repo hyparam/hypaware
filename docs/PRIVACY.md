@@ -220,8 +220,8 @@ hyp privacy folders        # report which is in force
 
 With `ask` on, nothing is collected from a folder you have not marked, in
 any client, until you mark it. Claude Code asks you the first time you open
-a session there. The Codex CLI asks too, after its first prompt, once you
-have reviewed HypAware's hook in Codex ([Codex](integrations/codex.md#the-recording-notice)).
+a session there. The Codex CLI asks after its first prompt if you have enabled
+recording notices and reviewed the hook in Codex ([Codex](integrations/codex.md#the-recording-notice)).
 Other clients do not ask, so answer for a folder yourself:
 
 ```sh
@@ -304,7 +304,11 @@ can clear client-level local-only choices; review the [setup prompts](TEAM_SETUP
 
 ## What a chat tells you when it starts
 
-When a chat starts, Claude Code, the Codex CLI, Pi and OpenCode show one line
+Recording notices are off by default. Run `hyp client notice on` to enable
+them or `hyp client notice off` to disable them. Your organization can
+[require notices](CONFIGURATION.md#start-of-chat-recording-notices).
+
+When enabled, Claude Code, the Codex CLI, Pi and OpenCode show one line
 saying whether HypAware records it and whether it leaves this machine. The line
 is one of:
 
@@ -314,7 +318,6 @@ is one of:
 - "HypAware is NOT recording this chat: this folder is marked ignore."
 - "HypAware is NOT recording this chat: this folder has not been marked yet."
 - "HypAware is NOT recording this chat: this session is opted out (`hyp session unignore` turns it back on)."
-- In Pi only, for a chat Pi does not save: "HypAware is NOT recording this chat: the session is not saved."
 
 | Client | Where it shows | When |
 | --- | --- | --- |
@@ -326,15 +329,13 @@ is one of:
 In Codex and OpenCode the first message has already been sent when the line
 appears. In Claude Code and Codex the line states the policy in force; it does
 not check that the daemon is running. Pi and OpenCode ask the running recorder,
-and when it does not answer they say "HypAware could not confirm recording
-status. This chat may be recorded or imported later."
+and stay quiet if it does not answer. Pi also stays quiet for unsaved chats.
+Silence does not tell you whether a chat is being recorded.
 
 No line is shown when the folder's class cannot be read (unless the session
 is opted out), when the client's recording is switched off (for example after
 `hyp client detach`, or by your organization), or when a hook cannot tell
 whether the session is opted out.
-To turn the line off for one client, see
-[the start-of-chat notice](CONFIGURATION.md#turn-off-the-start-of-chat-notice).
 
 ## Pausing a single session
 

@@ -1081,6 +1081,18 @@ For Claude, it includes OTEL endpoint drift and recorder health.
 hyp client status claude --json
 ```
 
+### `hyp client notice`
+
+```text
+hyp client notice <on|off> [client]
+```
+
+Turn [recording notices](CONFIGURATION.md#start-of-chat-recording-notices)
+on or off for new chats. For example, `hyp client notice on claude` enables
+them in Claude Code. Omit the name to update all locally configured clients
+among `claude`, `codex`, `pi` and `opencode`. Notices default to off. Your
+organization can require them. Recording and sync are unchanged.
+
 ### `hyp client attach`
 
 ```text

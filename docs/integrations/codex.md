@@ -39,7 +39,8 @@ Each session's working directory comes from its session file.
 
 ### The recording notice
 
-Attach also adds one `SessionStart` handler to `~/.codex/hooks.json`, in both
+Notices default to off. Run `hyp client notice on codex` to enable them.
+This adds one `SessionStart` handler to `~/.codex/hooks.json` in both
 capture modes. The next Codex CLI session shows "Hooks need review" once; review
 it with `/hooks`. Once you trust it, the Codex CLI shows a line after your first
 prompt saying whether HypAware records the chat and whether it leaves this
@@ -55,7 +56,8 @@ shows it is not documented here.
   replaces the handler and Codex asks you to review it again.
 - Run from `npx` with no installed `hyp`, attach installs no hook and says why.
 - With `session_notice` set to `"off"` on `@hypaware/codex`, attach removes the
-  hook ([configuration](../CONFIGURATION.md#turn-off-the-start-of-chat-notice)).
+  hook ([configuration](../CONFIGURATION.md#start-of-chat-recording-notices)).
+  Without this hook, Codex also skips the folder question.
 - `hyp client detach codex` removes it, and deletes `hooks.json` when nothing
   else is left in it.
 

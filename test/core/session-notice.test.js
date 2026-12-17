@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
+import { runClientNotice } from '../../src/core/commands/clients.js'
 import { isSessionNoticeOn, isSessionNoticeShown, validateSessionNotice } from '../../src/core/config/session_notice.js'
 import { answerRecordingNotice, isSessionIgnoredOnDisk } from '../../src/core/usage-policy/recording_notice.js'
 import http from 'node:http'
@@ -22,17 +23,21 @@ import { Readable } from 'node:stream'
 
 const PLUGIN = '@hypaware/pi'
 
-// @ref LLP 0649#key [tests]: absent is on; only "on" and "off" validate, in all four collector sections
-test('session_notice defaults on and validates in every collector section', async () => {
+// @ref LLP 0649#key [tests]: absent is off; only "on" and "off" validate, in all four collector sections
+test('session_notice defaults off and validates in every collector section', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-notice-'))
   try {
     const env = { HYP_HOME: root }
-    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true)
-    await fs.writeFile(path.join(root, 'hypaware-config.json'), JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: { session_notice: 'off' } }] }))
+    const file = path.join(root, 'hypaware-config.json')
     assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), false)
-    assert.equal(await isSessionNoticeOn({ env, plugin: '@hypaware/claude' }), true, 'the key is per plugin')
-    await fs.writeFile(path.join(root, 'hypaware-config.json'), 'not json')
-    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'a broken config shows the notice')
+    for (const value of [undefined, 'off', true, 'invalid', 'on']) {
+      await fs.writeFile(file, JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: { session_notice: value } }] }))
+      assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), value === 'on')
+      assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), value === 'on')
+      assert.equal(await isSessionNoticeOn({ env, plugin: '@hypaware/claude' }), false, 'the key is per plugin')
+    }
+    await fs.writeFile(file, 'not json')
+    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), false)
   } finally { await fs.rm(root, { recursive: true, force: true }) }
 
   assert.deepEqual(validateSessionNotice(undefined), [])
@@ -60,12 +65,59 @@ test('only the local layer can turn the notice off, and the org layer can requir
     assert.ok(centralPath, 'the fixture is a readable central layer')
 
     await writeLocal(undefined)
+    assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), false)
+    await writeLocal('on')
     assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'central off is ignored')
     await writeLocal('off')
     assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), false, 'local off counts for an org-managed plugin')
     await writeCentral('on')
     assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'central on outranks local off')
   } finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+test('client notice changes only configured collectors and maintains just the Codex notice hook', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-notice-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const file = path.join(root, 'local.json')
+  const env = { HYP_HOME: root, HYP_CONFIG: file, CODEX_HOME: root, HYPAWARE_BIN: path.join(root, 'hyp') }
+  const hooks = path.join(root, 'hooks.json')
+  const mine = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'my-hook' }] }] } }
+  await fs.writeFile(hooks, JSON.stringify(mine))
+  const config = { version: 2, plugins: [
+    { name: PLUGIN, config: { listen_port: 4322 } },
+    { name: '@hypaware/codex' },
+    { name: '@hypaware/claude', recording: false },
+    { name: '@hypaware/otel' },
+  ] }
+  await fs.writeFile(file, JSON.stringify(config))
+  let output = ''
+  const stream = { write(/** @type {string} */ chunk) { output += chunk } }
+  const run = (/** @type {string[]} */ ...args) => runClientNotice(args, /** @type {any} */ ({ env, stdout: stream, stderr: stream }))
+  assert.equal(await run('yes'), 2)
+  assert.equal(await run('on', 'otel'), 2)
+  assert.equal(await run('on', 'opencode'), 1)
+  assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(config))
+  assert.equal(await run('on'), 0, output)
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { version: 2, plugins: [
+    { name: PLUGIN, config: { listen_port: 4322, session_notice: 'on' } },
+    { name: '@hypaware/codex', config: { session_notice: 'on' } },
+    { name: '@hypaware/claude', recording: false, config: { session_notice: 'on' } },
+    { name: '@hypaware/otel' },
+  ] })
+  const before = await fs.stat(file)
+  assert.equal(await run('on'), 0)
+  assert.equal((await fs.stat(file)).ino, before.ino)
+  assert.equal(JSON.parse(await fs.readFile(hooks, 'utf8')).hooks.SessionStart.length, 2)
+  assert.equal(await run('off', 'codex'), 0)
+  assert.deepEqual(JSON.parse(await fs.readFile(hooks, 'utf8')), mine)
+  assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), true)
+  assert.equal(await isSessionNoticeShown({ env, plugin: '@hypaware/codex' }), false)
+  const seed = configControlSeedPath(readObservabilityEnv(env).stateDir)
+  await fs.mkdir(path.dirname(seed), { recursive: true })
+  await fs.writeFile(seed, JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: { session_notice: 'on' } }] }))
+  assert.equal(await run('off'), 0)
+  assert.match(output, /organization still requires notices for pi/)
+  assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), true)
 })
 
 test('a collector hook with the notice off still delivers the classification prompt', async () => {
@@ -91,7 +143,7 @@ test('no notice is shown while the client\'s own recording switch is off, in eit
     const { stateDir } = readObservabilityEnv(env)
     const local = path.join(root, 'hypaware-config.json')
     const seed = configControlSeedPath(stateDir)
-    const entry = (/** @type {Record<string, unknown>} */ extra) => JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: {}, ...extra }] })
+    const entry = (/** @type {Record<string, unknown>} */ extra) => JSON.stringify({ version: 2, plugins: [{ name: PLUGIN, config: { session_notice: 'on' }, ...extra }, { name: '@hypaware/claude', config: { session_notice: 'on' } }] })
     await fs.writeFile(local, entry({ recording: false }))
     assert.equal(await isSessionNoticeShown({ env, plugin: PLUGIN }), false, 'a local recording:false (hyp client detach) shows nothing')
     assert.equal(await isSessionNoticeOn({ env, plugin: PLUGIN }), true, 'the key alone, which attach reads, is unchanged')

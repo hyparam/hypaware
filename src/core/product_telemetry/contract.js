@@ -44,6 +44,7 @@ export const COMMANDS = Object.freeze([
   'client',
   'client attach',
   'client detach',
+  'client notice',
   'client status',
   'codex repair',
   'codex-cloud connect',

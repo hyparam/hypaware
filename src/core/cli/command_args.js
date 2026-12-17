@@ -16,6 +16,8 @@ import { parseCommandArgv } from './verb_codec.js'
  */
 export const RECOMMENDATION_STATES = ['open', 'in_progress', 'applied', 'dismissed']
 
+export const NOTICE_CLIENTS = ['claude', 'codex', 'pi', 'opencode']
+
 /**
  * One argument-validation contract for the core command set.
  *
@@ -65,6 +67,18 @@ export const CORE_COMMAND_ARGS = {
   'status': {
     usage: 'hyp status [--verbose] [--json]',
     schema: { type: 'object', properties: { json: { type: 'boolean', default: false }, verbose: { type: 'boolean', default: false } } },
+  },
+  'client notice': {
+    usage: 'hyp client notice <on|off> [client]',
+    schema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['on', 'off'] },
+        client: { type: 'string', enum: NOTICE_CLIENTS },
+      },
+      required: ['mode'],
+      positional: ['mode', 'client'],
+    },
   },
   'client status': {
     usage: 'hyp client status [client] [--json]',

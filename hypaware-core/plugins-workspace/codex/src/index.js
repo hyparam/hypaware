@@ -4,12 +4,9 @@ import { registerSkills } from '../../../skills/index.js'
 
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { SessionIgnoreSet } from '../../../../src/core/control/session_ignore_store.js'
 
-import { findInstalledHypawareBin, isEphemeralBinPath } from '../../../../src/core/cli/global_install.js'
-import { isSessionNoticeOn } from '../../../../src/core/config/session_notice.js'
-import { codexHooksPath, installCodexNoticeHook, quoteHookBin, removeCodexNoticeHook } from '../../../../src/core/config/codex_hooks.js'
+import { syncCodexNoticeHook, writeNoticeHookLine } from '../../../../src/core/config/codex_hooks.js'
 import { Attr, getLogger, withSpan } from '../../../../src/core/observability/index.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
@@ -26,8 +23,6 @@ import { createAutomaticCodexProviderRepair, runCodexRepair } from './provider_r
  */
 
 const PLUGIN_NAME = '@hypaware/codex'
-/** This package's own CLI, the binary the managed notice hook runs. */
-const CLI_BIN_PATH = fileURLToPath(new URL('../../../../bin/hypaware.js', import.meta.url))
 const CLIENT_NAME = 'codex'
 const UPSTREAM_NAME = 'openai'
 const CHATGPT_UPSTREAM_NAME = 'chatgpt'
@@ -217,7 +212,7 @@ export async function activate(ctx) {
           async (span) => {
             const result = await detach({ configPath, dryRun: attachCtx.dryRun === true })
             if ('warning' in result && result.warning) attachCtx.stderr?.write(result.warning + '\n')
-            const notice = await installNoticeHook(ctx, attachCtx, configPath)
+            const notice = await syncCodexNoticeHook(ctx.env, configPath, attachCtx.dryRun)
             span.setAttribute('status', 'ok')
             span.setAttribute('restored', result.changed === true)
             logger.info('client.attach.write', {
@@ -296,7 +291,7 @@ export async function activate(ctx) {
               baseUrl: route.baseUrl,
               providerName: route.providerName,
             })
-            const notice = await installNoticeHook(ctx, attachCtx, configPath)
+            const notice = await syncCodexNoticeHook(ctx.env, configPath, attachCtx.dryRun)
             span.setAttribute('status', 'ok')
             span.setAttribute('restored', false)
             logger.info('client.attach.write', {
@@ -525,50 +520,6 @@ function headerValue(headers, name) {
     }
   }
   return undefined
-}
-
-/**
- * @ref LLP 0650#attach [implements]: install the `SessionStart` handler that shows the recording
- * notice (Codex prints a hook's `systemMessage` to its user). Best effort by
- * construction: the notice is never worth a failed attach, so every failure
- * becomes a `skipped` reason the attach output can say.
- *
- * An `npx` run has no binary that will still exist when Codex next starts, so
- * it prefers an installed one and skips when there is none.
- *
- * @param {PluginActivationContext} ctx
- * @param {{ dryRun?: boolean }} attachCtx
- * @param {string} configPath
- * @returns {Promise<{ changed: boolean, hooksPath: string, skipped?: string }>}
- */
-async function installNoticeHook(ctx, attachCtx, configPath) {
-  const hooksPath = codexHooksPath(configPath)
-  try {
-    // @ref LLP 0649#codex [implements]: notice off means no hook, so Codex never asks anyone to review a handler that prints nothing
-    if (!await isSessionNoticeOn({ env: ctx.env, plugin: PLUGIN_NAME })) {
-      if (attachCtx.dryRun !== true) await removeCodexNoticeHook({ hooksPath })
-      return { changed: false, hooksPath }
-    }
-    const explicit = [ctx.env.HYPAWARE_BIN, ctx.env.HYP_BIN].find((value) => typeof value === 'string' && value.trim() !== '')
-    const bin = explicit ? path.resolve(explicit)
-      : !isEphemeralBinPath(CLI_BIN_PATH, ctx.env) ? CLI_BIN_PATH
-        : findInstalledHypawareBin(ctx.env)
-    if (!bin) return { changed: false, hooksPath, skipped: 'no installed hyp binary to point the hook at' }
-    return await installCodexNoticeHook({ hooksPath, command: `${quoteHookBin(bin)} codex-hook classify-cwd`, dryRun: attachCtx.dryRun === true })
-  } catch {
-    return { changed: false, hooksPath, skipped: 'hooks.json could not be written' }
-  }
-}
-
-/**
- * @param {{ stdout: { write(chunk: string): unknown }, dryRun?: boolean }} attachCtx
- * @param {{ changed: boolean, hooksPath: string, skipped?: string }} notice
- */
-function writeNoticeHookLine(attachCtx, notice) {
-  if (notice.skipped) attachCtx.stdout.write(`  Recording notice not installed: ${notice.skipped} (${notice.hooksPath}).\n`)
-  else if (notice.changed) attachCtx.stdout.write(attachCtx.dryRun
-    ? `  Would add the recording notice hook to ${notice.hooksPath}.\n`
-    : `  Added the recording notice hook to ${notice.hooksPath}. Codex asks you to review it once (\`/hooks\`); the notice shows after your first prompt.\n`)
 }
 
 /**

@@ -8,7 +8,7 @@
 **Extends:** LLP 0045
 **Related:** LLP 0045 (the disk-driven undo), LLP 0141 (one Codex config serves CLI and Desktop), LLP 0429 (transcript capture writes no managed route), LLP 0648 (the notice), LLP 0649 (the on/off key)
 
-> `hyp client attach codex` adds one `SessionStart` handler to
+> When notices are enabled, Codex attach adds one `SessionStart` handler to
 > `$CODEX_HOME/hooks.json`, in both capture modes, and the shared disk detach
 > removes it. The handler is recognised by its command, not by a marker key.
 > Chosen over an inline `[hooks]` block in `config.toml`, where an existing
@@ -22,7 +22,7 @@ it offers for the recording notice
 ([LLP 0648 #delivery](./0648-recording-notice-at-chat-start.decision.md#delivery)).
 Until now attach wrote nothing for a transcript-mode Codex
 ([LLP 0429](./0429-codex-capture-leaves-inference.spec.md)), so this is
-the first thing HypAware keeps in Codex's config on a default install.
+the first thing HypAware keeps in Codex's config when notices are enabled.
 
 Codex asks its user to review a new or changed hook before it runs, and ties
 that approval to the command text.
@@ -43,6 +43,7 @@ not installed.
 
 ### Attach {#attach}
 
+The notice command and attach share the same handler installation.
 The command is `<hyp binary> codex-hook classify-cwd`. A second attach with
 the same binary path writes nothing, so the approval the person gave stays
 valid. A moved binary replaces the handler and Codex asks again.
@@ -71,7 +72,7 @@ transcript-mode install has the hook and no block.
 
 ## Consequences
 
-- Every Codex user sees "Hooks need review" once after the attach that adds
+- Users enabling notices see "Hooks need review" once after the attach that adds
   the handler, and the notice stays silent until they trust it.
 - The notice appears after the first prompt, because that is when Codex
   starts the session.

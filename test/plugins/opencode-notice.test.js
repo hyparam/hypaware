@@ -30,6 +30,9 @@ test('OpenCode listener answers the recording notice from its own policy inputs'
       const response = await fetch(endpoint + '/notice', { method: 'POST', headers: { 'content-type': type }, body: JSON.stringify({ session }) })
       return { status: response.status, body: /** @type {any} */ (await response.json()) }
     }
+    assert.deepEqual((await ask({ id: 'ses_1', cwd: root })).body, { recording: null })
+    await fs.mkdir(path.join(root, 'hyp'), { recursive: true })
+    await fs.writeFile(path.join(root, 'hyp', 'hypaware-config.json'), JSON.stringify({ version: 2, plugins: [{ name: '@hypaware/opencode', config: { session_notice: 'on' } }] }))
     assert.match((await ask({ id: 'ses_1', cwd: root })).body.notice, /^HypAware is recording this chat on this machine only\. If this chat/)
     assert.match((await ask({ id: 'ses_1', cwd: localOnly })).body.notice, /this folder is marked local-only/)
     ignoredSessions.add('ses_2')
@@ -81,8 +84,7 @@ test('the OpenCode plugin toasts the notice once per top-level session and never
   // A failed request cannot establish whether capture stopped.
   answer = async () => { throw new Error('ECONNREFUSED') }
   await created({ id: 'ses_c' })
-  assert.match(toasts[1].message, /could not confirm recording status/)
-  assert.equal(toasts[1].variant, 'warning')
+  assert.equal(toasts.length, 1, 'a failed request cannot confirm opt-in')
   hooks.dispose()
 })
 
