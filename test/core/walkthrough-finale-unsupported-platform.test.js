@@ -258,11 +258,11 @@ test('a global install that landed before the prefix lookup failed still gets th
     ...finaleArgs(home, events, stderr),
     platform: 'linux',
     installDaemonFn: async () => {
-      throw new GlobalInstallError('npm config get prefix failed: ENOENT', { globalBinInstalled: true })
+      throw new GlobalInstallError('npm global prefix lookup failed: ENOENT', { globalBinInstalled: true })
     },
   }))
   assert.equal(summary.daemonInstall.failed, true, 'a failed prefix lookup is still a failed daemon install')
-  assert.match(stderr.text(), /^daemon install failed: npm config get prefix failed: ENOENT\n/)
+  assert.match(stderr.text(), /^daemon install failed: npm global prefix lookup failed: ENOENT\n/)
   assert.match(stderr.text(), /the daemon install did not finish - run 'hyp daemon install'/)
   await fs.rm(home, { recursive: true, force: true })
 })
