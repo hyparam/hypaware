@@ -45,7 +45,8 @@ privacy review. Verify the command receipt and report failures accurately.
   for client-specific receipt checks before claiming success.
 - Decide what happens in new folders - by default they sync with no
   question; `hyp privacy folders ask` collects nothing from a new folder
-  until it is marked (Claude Code asks once; elsewhere use
+  until it is marked (Claude Code asks once, and the Codex CLI asks once
+  its HypAware hook is reviewed; elsewhere use
   `hyp privacy set <path> sync|local-only|ignore`), and
   `hyp privacy folders sync` returns to the default. It never changes an
   existing class.
