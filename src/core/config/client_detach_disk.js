@@ -146,8 +146,9 @@ export async function detachClientFromDisk({
   if (probe.format === 'toml') {
     const result = await detachTomlManagedBlock({ settingsPath, fs })
     // @ref LLP 0650#detach [implements]: Codex's attach also keeps one handler in the sibling
-    // `hooks.json` (the recording notice). It is removed here, by its command,
-    // so the one disk-driven undo still leaves nothing of ours behind.
+    // `hooks.json` (folder classification and the optional recording notice).
+    // It is removed here, by its command, so the one disk-driven undo still
+    // leaves nothing of ours behind.
     if (descriptor.name !== 'codex') return result
     const hook = await removeCodexNoticeHook({ hooksPath: codexHooksPath(settingsPath), fs })
     return hook.changed ? { ...result, changed: true } : result
