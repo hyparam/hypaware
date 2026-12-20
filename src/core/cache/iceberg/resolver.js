@@ -158,6 +158,11 @@ function localWriter(ByteWriter, filePath, options) {
   let fd = null
   /** @type {string | null} */
   let tmp = null
+  // `version-hint.text` is advisory, so it is published without either sync.
+  // Readers list `metadata/` and take the highest `v<N>.metadata.json`
+  // (icebird's `loadLatestFileCatalogMetadata`), and the only client check of
+  // the hint is that it exists. A hint torn by a crash costs nothing.
+  const durable = path.basename(filePath) !== 'version-hint.text'
 
   const openTmp = () => {
     if (fd !== null) return
@@ -207,7 +212,14 @@ function localWriter(ByteWriter, filePath, options) {
   writer.flush = function () {
     if (!writer.index) return
     openTmp()
-    fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+    try {
+      writeAll(/** @type {number} */ (fd), writer.getBytes())
+    } catch (err) {
+      // A failed flush ends this file: no `finish()` is coming to close the
+      // descriptor or remove the staged name, so do both here (#3243).
+      writer.abort?.()
+      throw err
+    }
     writer.index = 0
     return new Promise((resolve) => setImmediate(resolve))
   }
@@ -237,17 +249,14 @@ function localWriter(ByteWriter, filePath, options) {
   writer.finish = async function () {
     openTmp()
     try {
-      if (writer.index) fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+      if (writer.index) writeAll(/** @type {number} */ (fd), writer.getBytes())
       // Sync before publishing (#3243). A write that fits the page cache
       // succeeds even when the disk is full; the failure arrives at
       // writeback, and only `fsync` reports it: `close` does not. Without
       // this, the name below is published over bytes that never reach the
       // disk, and a zero-byte `v<N>.metadata.json` under the hint leaves the
       // table unreadable with no error at commit time.
-      fs.fsyncSync(/** @type {number} */ (fd))
-      if (path.basename(filePath) === VERSION_HINT) {
-        assertHintTargetReadable(filePath, fs.readFileSync(/** @type {string} */ (tmp), 'utf8'))
-      }
+      if (durable) fs.fsyncSync(/** @type {number} */ (fd))
     } catch (err) {
       writer.abort?.()
       throw err
@@ -262,7 +271,7 @@ function localWriter(ByteWriter, filePath, options) {
       // The rename is durable only once its directory entry is: a data file
       // or manifest the next metadata version names has to survive a crash
       // as surely as that metadata does.
-      fsyncDirectorySync(path.dirname(filePath))
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
       return
     }
     // `ifNoneMatch: '*'` is a create-only precondition, so the publish
@@ -344,7 +353,7 @@ function localWriter(ByteWriter, filePath, options) {
     // Same reasoning as the rm above: the commit has landed, so a failed
     // directory sync is not reported as a failed commit.
     try {
-      fsyncDirectorySync(path.dirname(filePath))
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
     } catch {
       // The link is visible; only its durability across a crash is unproven.
     }
@@ -352,31 +361,24 @@ function localWriter(ByteWriter, filePath, options) {
   return writer
 }
 
-const VERSION_HINT = 'version-hint.text'
-
 /**
- * Refuse to move `version-hint.text` onto a metadata version that is empty
- * or does not parse (#3243). Readers resolve the table through the hint
- * first, so a hint naming a broken `v<N>.metadata.json` fails every read and
- * every write with `unsupported format-version: undefined`, while a hint
- * left one version behind still names a table that opens. Both icebird
- * callers treat the hint as best-effort, so a refusal here leaves the hint
- * where it was rather than failing the commit.
+ * Write every byte, or throw (#3243). `writeSync` may write fewer bytes than
+ * asked and still succeed: under a file-size limit or on a nearly full disk
+ * the kernel takes a prefix. Synced and published, that prefix is a
+ * truncated file under a committed name. The loop retries the rest, which
+ * either completes or fails with the real error (EFBIG, ENOSPC); a call that
+ * writes nothing throws rather than spinning.
  *
- * @param {string} hintPath
- * @param {string} hintText  the staged hint's contents, a version number
+ * @param {number} fd
+ * @param {Uint8Array} bytes
  */
-function assertHintTargetReadable(hintPath, hintText) {
-  const version = Number.parseInt(hintText, 10)
-  const target = path.join(path.dirname(hintPath), `v${version}.metadata.json`)
-  /** @type {unknown} */
-  let parsed
-  try {
-    parsed = JSON.parse(fs.readFileSync(target, 'utf8'))
-  } catch (err) {
-    throw new Error(`refusing to point ${VERSION_HINT} at ${target}: it does not parse`, { cause: err })
-  }
-  if (!parsed || typeof parsed !== 'object' || !('format-version' in parsed)) {
-    throw new Error(`refusing to point ${VERSION_HINT} at ${target}: it has no format-version`)
+function writeAll(fd, bytes) {
+  let offset = 0
+  while (offset < bytes.byteLength) {
+    const written = fs.writeSync(fd, bytes, offset, bytes.byteLength - offset)
+    if (written === 0) {
+      throw new Error(`local iceberg write made no progress after ${offset} of ${bytes.byteLength} bytes`)
+    }
+    offset += written
   }
 }
