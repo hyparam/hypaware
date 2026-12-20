@@ -334,6 +334,10 @@ function listenerEndpointFromReport(report, sourceName) {
   }
 }
 
+// Claude attachments in these modes are captured through the gateway, not by
+// the plugin's own telemetry listener, so that listener's error leaves them Recording.
+const GATEWAY_ROUTED_MODES = new Set(['proxy', 'base_url'])
+
 /**
  * Compact status uses the existing report, without additional probes or reads.
  * `idle` is the one fact it is handed beside the report (see {@link idleClients}).
@@ -353,10 +357,12 @@ export function renderStatusSummary({ report, stdout, info, idle = new Set() }) 
   // A source reporting trouble is listed in the attention block; the row of
   // the client it captures for does not also read Recording beside it
   // (#3243). Same predicate as that block, read from the status file only.
-  // @ref LLP 0474#diagnostics [constrained-by]: status reads live source snapshots and their lastError, never a dataset or a retained stamp
+  // @ref LLP 0474#diagnostics [constrained-by]: status reads the reported source snapshots and their lastError, never a dataset or a retained stamp
   const troubled = report.sources.filter((s) => sourceHealthLine(sourceHealth(s.health)) !== undefined)
   const troubledPlugins = new Set(troubled.map((s) => s.plugin))
   const troubledNames = new Set(troubled.map((s) => s.name))
+  /** @param {string} name @param {HypAwareStatusReport['clients'][number] | undefined} client */
+  const troubledFor = (name, client) => client ? troubledPlugins.has(client.plugin) : troubledNames.has(name)
 
   // @ref LLP 0455#verdict-headline [implements]: the verdict rides on the existing heading, so the two-state cue keeps its words
   stdout.write(`HypAware · ${needsAttention ? `Needs attention${degraded ? ' (degraded)' : ''}` : 'Healthy'}\n\n`)
@@ -400,12 +406,12 @@ export function renderStatusSummary({ report, stdout, info, idle = new Set() }) 
       : client?.capture ? describeOllamaCapture(client.capture)
       : capture?.state === 'gap' ? 'Telemetry may be interrupted'
       : capture?.state === 'unknown' ? (idle.has(name) ? 'No activity yet' : 'Capture unconfirmed')
-      : (client ? troubledPlugins.has(client.plugin) : troubledNames.has(name)) ? 'Capture unconfirmed'
-      : client?.attached ? `Recording${client.mode ? ` (${printable(client.mode)})` : ''}`
+      : client?.attached ? (troubledFor(name, client) && !GATEWAY_ROUTED_MODES.has(client.mode ?? '') ? 'Capture unconfirmed'
+        : `Recording${client.mode ? ` (${printable(client.mode)})` : ''}`)
       : client?.attachable !== false && client?.configured ? 'Settings missing'
       // A probe-less source listed only by its sharing policy has no client
       // row, and it records whenever it is listed.
-      : !client || client.configured ? 'Recording'
+      : !client || client.configured ? (troubledFor(name, client) ? 'Capture unconfirmed' : 'Recording')
       : 'Not recording'
     // A missing policy on an enrolled host is unknown, never permission to sync,
     // and so is any policy on a host whose central layer cannot be read.
