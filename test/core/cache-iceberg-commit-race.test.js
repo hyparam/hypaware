@@ -292,6 +292,10 @@ test('an unconditional write still publishes over whatever is there', async () =
   const dir = await tempDir('hyp-iceberg-race-')
   const newWriter = await localWriterFactory()
   const target = path.join(dir, 'metadata', 'version-hint.text')
+  // The hint refuses to name a metadata version that does not parse (#3243),
+  // so give each version it names a real one.
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  for (const v of [1, 2]) fs.writeFileSync(path.join(dir, 'metadata', `v${v}.metadata.json`), '{"format-version":2}')
 
   const first = newWriter(url(target))
   first.appendBytes(new TextEncoder().encode('1'))

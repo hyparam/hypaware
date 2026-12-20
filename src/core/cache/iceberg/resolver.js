@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { fsyncDirectorySync } from '../../util/fs_atomic.js'
+
 /**
  * @import { Writer } from 'hyparquet-writer/src/types.js'
  * @import { Lister, Resolver, WriterOptions } from 'icebird/src/types.js'
@@ -234,7 +236,22 @@ function localWriter(ByteWriter, filePath, options) {
   // @ref LLP 0316#link-is-the-commit-point [implements]: the create-only publish is one `link`, and that call is the whole of the cache's concurrency control.
   writer.finish = async function () {
     openTmp()
-    if (writer.index) fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+    try {
+      if (writer.index) fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+      // Sync before publishing (#3243). A write that fits the page cache
+      // succeeds even when the disk is full; the failure arrives at
+      // writeback, and only `fsync` reports it: `close` does not. Without
+      // this, the name below is published over bytes that never reach the
+      // disk, and a zero-byte `v<N>.metadata.json` under the hint leaves the
+      // table unreadable with no error at commit time.
+      fs.fsyncSync(/** @type {number} */ (fd))
+      if (path.basename(filePath) === VERSION_HINT) {
+        assertHintTargetReadable(filePath, fs.readFileSync(/** @type {string} */ (tmp), 'utf8'))
+      }
+    } catch (err) {
+      writer.abort?.()
+      throw err
+    }
     fs.closeSync(/** @type {number} */ (fd))
     fd = null
     writer.index = 0
@@ -242,6 +259,10 @@ function localWriter(ByteWriter, filePath, options) {
     if (options?.ifNoneMatch !== '*') {
       fs.renameSync(staged, filePath)
       tmp = null
+      // The rename is durable only once its directory entry is: a data file
+      // or manifest the next metadata version names has to survive a crash
+      // as surely as that metadata does.
+      fsyncDirectorySync(path.dirname(filePath))
       return
     }
     // `ifNoneMatch: '*'` is a create-only precondition, so the publish
@@ -320,6 +341,42 @@ function localWriter(ByteWriter, filePath, options) {
       // Already published; the temp name is the only thing left behind.
     }
     tmp = null
+    // Same reasoning as the rm above: the commit has landed, so a failed
+    // directory sync is not reported as a failed commit.
+    try {
+      fsyncDirectorySync(path.dirname(filePath))
+    } catch {
+      // The link is visible; only its durability across a crash is unproven.
+    }
   }
   return writer
+}
+
+const VERSION_HINT = 'version-hint.text'
+
+/**
+ * Refuse to move `version-hint.text` onto a metadata version that is empty
+ * or does not parse (#3243). Readers resolve the table through the hint
+ * first, so a hint naming a broken `v<N>.metadata.json` fails every read and
+ * every write with `unsupported format-version: undefined`, while a hint
+ * left one version behind still names a table that opens. Both icebird
+ * callers treat the hint as best-effort, so a refusal here leaves the hint
+ * where it was rather than failing the commit.
+ *
+ * @param {string} hintPath
+ * @param {string} hintText  the staged hint's contents, a version number
+ */
+function assertHintTargetReadable(hintPath, hintText) {
+  const version = Number.parseInt(hintText, 10)
+  const target = path.join(path.dirname(hintPath), `v${version}.metadata.json`)
+  /** @type {unknown} */
+  let parsed
+  try {
+    parsed = JSON.parse(fs.readFileSync(target, 'utf8'))
+  } catch (err) {
+    throw new Error(`refusing to point ${VERSION_HINT} at ${target}: it does not parse`, { cause: err })
+  }
+  if (!parsed || typeof parsed !== 'object' || !('format-version' in parsed)) {
+    throw new Error(`refusing to point ${VERSION_HINT} at ${target}: it has no format-version`)
+  }
 }
