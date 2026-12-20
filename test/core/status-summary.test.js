@@ -127,6 +127,26 @@ test('source and client probe errors remain visible and terminal-safe', () => {
   assert.doesNotMatch(text, /\u001b|\nbad|\nsettings/)
 })
 
+// #3243: a cache table that failed every write left Hermes's source
+// reporting `unsupported format-version` in the attention block for eight
+// weeks while its own row read Recording beside it.
+test('a client whose source reports trouble does not read Recording (#3243)', () => {
+  const hermes = { name: 'hermes', plugin: '@hypaware/hermes', configured: true, recording: true, attached: false, attachable: false }
+  const failing = { name: 'hermes', plugin: '@hypaware/hermes', state: /** @type {const} */ ('started'), health: { state: /** @type {const} */ ('ready'), lastError: 'unsupported format-version: undefined' } }
+  const text = render(report({ clients: [hermes], sources: [failing], clientSync: { syncing: ['hermes'], localOnly: [] } }))
+  assert.match(text, /hermes: unsupported format-version: undefined/)
+  assert.match(text, /hermes\s+Capture unconfirmed\s+Sync/)
+  assert.doesNotMatch(text, /hermes\s+Recording/)
+
+  // A healthy source, a detached client, and another plugin's trouble leave
+  // the row as it was.
+  const healthy = { ...failing, health: { state: /** @type {const} */ ('ready'), rowsWritten: 3 } }
+  assert.match(render(report({ clients: [hermes], sources: [healthy] })), /hermes\s+Recording\s+Local only/)
+  assert.match(render(report({ clients: [{ ...hermes, recording: false }], sources: [failing] })), /hermes\s+Not recording/)
+  const other = { ...failing, name: 'github', plugin: '@hypaware/github' }
+  assert.match(render(report({ clients: [hermes], sources: [other] })), /hermes\s+Recording\s+Local only/)
+})
+
 test('flush evidence is capped while overflow counts and attempt tense survive', () => {
   const failures = Array.from({ length: 10 }, (_, i) => ({
     table: `table${i}`, failedAt: new Date().toISOString(), errorMessage: 'disk full', stillCoolingDown: true,
