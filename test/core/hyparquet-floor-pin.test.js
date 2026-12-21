@@ -46,21 +46,10 @@
 // a check on it would have to pack and install this package, which is not a
 // job for the traditional suite.
 //
-// Scope is the root `dependencies`, which is the query read path: the kernel
-// reads parquet through icebird and (from LLP 0264) hypgrep. The
-// optionalDependencies are write-side and vector-side (`hyparquet-writer`,
-// `hypvector`); neither runs icebird's converter, so neither is checked here.
-// The root `overrides` do name one of them, and not as part of any floor: no
-// published `hyparquet-writer` declares 1.31.1 (0.16.9 declares 1.29.2), so
-// once the root pin moved there npm bound the hoisted writer to it regardless
-// and then reported the tree invalid. The entry says that binding is intended.
-// Its key is version-scoped (`hyparquet-writer@0.16.9`) on purpose: a bare key
-// would also reach the 0.16.1 copy nested under `hypvector` and drag it from
-// 1.26.1 to 1.31.1, which is a change to the vector path with nothing asking
-// for it.
+// Check the required dependencies, including the cache writer. The optional
+// vector plugin has its own Parquet dependencies and does not run Icebird queries.
 //
 // @ref LLP 0222#hyparquet-floor [tests]: a floor only holds if nothing below it resolves beside the pin, and the deduping the same section claims is a separate property that has to be held separately
-// @ref LLP 0264#dependency [tests]: hypgrep enters as a plain root dependency, held to the floor by an override
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -91,7 +80,7 @@ const HYPARQUET_FLOOR = '1.28.2'
 // bumping the root pin must not redden a dependency that is already correct.
 const ROOT_PINS = {
   hyparquet: dependencies.hyparquet,
-  'hyparquet-writer': optionalDependencies['hyparquet-writer'],
+  'hyparquet-writer': dependencies['hyparquet-writer'],
 }
 
 /** The lowest version of each governed package that is still correct here. */
@@ -267,10 +256,7 @@ test('no root dependency nests a hyparquet of its own', t => {
     t.skip('no node_modules, so nothing has been resolved to inspect')
     return
   }
-  // Scoped to hyparquet, and to the root `dependencies`, for the same reason
-  // the floor checks are: the optionalDependencies are write-side and
-  // vector-side, `hypvector` carries its own nested pair today, and neither
-  // runs icebird's converter.
+  // Use the same required dependencies as the floor checks.
   const nested = []
   for (const name of Object.keys(dependencies)) {
     for (const copy of nestedCopies(path.join(NODE_MODULES, name))) {
