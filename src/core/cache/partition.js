@@ -14,7 +14,7 @@ import { appendRowsToTable, tableExists as icebergTableExists } from './iceberg/
 import { cacheTablePath, datasetsRoot, isConfirmedSymlink } from './paths.js'
 
 /**
- * @import { ColumnSpec, QueryScope } from '../../../hypaware-plugin-kernel-types.js'
+ * @import { ColumnSpec, QueryScope, QueryStorageService } from '../../../hypaware-plugin-kernel-types.js'
  * @import { CachePartitioningDeclaration, CachePartitionMeta, PartitionCursor } from '../../../src/core/cache/types.js'
  * @import { Dirent } from 'node:fs'
  */
@@ -639,24 +639,31 @@ export async function writeCursor(partitionDir, cursor) {
 }
 
 /**
- * A cursor is atomically replaced even when a rewrite preserves the row
- * count and epoch. Also watch the dataset directory for new sources.
- * @param {string} cacheRoot
+ * Stamp the dataset before discovery so a new source cannot land between
+ * enumeration and the stamp. A writer already holding a sibling guard can
+ * commit to Iceberg before either the directory or cursor changes again.
+ * @ref LLP 0417#cache-mutation-guard [constrained-by]: only reuse a scan that started without a writer
+ * @param {QueryStorageService} storage
  * @param {string} dataset
- * @param {string[]} partitions
- * @returns {() => boolean}
  */
-export function watchPartitionCursors(cacheRoot, dataset, partitions) {
-  const paths = [path.join(datasetsRoot(cacheRoot), dataset), ...partitions.map(dir => path.join(dir, CURSOR_FILE))]
+export async function discoverWatchedPartitions(storage, dataset) {
+  const dir = path.join(datasetsRoot(storage.cacheRoot), dataset)
   const read = (/** @type {string} */ file) => {
     try { return fs.statSync(file, { bigint: true, throwIfNoEntry: false }) } catch { return undefined }
   }
-  const initial = paths.map(read)
-  return () => paths.every((file, index) => {
-    const current = read(file)
-    const prior = initial[index]
-    return !!current && !!prior && current.ino === prior.ino && current.ctimeNs === prior.ctimeNs
+  const initial = read(dir)
+  if (!initial) return
+  const entries = await fsPromises.readdir(dir)
+  if (entries.some(name => name.startsWith('.') && name.endsWith('.mutation-lock'))) return
+  const parts = await storage.discoverCachePartitions({ datasets: [dataset] })
+  const paths = [dir, ...parts.map(part => path.join(part.path, CURSOR_FILE))]
+  const stamps = paths.map(file => file === dir ? initial : read(file))
+  const current = () => paths.every((file, index) => {
+    const now = read(file)
+    const prior = stamps[index]
+    return !!now && !!prior && now.ino === prior.ino && now.ctimeNs === prior.ctimeNs
   })
+  return { parts, current }
 }
 
 /**

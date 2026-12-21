@@ -2,6 +2,8 @@
 
 import assert from 'node:assert/strict'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
+import { appendRowsToTable } from '../../src/core/cache/iceberg/store.js'
+import { claimPartitionMutation } from '../../src/core/cache/partition.js'
 import { createQueryStorageService } from '../../src/core/cache/storage.js'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -2214,9 +2216,9 @@ test('streamed rollout batches preserve usage, indices, and tool links across ba
 })
 
 /** @param {string} cacheRoot */
-async function storedParts(cacheRoot) {
+async function storedParts(cacheRoot, client = 'codex') {
   const storage = createQueryStorageService({ cacheRoot })
-  const scope = { where: { client_name: 'codex', session_id: 'root' }, key: 'part_id' }
+  const scope = { where: { client_name: client, session_id: 'root' }, key: 'part_id' }
   const columns = ['client_name', 'session_id', 'part_id', 'message_id'].map(name => ({
     name, type: /** @type {const} */ ('STRING'), nullable: false,
   }))
@@ -2226,7 +2228,7 @@ async function storedParts(cacheRoot) {
       ids.map(id => ({ ...scope.where, part_id: id + '#0', message_id: id })), scope)
   }
   await replace(['m0', 'm129'])
-  return { storage, replace }
+  return { storage, replace, columns }
 }
 
 // @ref LLP 0651#incoming [tests]: the preview cannot advance fingerprints or skip a batch's chain
@@ -2317,6 +2319,60 @@ test('a wide import scans once and matches each incoming part in its own session
   assert.equal(rows[0].session_id, 's0')
   assert.equal(scans, 1)
   assert.equal(probes, 0)
+})
+
+test('Codex sees a first source commit during partition discovery', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, replace } = await storedParts(env.homeDir, 'claude')
+  await replace(['other'])
+  const { ctx } = runContext()
+  let first = true
+  ctx.storage = {
+    ...storage,
+    async discoverCachePartitions(scope) {
+      const parts = await storage.discoverCachePartitions(scope)
+      if (first) {
+        first = false
+        await storedParts(env.homeDir)
+      }
+      return parts
+    },
+  }
+  const source = () => batches(['m0', 'fresh'])
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+})
+
+test('Codex sees a commit before an existing writer publishes its cursor', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, columns } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  ctx.storage = storage
+  const [part] = await storage.discoverCachePartitions()
+  const release = claimPartitionMutation(part.path)
+  const source = () => batches(['added', 'fresh'])
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  try {
+    for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+      if (item.type === 'event') continue
+      if (value(item).messages[0].message_id === 'added') {
+        await appendRowsToTable(path.join(part.path, 'table'), columns, [
+          { client_name: 'codex', session_id: 'root', part_id: 'added#0', message_id: 'added' },
+        ])
+      }
+      rows.push(...await m.materialize(item, { ...ctx, runToken }))
+    }
+  } finally { release() }
+  assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
 })
 
 test('a same-count replacement during Codex replay cannot hide a missing row or add a duplicate', async t => {

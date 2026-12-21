@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-import { discoverCachePartitions, watchPartitionCursors } from '../../../../src/core/cache/partition.js'
+import { discoverCachePartitions, discoverWatchedPartitions } from '../../../../src/core/cache/partition.js'
 import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { scanColumnOrNulls } from '../../../../src/core/query/scan-column.js'
 import { alignRows, canPushWhere, emptySource, unionSources, whereColumns } from '../../../../src/core/query/union-source.js'
@@ -1392,21 +1392,17 @@ export async function* withIncomingPartChecks(ctx, source, preview) {
  */
 async function* incomingPartPasses(ctx, preview) {
   const { storage } = ctx
-  const discover = async () => {
-    const parts = await storage.discoverCachePartitions({ datasets: [DATASET_NAME] })
-    const current = watchPartitionCursors(storage.cacheRoot, DATASET_NAME, parts.map(p => p.path))
-    return { parts, current }
-  }
+  const discover = () => discoverWatchedPartitions(storage, DATASET_NAME)
   let snapshot = await discover()
-  if (!snapshot.parts.some(p => p.rowCount !== 0)) return
+  if (!snapshot?.parts.some(p => p.rowCount !== 0)) return
   /** @type {Map<string, Map<string, boolean>>} */
   const groups = new Map()
   let count = 0
   let bytes = 0
   let batches = 0
   const check = async () => {
-    if (!groups.size) return { groups, batches, current: () => false }
-    if (!snapshot.current()) snapshot = await discover()
+    if (snapshot && !snapshot.current()) snapshot = await discover()
+    if (!snapshot || !groups.size) return { groups, batches, current: () => false }
     const { parts, current } = snapshot
     const sessions = [...groups.keys()]
     const columns = ['session_id', 'part_id', 'message_id', 'part_index']
@@ -1447,6 +1443,7 @@ async function* incomingPartPasses(ctx, preview) {
       bytes = 0
       batches = 0
       snapshot = await discover()
+      if (!snapshot) return
     }
     if (size > MAX_INCOMING_BYTES || keys.size > MAX_INCOMING_KEYS) {
       yield { groups, batches: 1, current: () => false }

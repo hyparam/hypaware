@@ -29,8 +29,12 @@ The real reader keeps the original order, policy checks, cross-batch links,
 error reporting and fingerprint rules. Only its current item can use the
 preview. A changed key, incomplete preview or replaced partition cursor
 falls back to the existing lookup. Cursor replacement matters even when
-the epoch and row count stay the same. Pending writes and IDs emitted in
-the run keep their separate checks from LLP 0359.
+the epoch and row count stay the same. Watch the dataset directory before
+discovering sources so a first commit during discovery invalidates the
+pass. Skip the preview if a writer already holds a mutation guard. Its
+Iceberg commit can become visible before it replaces the cursor or releases
+the guard. Pending writes and IDs emitted in the run keep their separate
+checks from LLP 0359.
 
 This trades a second bounded read of the input for fewer Parquet reads.
 The new budget covers the incoming index. Existing rollout, spool and
