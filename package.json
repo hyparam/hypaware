@@ -95,12 +95,12 @@
     "@aws-sdk/credential-provider-ini": "3.974.2",
     "hyparquet": "1.35.3",
     "hyparquet-compressors": "1.1.5",
+    "hyparquet-writer": "0.18.12",
     "hysnappy": "1.1.1",
     "icebird": "0.10.9",
     "squirreling": "0.17.17"
   },
   "optionalDependencies": {
-    "hyparquet-writer": "0.18.12",
     "hypvector": "0.2.2"
   },
   "devDependencies": {
