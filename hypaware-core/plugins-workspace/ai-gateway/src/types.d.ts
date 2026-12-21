@@ -13,6 +13,20 @@ import type {
 import type { Exchange, createNullExchange } from './recorder.js'
 import type { ExtendedSourceRegistry } from '../../../../src/core/registry/types.d.ts'
 
+export interface BackfillDedupeState {
+  seen: Set<string>
+  spooled?: Set<string>
+  session?: SessionPartIds
+}
+
+export interface SessionPartIds {
+  bytes: number
+  id: string
+  keys?: Set<string>
+  version?: string
+  oversized?: boolean
+}
+
 export interface CaptureOutcomeEntry {
   route: string
   observed: number

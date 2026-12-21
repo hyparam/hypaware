@@ -15,7 +15,7 @@ import { Attr, getLogger } from '../../../../src/core/observability/index.js'
 /**
  * @import { AiGatewayProjectedExchange, AiGatewaySettlementEnricher, BackfillItem, BackfillMaterializeContext, BackfillMaterializerContribution, CachePartitionMeta, ColumnSpec, DatasetColumnBackfill, DatasetColumnBackfillPass, DatasetDataSourceContext, DatasetDiscoveryContext, DatasetRefreshResult, DatasetRegistration, DatasetResettlePairs, DatasetSettleContext, QueryPartition, QueryStorageService, ScannableDataSource } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { ExtendedQueryStorageService } from '../../../../src/core/cache/types.js'
- * @import { ClaudeToolPairMerge, GatewayState } from './types.js'
+ * @import { BackfillDedupeState, ClaudeToolPairMerge, GatewayState, SessionPartIds } from './types.js'
  */
 
 const PLUGIN_NAME = '@hypaware/ai-gateway'
@@ -1303,16 +1303,15 @@ export function aiGatewayBackfillMaterializer() {
       const projection = asProjectedExchange(item.value)
       if (!projection) return []
       let state
-      if (ctx?.runToken && projection.client_name === 'codex') {
+      const indexed = projection.client_name === 'codex' && projection.messages[0]?.message_index !== undefined
+      if (ctx?.runToken && indexed) {
         const thread = JSON.stringify([projection.session_id, projection.conversation_id])
         const previous = codexRuns.get(ctx.runToken)
         // Explicit zero starts a new file or replay. Unindexed exchanges keep
         // the pure expansion contract used by the other backfill providers.
-        if (projection.messages[0]?.message_index !== undefined) {
-          state = previous?.thread === thread && projection.messages[0].message_index > 0
-            ? previous.state : createAiGatewayConversationState()
-          codexRuns.set(ctx.runToken, { thread, state })
-        }
+        state = previous?.thread === thread && (projection.messages[0].message_index ?? 0) > 0
+          ? previous.state : createAiGatewayConversationState()
+        codexRuns.set(ctx.runToken, { thread, state })
       }
       const rows = aiGatewayRowsFromProjectedExchange(projection, {
         // The mutable Droid usage row must be byte-identical in both lanes.
@@ -1322,7 +1321,7 @@ export function aiGatewayBackfillMaterializer() {
       })
       // @ref LLP 0449#reconciliation [implements]: a mutable snapshot must reach
       // storage whole, including old identities whose payload or position changed.
-      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : dedupe.skipExisting(rows, ctx)
+      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : dedupe.skipExisting(rows, ctx, indexed)
     },
   }
 }
@@ -1330,8 +1329,8 @@ export function aiGatewayBackfillMaterializer() {
 /**
  * Build the per-run pre-write dedupe used by the backfill materializer.
  *
- * Every item probes the committed partitions only for its own candidate part
- * ids and session ids. Emitted keys are also folded into an in-run set so a
+ * Indexed batches can reuse a bounded read of the current session. Other
+ * items probe only their candidate keys. Emitted keys go into a set so a
  * re-yielded item is skipped before it reaches the writer. That set and the
  * spool snapshot below are both keyed by the runner's opaque token in a
  * WeakMap, not by a process-wide current run id, so concurrent callers cannot
@@ -1348,19 +1347,19 @@ export function aiGatewayBackfillMaterializer() {
  * The spool scan is BACKFILL-ONLY (see scanSpooledPartIds); the flush-time
  * settle path must never fold spool rows into its seen-set.
  *
- * @returns {{ skipExisting(rows: Record<string, unknown>[], ctx: BackfillMaterializeContext | undefined): Promise<Record<string, unknown>[]> }}
+ * @returns {{ skipExisting(rows: Record<string, unknown>[], ctx: BackfillMaterializeContext | undefined, indexed: boolean): Promise<Record<string, unknown>[]> }}
  */
 function createBackfillDedupe() {
-  /** @type {WeakMap<object, { seen: Set<string>, spooled: Set<string> | undefined }>} */
+  /** @type {WeakMap<object, BackfillDedupeState>} */
   const stateByRun = new WeakMap()
   // Compatibility for direct/older callers that do not supply a token. Keep
   // only the current diagnostic run so this path cannot retain historical
   // candidate sets. Production runners always take the WeakMap path.
-  /** @type {{ runId: string, state: { seen: Set<string>, spooled: Set<string> | undefined } } | undefined} */
+  /** @type {{ runId: string, state: BackfillDedupeState } | undefined} */
   let legacyMemo
 
   return {
-    async skipExisting(rows, ctx) {
+    async skipExisting(rows, ctx, indexed) {
       const storage = ctx?.storage
       // Feature-detect the committed-partition read surface. A bare
       // storage stub (unit tests that only assert row shape) has neither
@@ -1380,7 +1379,14 @@ function createBackfillDedupe() {
       }
       const spooled = state.spooled
       const seen = state.seen
-      const stored = await scanExistingPartIds(storage, partIdKeys(rows), batchSessionIds(rows))
+      const sessions = batchSessionIds(rows)
+      // Keep the early exit for single-batch files. Only a second batch
+      // with the same session justifies finishing a whole session read.
+      // @ref LLP 0651#reuse [implements]: subagent threads share the container's committed ids
+      const id = indexed && ctx?.runToken && sessions?.length === 1 ? sessions[0] : undefined
+      const repeat = id && state.session?.id === id ? state.session : undefined
+      state.session = repeat ?? (id ? { id, bytes: 0 } : undefined)
+      const stored = await scanExistingPartIds(storage, partIdKeys(rows), sessions, repeat)
 
       /** @type {Record<string, unknown>[]} */
       const fresh = []
@@ -1418,9 +1424,9 @@ function partIdKeys(rows) {
  * once-per-run spool snapshot (undefined until the first item takes it).
  *
  * @param {BackfillMaterializeContext | undefined} ctx
- * @param {WeakMap<object, { seen: Set<string>, spooled: Set<string> | undefined }>} stateByRun
- * @param {{ runId: string, state: { seen: Set<string>, spooled: Set<string> | undefined } } | undefined} legacyMemo
- * @returns {{ state: { seen: Set<string>, spooled: Set<string> | undefined }, legacyMemo: { runId: string, state: { seen: Set<string>, spooled: Set<string> | undefined } } | undefined }}
+ * @param {WeakMap<object, BackfillDedupeState>} stateByRun
+ * @param {{ runId: string, state: BackfillDedupeState } | undefined} legacyMemo
+ * @returns {{ state: BackfillDedupeState, legacyMemo: { runId: string, state: BackfillDedupeState } | undefined }}
  */
 function runDedupeState(ctx, stateByRun, legacyMemo) {
   if (ctx?.runToken) {
@@ -1484,6 +1490,11 @@ function canScanExistingRows(storage) {
  */
 const MAX_SCOPED_SESSION_IDS = 200
 
+// Bound both Set overhead and variable-length keys. The measured large
+// session fits with 129k keys and 6 MB of text.
+const MAX_SESSION_PART_IDS = 160_000
+const MAX_SESSION_PART_BYTES = 8 * 1024 * 1024
+
 /**
  * Scan committed `ai_gateway_messages` partitions and collect the set of
  * `part_id`s already present. Reads are projected to the three identity
@@ -1492,12 +1503,9 @@ const MAX_SCOPED_SESSION_IDS = 200
  * the caller (a dedupe miss only risks a duplicate that compaction will
  * later collapse, whereas throwing would drop real rows).
  *
- * `restrictTo` bounds the result: only keys in that set are collected,
- * and the scan stops early once all of them have been found. The
- * flush-time settle passes its batch keys here so a steady-state flush
- * holds O(batch) memory. Backfill now passes the same candidate restriction;
- * its in-run emitted-id set is separate and never needs the full committed
- * identity set (LLP 0359).
+ * Normally the scan stops when it finds every candidate in `restrictTo`.
+ * Repeated indexed batches can instead finish one bounded session scan
+ * and reuse it. Flush settlement always keeps the candidate-only path.
  *
  * `sessionIds` scopes hot-path reads to the batch's exact sessions. The cache
  * is sorted by `session_id`, so Iceberg can prune unrelated files while the
@@ -1511,9 +1519,10 @@ const MAX_SCOPED_SESSION_IDS = 200
  * @param {QueryStorageService} storage
  * @param {ReadonlySet<string>} [restrictTo]
  * @param {string[]} [sessionIds]
+ * @param {SessionPartIds} [session] Only for consecutive indexed batches of one session.
  * @returns {Promise<Set<string>>}
  */
-async function scanExistingPartIds(storage, restrictTo, sessionIds) {
+async function scanExistingPartIds(storage, restrictTo, sessionIds, session) {
   /** @type {Set<string>} */
   const seen = new Set()
   if (restrictTo && restrictTo.size === 0) return seen
@@ -1526,14 +1535,24 @@ async function scanExistingPartIds(storage, restrictTo, sessionIds) {
   }
   const targeted = !!sessionIds && sessionIds.length <= MAX_SCOPED_SESSION_IDS &&
     typeof storage.readRowsWhere === 'function'
+  // @ref LLP 0651#reuse [implements]: only a complete scoped read can answer later batches
+  const capture = targeted && session && !session.oversized ? session : undefined
+  if (capture) {
+    const version = JSON.stringify(partitions.map(p => [p.path, p.epoch, p.rowCount]))
+    if (capture.keys && capture.version === version) return capture.keys
+    capture.version = version
+    capture.keys = new Set()
+    capture.bytes = 0
+  }
   for (const part of partitions ?? []) {
     const tablePath = part?.path
     if (!tablePath || (typeof part.rowCount === 'number' && part.rowCount === 0)) continue
     try {
-      if (await collectPartIds(storage, tablePath, targeted ? sessionIds : undefined, seen, restrictTo)) {
+      if (await collectPartIds(storage, tablePath, targeted ? sessionIds : undefined, seen, restrictTo, capture)) {
         return seen
       }
     } catch {
+      if (capture) capture.keys = undefined
       // A TARGETED read can fail where the unrestricted one succeeds: the
       // predicate names `session_id`, and a partition whose schema predates
       // that column (LLP 0030 bumped the label to `proxy_messages_v5`, but a
@@ -1557,8 +1576,8 @@ async function scanExistingPartIds(storage, restrictTo, sessionIds) {
 
 /**
  * Fold one partition's `part_id`s into `seen`, honouring `restrictTo`.
- * Returns true once every restricted key has been found, so the caller can
- * stop opening partitions. Re-running it over a partition is harmless (`seen`
+ * Returns true once every restricted key has been found and no complete
+ * session read is needed. Re-running it over a partition is harmless (`seen`
  * is a set), which is what lets the caller retry a failed targeted read as an
  * unrestricted one.
  *
@@ -1567,9 +1586,10 @@ async function scanExistingPartIds(storage, restrictTo, sessionIds) {
  * @param {string[] | undefined} sessionIds
  * @param {Set<string>} seen
  * @param {ReadonlySet<string>} [restrictTo]
+ * @param {SessionPartIds} [capture]
  * @returns {Promise<boolean>}
  */
-async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo) {
+async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo, capture) {
   // @ref LLP 0311#context [implements]: session_id leads the table sort,
   // so a session-scoped read prunes cold files while searching every date
   const rows = sessionIds && typeof storage.readRowsWhere === 'function'
@@ -1582,13 +1602,17 @@ async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo) 
   for await (const row of rows) {
     const key = partIdKey(row)
     if (key === undefined) continue
-    if (restrictTo) {
-      if (!restrictTo.has(key)) continue
-      seen.add(key)
-      if (seen.size >= restrictTo.size) return true
-    } else {
-      seen.add(key)
+    if (capture?.keys) {
+      capture.bytes += Buffer.byteLength(key)
+      if (capture.keys.size >= MAX_SESSION_PART_IDS || capture.bytes > MAX_SESSION_PART_BYTES) {
+        capture.keys = undefined
+        capture.oversized = true
+      } else {
+        capture.keys.add(key)
+      }
     }
+    if (!restrictTo || restrictTo.has(key)) seen.add(key)
+    if (!capture?.keys && restrictTo && seen.size >= restrictTo.size) return true
   }
   return false
 }
