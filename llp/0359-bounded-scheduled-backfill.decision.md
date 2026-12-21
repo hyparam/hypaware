@@ -9,7 +9,7 @@
 **Extended-by:** LLP 0372 (#bounded-handoff: the queue's wait on the run at
 its head is bounded, so a run that settles neither way hands the queue on
 instead of holding every provider behind it until the daemon restarts)
-**Extended-by:** LLP 0651 (#bounded-dedupe, repeated Codex batches share one bounded session read)
+**Extended-by:** LLP 0651 (#bounded-dedupe, Codex checks incoming IDs in bounded groups)
 
 > A scheduled transcript sweep does work proportional to changed transcript
 > input, not to all transcript history or all committed gateway rows. Due

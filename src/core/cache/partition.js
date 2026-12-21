@@ -639,6 +639,27 @@ export async function writeCursor(partitionDir, cursor) {
 }
 
 /**
+ * A cursor is atomically replaced even when a rewrite preserves the row
+ * count and epoch. Also watch the dataset directory for new sources.
+ * @param {string} cacheRoot
+ * @param {string} dataset
+ * @param {string[]} partitions
+ * @returns {() => boolean}
+ */
+export function watchPartitionCursors(cacheRoot, dataset, partitions) {
+  const paths = [path.join(datasetsRoot(cacheRoot), dataset), ...partitions.map(dir => path.join(dir, CURSOR_FILE))]
+  const read = (/** @type {string} */ file) => {
+    try { return fs.statSync(file, { bigint: true, throwIfNoEntry: false }) } catch { return undefined }
+  }
+  const initial = paths.map(read)
+  return () => paths.every((file, index) => {
+    const current = read(file)
+    const prior = initial[index]
+    return !!current && !!prior && current.ino === prior.ino && current.ctimeNs === prior.ctimeNs
+  })
+}
+
+/**
  * Read the cursor an append is about to build its next cursor from, or
  * refuse the append.
  *

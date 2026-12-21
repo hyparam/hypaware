@@ -1,4 +1,4 @@
-# LLP 0651: Reuse committed IDs across Codex batches
+# LLP 0651: Check incoming Codex part IDs in bounded passes
 
 **Type:** Decision
 **Status:** Draft
@@ -9,26 +9,30 @@
 
 ## Context
 
-LLP 0583 splits a rollout into bounded batches. Each batch can restart
-the same session lookup from its first row. The cost grows quadratically
-when the batch count and committed session length grow together. Even
-an initial import needs duplicate checks across files and pending writes.
+LLP 0583 splits a rollout into small batches to bound message memory.
+Restarting a session lookup for each batch made 166,372 incoming rows
+visit 31.8 million stored IDs in one measured import. Remembering a
+whole stored session would lose the saving on the largest sessions.
 
-## Decision {#reuse}
+## Decision {#incoming}
 
-Keep the first batch's early exit. For a second consecutive indexed Codex
-batch in the same session, finish the scoped read and reuse its part IDs
-across threads in that session. Keep only the current session per run
-token. Check partition paths, epochs and row counts before reuse so an
-append or generation change prompts a new read. This is a short-lived
-snapshot. A concurrent rewrite preserving all three can escape detection
-until the next session or run.
+After the first eligible item, preview the same Codex files with private
+sweep bookkeeping. Group incoming part IDs by session and mark matches
+in one read per committed partition. Narrow groups use the existing
+session filter. Wide groups stream identity columns and check session
+membership locally. The limit is 200,000 incoming keys or 16 MiB of
+UTF-8 key and session text per pass, whichever comes first. Count bounds
+map entries separately from text. Release the group before filling the
+next one. A single oversized batch uses the ordinary lookup.
 
-Limit the set to 160,000 keys and 8 MiB of UTF-8 key text. One measured
-session needed 128,694 keys and about 6 MB of text. Count and bytes bound
-the set overhead and key storage separately. On overflow discard the set
-and use candidate checks for the rest of that session. A failed or
-unrestricted read never supplies a reusable set.
+The real reader keeps the original order, policy checks, cross-batch links,
+error reporting and fingerprint rules. Only its current item can use the
+preview. A changed key, incomplete preview or replaced partition cursor
+falls back to the existing lookup. Cursor replacement matters even when
+the epoch and row count stay the same. Pending writes and IDs emitted in
+the run keep their separate checks from LLP 0359.
 
-The pending-write snapshot, in-run duplicate checks and flush settlement
-keep their existing behavior. No message bodies or durable index are added.
+This trades a second bounded read of the input for fewer Parquet reads.
+The new budget covers the incoming index. Existing rollout, spool and
+in-run bookkeeping retain their own lifetimes. Dry runs, unchanged sweeps
+and imports without committed rows skip the preview.

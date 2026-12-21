@@ -1,6 +1,7 @@
 // @ts-check
 
 import fs from 'node:fs/promises'
+import { withIncomingPartChecks } from '../../ai-gateway/src/dataset.js'
 import { captureSessionTitle } from '../../../../src/core/backfill/session_title.js'
 import { readCodexSessionTitles, readCodexTitleDatabase } from './session_titles.js'
 import path from 'node:path'
@@ -210,11 +211,20 @@ export function createCodexBackfillProvider(opts) {
           })
         }
       }
-      yield* runCodexBackfill({
+      const args = {
         ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures, titleRevisions,
         ignoredSessions: opts.ignoredSessions,
         ...(ctx.sweep && sweepFloorMs !== undefined ? { floorMs: sweepFloorMs } : {}),
-      })
+      }
+      // @ref LLP 0651#incoming [implements]: only the real scan can advance sweep state or report progress
+      yield* withIncomingPartChecks(ctx, runCodexBackfill(args), () => runCodexBackfill({
+        ...args,
+        ctx: { ...ctx, dryRun: true, log: { debug() {}, info() {}, warn() {}, error() {} } },
+        fingerprints: new Map(fingerprints),
+        deferrals: new Map(),
+        readFailures: new Map(),
+        titleRevisions: new Map(titleRevisions),
+      }))
     },
   }
 }
