@@ -1,7 +1,7 @@
 // @ts-check
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -181,5 +181,36 @@ test('an existing home-wide marker still answers "already ignored" without askin
     assert.equal(res.code, 0)
     assert.match(res.stdout, /^already ignored \(governed by /)
     assert.equal(res.stderr, '')
+  })
+})
+
+test('a marker created while the question is open is kept and answers "already ignored"', async () => {
+  await withHome(async ({ home }) => {
+    const marker = path.join(home, '.hypignore')
+    const rule = 'local-only\n# written by hand\n'
+    const stdin = Object.assign(new PassThrough(), { isTTY: true })
+    const stdout = makeBuf()
+    let asked = ''
+    const stderr = {
+      /** @param {unknown} chunk */
+      write(chunk) {
+        const first = !asked.includes('Continue?')
+        asked += String(chunk)
+        // Another terminal writes a rule while the question waits, then the person answers y.
+        if (first && asked.includes('Continue?')) {
+          setImmediate(() => {
+            writeFileSync(marker, rule)
+            stdin.end('y\n')
+          })
+        }
+        return true
+      },
+    }
+    const ctx = /** @type {any} */ ({ stdout, stderr, stdin, cwd: home, env: { HOME: home }, config: { version: 2 } })
+    const code = await ignoreCommand().run([], /** @type {CommandRunContext} */ (ctx))
+    assert.equal(code, 0)
+    assert.ok(asked.startsWith(QUESTION), 'the question was asked')
+    assert.equal(readFileSync(marker, 'utf8'), rule, 'the rule written during the wait survives')
+    assert.match(stdout.text(), /^already ignored \(governed by .*\.hypignore\)\n$/)
   })
 })

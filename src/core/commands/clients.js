@@ -2495,8 +2495,17 @@ export async function runIgnore(argv, ctx) {
     return 0
   }
   try {
-    await fs.writeFile(file, HYPIGNORE_TEMPLATE)
+    // Exclusive create: a marker that appeared after the check above (while
+    // the question waited, or from another process) is kept, never replaced.
+    await fs.writeFile(file, HYPIGNORE_TEMPLATE, { flag: 'wx' })
   } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
+      const now = createUsagePolicyResolver().resolve(base)
+      if (now.governedBy) {
+        ctx.stdout.write(`already ignored (governed by ${now.governedBy})\n`)
+        return 0
+      }
+    }
     const message = err instanceof Error ? err.message : String(err)
     ctx.stderr.write(`error: could not write ${file}: ${message}\n`)
     return 1
