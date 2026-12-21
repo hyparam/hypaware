@@ -481,6 +481,9 @@ async function dispatchInternal(argv, opts, commandLog) {
         // whose name central already declares (collides_with_central).
         // @ref LLP 0154#decision [implements]: repair wording branches on absent vs disabled-local vs disabled-central
         renderInactivePluginError({ stderr, inactive, discovery: helpDiscovery, env })
+        // Clients read exit 2 from a hook as "block this action". An unavailable
+        // plugin must not stop the client, so a hook reports it and exits 0.
+        if (isClientHookCommand(argv)) return 0
       } else if (group) {
         noteInvocation({ command: 'help', kind: 'unknown' })
         stderr.write(`hyp ${group.prefix}: unknown subcommand '${group.unknownSub}'\n`)

@@ -352,6 +352,36 @@ test('dispatch miss on a selected plugin whose activate() threw reports unavaila
   assert.equal(stderr.text().includes('"enabled": true'), false)
 })
 
+test('a client hook whose plugin is unavailable exits 0 so it cannot block the client, and says why on stderr', async () => {
+  const cases = [
+    { plugins: [{ name: '@hypaware/claude' }], reason: 'which your config selects but this run could not activate' },
+    { plugins: [], reason: 'which is not in the active config' },
+  ]
+  for (const { plugins, reason } of cases) {
+    const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-dispatch-hook-'))
+    const workspaceDir = path.join(hypHome, 'bundled-workspace')
+    await stageBundledPlugin({
+      workspaceDir,
+      name: '@hypaware/claude',
+      commands: [{ name: 'claude-hook session-context', summary: 'Record session context' }],
+      activateBody: `throw new Error('activation failed')`,
+    })
+    const configPath = path.join(hypHome, 'hypaware-config.json')
+    await fs.writeFile(configPath, JSON.stringify({ version: 2, plugins }))
+    const stdout = makeBuf()
+    const stderr = makeBuf()
+
+    const code = await dispatch(
+      ['claude-hook', 'session-context', '--state-file', '/unused'],
+      { stdout, stderr, workspaceDir, env: { ...process.env, HYP_HOME: hypHome, HYP_CONFIG: configPath } }
+    )
+
+    assert.equal(code, 0)
+    assert.equal(stdout.text(), '')
+    assert.ok(stderr.text().includes(`hyp: 'claude-hook session-context' is provided by @hypaware/claude, ${reason}`))
+  }
+})
+
 test('an injected kernel is not read as a failed activation', async () => {
   // The integration API (`src/core/cli/integration.js`) forwards a caller's
   // own kernel and registry, and dispatch then never boots. There is no
