@@ -1,6 +1,7 @@
 // @ts-check
 
 import fs from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import { NOTICE_CLIENTS, parseCoreCommandArgv } from '../cli/command_args.js'
 import { parseCommandArgv, STRICT_SHORT_FLAGS } from '../cli/verb_codec.js'
 import os from 'node:os'
@@ -2476,6 +2477,23 @@ export async function runIgnore(argv, ctx) {
   // An explicit `path` overrides: write exactly where the caller pointed.
   const targetDir = repoRootDefaultTarget(base, parsed.path)
   const file = path.join(targetDir, '.hypignore')
+  // A marker at home governs every project under it, and the only sign is
+  // missing data (#3252). The resolved target is compared, not the argument,
+  // so an implicit target, `.`, an explicit home path and a home that is
+  // itself a git repository all reach the same check.
+  const homeWide = isHomeDir(targetDir, ctx.env)
+  const interactive = homeWide && isTty(ctx.stdin)
+  // @ref LLP 0652#default-no [implements]: the home-wide prompt defaults to no, an exception to LLP 0299#decision
+  if (interactive && !(await askYesNo(ctx, HOME_IGNORE_QUESTION))) {
+    getLogger('usage-policy').info('usage_policy.ignore_write', {
+      [Attr.COMPONENT]: 'cmd-ignore',
+      [Attr.OPERATION]: 'usage_policy.ignore_write',
+      status: 'cancelled',
+    })
+    // A decline is not an error: the cancel line and exit 0 follow `hyp purge`.
+    ctx.stdout.write('ignore cancelled\n')
+    return 0
+  }
   try {
     await fs.writeFile(file, HYPIGNORE_TEMPLATE)
   } catch (err) {
@@ -2486,8 +2504,10 @@ export async function runIgnore(argv, ctx) {
   getLogger('usage-policy').info('usage_policy.ignore_write', {
     [Attr.COMPONENT]: 'cmd-ignore',
     [Attr.OPERATION]: 'usage_policy.ignore_write',
-    status: 'ok',
+    status: homeWide && !interactive ? 'warned' : 'ok',
   })
+  // @ref LLP 0652#no-tty [implements]: with no terminal to answer, the write goes ahead as before and the warning is printed, never waited on
+  if (homeWide && !interactive) ctx.stderr.write(HOME_IGNORE_WARNING)
   // A running daemon holds its own usage-policy resolver, so this new file is
   // honored within the matcher's cache TTL, not instantly (matcher.js
   // CACHE_TTL_MS). Future enhancement: signal the daemon here to invalidate and
@@ -2495,6 +2515,45 @@ export async function runIgnore(argv, ctx) {
   ctx.stdout.write(`wrote ${file}\n`)
   ctx.stdout.write(`${FOLDER_PURGE_NOTE}\n`)
   return 0
+}
+
+/**
+ * The interactive prompt before a home-wide `.hypignore`: the issue's words
+ * (#3252), verbatim.
+ */
+const HOME_IGNORE_QUESTION =
+  'This will create ~/.hypignore and exclude projects under your home directory from recording and history imports. ' +
+  'To exclude just one project, run `hyp privacy ignore /path/to/project`. Continue? [y/N] '
+
+/** The warning a caller with no terminal gets after a home-wide `.hypignore` is written. */
+const HOME_IGNORE_WARNING =
+  'warning: this created ~/.hypignore, which excludes projects under your home directory from recording and history imports. ' +
+  'To undo it, run `hyp privacy unignore` from your home directory. To exclude just one project, run `hyp privacy ignore /path/to/project`.\n'
+
+/**
+ * Whether `dir` is the user's home directory, compared as real paths (and
+ * case-insensitively on Windows). No home resolves to never.
+ * @ref LLP 0300#home-resolution [implements]: env.HOME wins, os.homedir() is the fallback, '' is never a home
+ * @param {string} dir
+ * @param {Record<string, string | undefined>} env
+ * @returns {boolean}
+ */
+function isHomeDir(dir, env) {
+  /** @type {string} */
+  let home = ''
+  try {
+    home = env.HOME || os.homedir()
+  } catch {
+    home = ''
+  }
+  if (!home) return false
+  /** @param {string} p */
+  const real = (p) => {
+    let resolved = path.resolve(p)
+    try { resolved = realpathSync.native(resolved) } catch {}
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  return real(dir) === real(home)
 }
 
 /**
