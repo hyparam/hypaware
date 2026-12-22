@@ -746,6 +746,8 @@ async function listFromRemote(params, ctx, cmd) {
   const resolved = resolveReportsTarget(params, ctx, cmd)
   if ('error' in resolved) return failRemote(resolved.error, 2)
   const url = new URL(flat ? `${resolved.endpoint}/_recommendations` : resolved.endpoint)
+  // A remote's configured URL keeps its query. This filter would list other members' reports, which `readersNotice` would call the caller's own.
+  url.searchParams.delete('personal')
   // Same reason `--json` below reads the gate: `valueFlag()` drops a value
   // whose first character is `-`, so `--limit -5` used to list with the
   // server's default and exit 0 instead of refusing the token.
@@ -814,8 +816,10 @@ async function listFromRemote(params, ctx, cmd) {
     ctx.stdout.write("no reports published - publish one with 'hyp report publish <file-or-dir> --kind <kind> --period <period>'\n")
   }
   for (const r of reports) {
-    const title = typeof r.title === 'string' && r.title ? `\t${esc(r.title)}` : ''
-    ctx.stdout.write(`  ${esc(r.publishedAt)}\t${esc(r.kind)}/${esc(r.period)}\t${esc(r.id)}\t${esc(r.bytes)} bytes${title}${coverageNotice(r)}\n`)
+    const readers = readersNotice(r)
+    // The placeholder keeps the readers cell from reading as the title.
+    const title = typeof r.title === 'string' && r.title ? `\t${esc(r.title)}` : readers && '\t(no title)'
+    ctx.stdout.write(`  ${esc(r.publishedAt)}\t${esc(r.kind)}/${esc(r.period)}\t${esc(r.id)}\t${esc(r.bytes)} bytes${title}${readers}${coverageNotice(r)}\n`)
     // The server mints one id per `recommendation-<slug>` page and lists them
     // on the record, in page order, so a report's recommendations read
     // beneath it without fetching the report; the id is the token a caller
@@ -835,6 +839,27 @@ async function listFromRemote(params, ctx, cmd) {
   }
   if (inventory) writeLocalSection(ctx, inventory, { standalone: false })
   return 0
+}
+
+/**
+ * The optional cell saying who a listed report is for, in the words the
+ * dashboard's badge uses (server LLP 0759). A server that sends no `readers`,
+ * or a mark this client does not know, adds nothing.
+ *
+ * `person` is always the caller's own report here: the server lists other
+ * members' personal reports only under a filter this command never sends.
+ *
+ * @param {any} r a report record as the server lists it
+ * @returns {string}
+ */
+function readersNotice(r) {
+  switch (r?.readers) {
+    case 'team': return '\tFor the team'
+    case 'admins': return '\tFor admins'
+    case 'person': return '\tFor you and your admins'
+    case 'person_before': return '\tOnly you'
+    default: return ''
+  }
 }
 
 /**
