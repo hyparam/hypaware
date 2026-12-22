@@ -107,8 +107,10 @@ To download a whole published report, open it in the dashboard and choose
 report's Markdown pages and an `export.json` file with details such as the
 report's title, period, and recommendation ids. It does not include the
 recorded sessions behind the report, and links in it to the evidence behind
-the report may ask you to sign in to HypAware Cloud. Some older reports,
-published as HTML rather than Markdown, cannot be exported.
+the report may ask you to sign in to HypAware Cloud. For a report published as
+HTML rather than Markdown, the ZIP leaves out the report itself and holds only
+its recommendation pages. Older HTML reports, and those with no
+recommendations, cannot be exported.
 
 To see the recommendations your organization has not acted on yet:
 
