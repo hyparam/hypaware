@@ -2243,6 +2243,7 @@ test('one committed read covers multiple Codex files and batches, and a warm swe
     { client_name: 'codex', session_id: 'prior', part_id: 'old#0', message_id: 'old' },
   ])
   await storage.flushTable(table, { force: true })
+  await fs.mkdir(storage.cacheTablePath(DATASET_NAME, ['.retired', 'proxy_messages_v4']), { recursive: true })
   const { ctx, entries } = runContext()
   const read = storage.readRowsWhere
   assert.ok(read)

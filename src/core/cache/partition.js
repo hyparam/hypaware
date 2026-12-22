@@ -657,7 +657,7 @@ export async function discoverWatchedPartitions(storage, dataset) {
   for (const entry of await fsPromises.readdir(dir, { withFileTypes: true })) {
     const { name } = entry
     if (name.startsWith('.') && name.endsWith('.mutation-lock')) return
-    if (!entry.isDirectory()) continue
+    if (!entry.isDirectory() || name === RETIRED_DIR) continue
     const child = path.join(dir, name)
     const file = path.join(child, CURSOR_FILE)
     const prior = read(file)
