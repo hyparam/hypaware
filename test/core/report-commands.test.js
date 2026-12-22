@@ -601,6 +601,14 @@ for (const flat of [false, true]) {
   })
 }
 
+test('list drops a members filter carried by the configured remote URL', async (t) => {
+  const { calls } = stubServer(t, () => ({ status: 200, json: { reports: [] } }))
+  const { ctx } = ctxWith()
+  ctx.config.query.remotes.prod.url = 'https://hyp.internal?personal=members&keep=1'
+  assert.equal(await runReportList(['--kind', 'usage-review'], ctx), 0)
+  assert.equal(calls[0].url.search, '?keep=1&kind=usage-review')
+})
+
 /* ---------- list --recommendations / --status ---------- */
 
 /** The flat listing the server's `_recommendations` route answers with. */

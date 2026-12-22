@@ -746,6 +746,8 @@ async function listFromRemote(params, ctx, cmd) {
   const resolved = resolveReportsTarget(params, ctx, cmd)
   if ('error' in resolved) return failRemote(resolved.error, 2)
   const url = new URL(flat ? `${resolved.endpoint}/_recommendations` : resolved.endpoint)
+  // A remote's configured URL keeps its query. This filter would list other members' reports, which `readersNotice` would call the caller's own.
+  url.searchParams.delete('personal')
   // Same reason `--json` below reads the gate: `valueFlag()` drops a value
   // whose first character is `-`, so `--limit -5` used to list with the
   // server's default and exit 0 instead of refusing the token.
