@@ -66,8 +66,8 @@ Slack is connected. An admin can turn each channel on or off per row.
 - **Recommendation applied** is on by default and posts to Slack only.
 - Members who set their own email switches keep them. See
   [Notifications](../NOTIFICATIONS.md#turn-your-own-email-on-or-off).
-- Admin alerts (new host, host stopped reporting, usage spike) stay email
-  only.
+- Admin alerts (new collector, collector stopped reporting, usage spike) stay
+  email only.
 
 ## Test, replace, or remove
 
