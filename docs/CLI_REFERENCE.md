@@ -576,9 +576,9 @@ saved reports (/Users/me/.hyp/reports):
 An empty remote list
 succeeds. After its title, a report says who it is for, in the dashboard's
 words: `For the team`, `For admins`, `For you and your admins`, or `Only you`.
-A remote that does not say adds nothing. A report the server recorded as
-incomplete ends its line with a notice:
-`incomplete:` and then `N of M slices analyzed` when the survey
+A report with no title shows `(no title)` there. A remote that does not say
+adds nothing. A report the server recorded as incomplete ends its line with a
+notice: `incomplete:` and then `N of M slices analyzed` when the survey
 analyzed fewer slices than it found, `N days not inventoried` for days it
 could not list, and `generation cut short` when generation stopped early,
 joined by `;`. A complete report, or one the server recorded nothing about,

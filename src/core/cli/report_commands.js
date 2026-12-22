@@ -814,8 +814,10 @@ async function listFromRemote(params, ctx, cmd) {
     ctx.stdout.write("no reports published - publish one with 'hyp report publish <file-or-dir> --kind <kind> --period <period>'\n")
   }
   for (const r of reports) {
-    const title = typeof r.title === 'string' && r.title ? `\t${esc(r.title)}` : ''
-    ctx.stdout.write(`  ${esc(r.publishedAt)}\t${esc(r.kind)}/${esc(r.period)}\t${esc(r.id)}\t${esc(r.bytes)} bytes${title}${readersNotice(r)}${coverageNotice(r)}\n`)
+    const readers = readersNotice(r)
+    // The placeholder keeps the readers cell from reading as the title.
+    const title = typeof r.title === 'string' && r.title ? `\t${esc(r.title)}` : readers && '\t(no title)'
+    ctx.stdout.write(`  ${esc(r.publishedAt)}\t${esc(r.kind)}/${esc(r.period)}\t${esc(r.id)}\t${esc(r.bytes)} bytes${title}${readers}${coverageNotice(r)}\n`)
     // The server mints one id per `recommendation-<slug>` page and lists them
     // on the record, in page order, so a report's recommendations read
     // beneath it without fetching the report; the id is the token a caller
