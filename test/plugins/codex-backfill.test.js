@@ -2375,6 +2375,32 @@ test('Codex sees a commit before an existing writer publishes its cursor', async
   assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
 })
 
+for (const parent of ['source=plugin', 'client=codex']) {
+  test(`Codex sees a new date under ${parent} during replay`, async t => {
+    const env = await stageEnv()
+    t.after(env.cleanup)
+    const { storage, columns } = await storedParts(env.homeDir)
+    const { ctx } = runContext()
+    ctx.storage = storage
+    const append = (/** @type {string} */ date, /** @type {string} */ id) =>
+      storage.appendRowsToPartition(DATASET_NAME, [parent, 'date=' + date], columns, [
+        { client_name: 'codex', session_id: 'root', part_id: id + '#0', message_id: id },
+      ])
+    if (parent === 'client=codex') await fs.mkdir(storage.cacheTablePath(DATASET_NAME, [parent]))
+    else await append('2026-05-25', 'old')
+    const source = () => batches(['added', 'fresh'])
+    const m = aiGatewayBackfillMaterializer()
+    const runToken = {}
+    const rows = []
+    for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+      if (item.type === 'event') continue
+      if (value(item).messages[0].message_id === 'added') await append('2026-05-26', 'added')
+      rows.push(...await m.materialize(item, { ...ctx, runToken }))
+    }
+    assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+  })
+}
+
 test('a same-count replacement during Codex replay cannot hide a missing row or add a duplicate', async t => {
   const env = await stageEnv()
   t.after(env.cleanup)

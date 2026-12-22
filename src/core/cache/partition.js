@@ -656,7 +656,16 @@ export async function discoverWatchedPartitions(storage, dataset) {
   const entries = await fsPromises.readdir(dir)
   if (entries.some(name => name.startsWith('.') && name.endsWith('.mutation-lock'))) return
   const parts = await storage.discoverCachePartitions({ datasets: [dataset] })
-  const paths = [dir, ...parts.map(part => path.join(part.path, CURSOR_FILE))]
+  // Nested guards sit below the watched directory. Even an empty client=
+  // folder can gain its first date= partition without changing the dataset stamp.
+  const unmatched = new Set(entries.filter(name => name.includes('=')))
+  const paths = [dir]
+  for (const part of parts) {
+    if (path.dirname(part.path) !== dir) return
+    unmatched.delete(path.basename(part.path))
+    paths.push(path.join(part.path, CURSOR_FILE))
+  }
+  if (unmatched.size) return
   const stamps = paths.map(file => file === dir ? initial : read(file))
   const current = () => paths.every((file, index) => {
     const now = read(file)
