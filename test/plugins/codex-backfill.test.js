@@ -13,7 +13,9 @@ import test from 'node:test'
 import {
   AI_GATEWAY_PROJECTED_EXCHANGE_KIND,
   DATASET_NAME,
+  PARTITION_LABEL,
   aiGatewayBackfillMaterializer,
+  aiGatewayTablePath,
   withIncomingPartChecks,
   withUsageColumns,
 } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
@@ -2235,7 +2237,12 @@ async function storedParts(cacheRoot, client = 'codex') {
 test('one committed read covers multiple Codex files and batches, and a warm sweep does none', async t => {
   const env = await stageEnv()
   t.after(env.cleanup)
-  const { storage } = await storedParts(env.homeDir)
+  const { storage, columns } = await storedParts(env.homeDir)
+  const table = aiGatewayTablePath(storage)
+  await storage.appendRows(table, columns, [
+    { client_name: 'codex', session_id: 'prior', part_id: 'old#0', message_id: 'old' },
+  ])
+  await storage.flushTable(table, { force: true })
   const { ctx, entries } = runContext()
   const read = storage.readRowsWhere
   assert.ok(read)
@@ -2375,7 +2382,7 @@ test('Codex sees a commit before an existing writer publishes its cursor', async
   assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
 })
 
-for (const parent of ['source=plugin', 'client=codex']) {
+for (const parent of ['source=plugin', 'client=codex', 'plugin', PARTITION_LABEL]) {
   test(`Codex sees a new date under ${parent} during replay`, async t => {
     const env = await stageEnv()
     t.after(env.cleanup)
@@ -2386,8 +2393,9 @@ for (const parent of ['source=plugin', 'client=codex']) {
       storage.appendRowsToPartition(DATASET_NAME, [parent, 'date=' + date], columns, [
         { client_name: 'codex', session_id: 'root', part_id: id + '#0', message_id: id },
       ])
-    if (parent === 'client=codex') await fs.mkdir(storage.cacheTablePath(DATASET_NAME, [parent]))
-    else await append('2026-05-25', 'old')
+    if (parent === 'source=plugin') await append('2026-05-25', 'old')
+    else if (parent === PARTITION_LABEL) await fs.mkdir(path.join(aiGatewayTablePath(storage), '_hypaware_spool'), { recursive: true })
+    else await fs.mkdir(storage.cacheTablePath(DATASET_NAME, [parent]))
     const source = () => batches(['added', 'fresh'])
     const m = aiGatewayBackfillMaterializer()
     const runToken = {}

@@ -653,26 +653,30 @@ export async function discoverWatchedPartitions(storage, dataset) {
   }
   const initial = read(dir)
   if (!initial) return
-  let unmatched = 0
-  for (const name of await fsPromises.readdir(dir)) {
+  const stamps = [{ file: dir, prior: initial }]
+  for (const entry of await fsPromises.readdir(dir, { withFileTypes: true })) {
+    const { name } = entry
     if (name.startsWith('.') && name.endsWith('.mutation-lock')) return
-    if (name.includes('=')) unmatched++
+    if (!entry.isDirectory()) continue
+    const child = path.join(dir, name)
+    const file = path.join(child, CURSOR_FILE)
+    const prior = read(file)
+    if (prior) {
+      stamps.push({ file, prior })
+      continue
+    }
+    // A flush leaves a spool-only folder. Stamp it before listing so a first
+    // nested commit invalidates the preview even if the dataset stays unchanged.
+    const parent = read(child)
+    const contents = await fsPromises.readdir(child)
+    if (!parent || contents.length !== 1 || contents[0] !== SPOOL_DIR) return
+    stamps.push({ file: child, prior: parent })
   }
   const parts = await storage.discoverCachePartitions({ datasets: [dataset] })
-  // Discovery visits each direct child once. The dataset stamp catches renames.
-  // An unmatched client= folder can gain a date= partition below the watch.
-  const paths = [dir]
-  for (const part of parts) {
-    if (path.dirname(part.path) !== dir) return
-    if (path.basename(part.path).includes('=')) unmatched--
-    paths.push(path.join(part.path, CURSOR_FILE))
-  }
-  if (unmatched !== 0) return
-  const stamps = paths.map(file => file === dir ? initial : read(file))
-  const current = () => paths.every((file, index) => {
+  if (parts.some(part => path.dirname(part.path) !== dir)) return
+  const current = () => stamps.every(({ file, prior }) => {
     const now = read(file)
-    const prior = stamps[index]
-    return !!now && !!prior && now.ino === prior.ino && now.ctimeNs === prior.ctimeNs
+    return !!now && now.ino === prior.ino && now.ctimeNs === prior.ctimeNs
   })
   return { parts, current }
 }
