@@ -66,8 +66,8 @@ in the organization.
   or off. **New reports** covers the organization's first report too.
   It's on by default. Members who set their own report email keep their
   choice.
-- **Admin alerts:** turn **New host**, **Host stopped reporting** and **Usage
-  spike** on or off for every admin. They're on by default.
+- **Admin alerts:** turn **New collector**, **Collector stopped reporting** and
+  **Usage spike** on or off for every admin. They're on by default.
 
 ### With Slack connected
 
