@@ -2,6 +2,9 @@
 
 import assert from 'node:assert/strict'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
+import { appendRowsToTable } from '../../src/core/cache/iceberg/store.js'
+import { claimPartitionMutation } from '../../src/core/cache/partition.js'
+import { createQueryStorageService } from '../../src/core/cache/storage.js'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,7 +13,10 @@ import test from 'node:test'
 import {
   AI_GATEWAY_PROJECTED_EXCHANGE_KIND,
   DATASET_NAME,
+  PARTITION_LABEL,
   aiGatewayBackfillMaterializer,
+  aiGatewayTablePath,
+  withIncomingPartChecks,
   withUsageColumns,
 } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
 import { createCodexBackfillProvider } from '../../hypaware-core/plugins-workspace/codex/src/backfill.js'
@@ -2209,6 +2215,239 @@ test('streamed rollout batches preserve usage, indices, and tool links across ba
     assert.equal(rows.at(-1)?.tool_call_id, rows[100].tool_call_id)
     assert.equal(entries.at(-1).fields.sessions_projected, 1)
   } finally { await env.cleanup() }
+})
+
+/** @param {string} cacheRoot */
+async function storedParts(cacheRoot, client = 'codex') {
+  const storage = createQueryStorageService({ cacheRoot })
+  const scope = { where: { client_name: client, session_id: 'root' }, key: 'part_id' }
+  const columns = ['client_name', 'session_id', 'part_id', 'message_id'].map(name => ({
+    name, type: /** @type {const} */ ('STRING'), nullable: false,
+  }))
+  const replace = async (/** @type {string[]} */ ids) => {
+    assert.ok(storage.reconcileRows)
+    await storage.reconcileRows(DATASET_NAME, columns,
+      ids.map(id => ({ ...scope.where, part_id: id + '#0', message_id: id })), scope)
+  }
+  await replace(['m0', 'm129'])
+  return { storage, replace, columns }
+}
+
+// @ref LLP 0651#incoming [tests]: the preview cannot advance fingerprints or skip a batch's chain
+test('one committed read covers multiple Codex files and batches, and a warm sweep does none', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, columns } = await storedParts(env.homeDir)
+  const table = aiGatewayTablePath(storage)
+  await storage.appendRows(table, columns, [
+    { client_name: 'codex', session_id: 'prior', part_id: 'old#0', message_id: 'old' },
+  ])
+  await storage.flushTable(table, { force: true })
+  await fs.mkdir(storage.cacheTablePath(DATASET_NAME, ['.retired', 'proxy_messages_v4']), { recursive: true })
+  const { ctx, entries } = runContext()
+  const read = storage.readRowsWhere
+  assert.ok(read)
+  let reads = 0
+  ctx.storage = {
+    ...storage,
+    async *readRowsWhere(...args) {
+      reads++
+      yield* read(...args)
+    },
+  }
+  ctx.sweep = true
+  const provider = createCodexBackfillProvider({ homeDir: env.homeDir, config: { capture_mode: 'gateway' } })
+  const items = Array.from({ length: 260 }, (_, i) => ({
+    payload: { type: 'message', role: 'user', id: 'm' + i, content: 'text' },
+  }))
+  await writeModernRollout(env, 'rollout-a.jsonl', { meta: { id: 'root' }, items })
+  await writeModernRollout(env, 'rollout-b.jsonl', { meta: { id: 'other' }, items: items.slice(0, 2) })
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of provider.run(ctx)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.equal(reads, 1)
+  assert.equal(rows.length, 259)
+  assert.deepEqual(rows[0].previous_message_id, ['m0'])
+  assert.equal(rows.at(-1)?.session_id, 'other')
+  assert.equal(rows.at(-1)?.message_id, 'm0')
+  assert.equal(entries.filter(e => e.message === 'codex.backfill.scan_complete').length, 1)
+  assert.equal((await collect(provider.run(ctx))).items.length, 0)
+  assert.equal(reads, 1)
+})
+
+/** @param {string[]} ids */
+async function* batches(ids) {
+  for (const [index, id] of ids.entries()) {
+    yield {
+      dataset: DATASET_NAME, kind: AI_GATEWAY_PROJECTED_EXCHANGE_KIND,
+      value: { provider: 'openai', client_name: 'codex', session_id: 'root',
+        messages: [{ role: 'user', message_id: id, message_index: index, content: 'text' }] },
+    }
+  }
+}
+
+test('a wide import scans once and matches each incoming part in its own session', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  let scans = 0
+  let probes = 0
+  ctx.storage = {
+    ...storage,
+    async *readRows(...args) {
+      scans++
+      yield* storage.readRows(...args)
+    },
+    async *readRowsWhere(...args) {
+      probes++
+      assert.ok(storage.readRowsWhere)
+      yield* storage.readRowsWhere(...args)
+    },
+  }
+  async function* source() {
+    yield* batches(['m0'])
+    for (const item of Array.from({ length: 201 }, (_, i) => i)) {
+      for await (const batch of batches(['m' + item])) {
+        batch.value.session_id = 's' + item
+        yield batch
+      }
+    }
+  }
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.equal(rows.length, 201)
+  assert.equal(rows[0].session_id, 's0')
+  assert.equal(scans, 1)
+  assert.equal(probes, 0)
+})
+
+test('Codex sees a first source commit during partition discovery', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, replace } = await storedParts(env.homeDir, 'claude')
+  await replace(['other'])
+  const { ctx } = runContext()
+  let first = true
+  ctx.storage = {
+    ...storage,
+    async discoverCachePartitions(scope) {
+      const parts = await storage.discoverCachePartitions(scope)
+      if (first) {
+        first = false
+        await storedParts(env.homeDir)
+      }
+      return parts
+    },
+  }
+  const source = () => batches(['m0', 'fresh'])
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+})
+
+test('Codex sees a commit before an existing writer publishes its cursor', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, columns } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  ctx.storage = storage
+  const [part] = await storage.discoverCachePartitions()
+  const release = claimPartitionMutation(part.path)
+  const source = () => batches(['added', 'fresh'])
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  try {
+    for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+      if (item.type === 'event') continue
+      if (value(item).messages[0].message_id === 'added') {
+        await appendRowsToTable(path.join(part.path, 'table'), columns, [
+          { client_name: 'codex', session_id: 'root', part_id: 'added#0', message_id: 'added' },
+        ])
+      }
+      rows.push(...await m.materialize(item, { ...ctx, runToken }))
+    }
+  } finally { release() }
+  assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+})
+
+for (const parent of ['source=plugin', 'client=codex', 'plugin', PARTITION_LABEL]) {
+  test(`Codex sees a new date under ${parent} during replay`, async t => {
+    const env = await stageEnv()
+    t.after(env.cleanup)
+    const { storage, columns } = await storedParts(env.homeDir)
+    const { ctx } = runContext()
+    ctx.storage = storage
+    const append = (/** @type {string} */ date, /** @type {string} */ id) =>
+      storage.appendRowsToPartition(DATASET_NAME, [parent, 'date=' + date], columns, [
+        { client_name: 'codex', session_id: 'root', part_id: id + '#0', message_id: id },
+      ])
+    if (parent === 'source=plugin') await append('2026-05-25', 'old')
+    else if (parent === PARTITION_LABEL) await fs.mkdir(path.join(aiGatewayTablePath(storage), '_hypaware_spool'), { recursive: true })
+    else await fs.mkdir(storage.cacheTablePath(DATASET_NAME, [parent]))
+    const source = () => batches(['added', 'fresh'])
+    const m = aiGatewayBackfillMaterializer()
+    const runToken = {}
+    const rows = []
+    for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+      if (item.type === 'event') continue
+      if (value(item).messages[0].message_id === 'added') await append('2026-05-26', 'added')
+      rows.push(...await m.materialize(item, { ...ctx, runToken }))
+    }
+    assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+  })
+}
+
+test('a same-count replacement during Codex replay cannot hide a missing row or add a duplicate', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, replace } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  ctx.storage = storage
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  const source = () => batches(['m0', 'm129', 'added'])
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type === 'event') continue
+    if (value(item).messages[0].message_id === 'm129') await replace(['m0', 'added'])
+    rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.deepEqual(rows.map(row => row.message_id), ['m129'])
+})
+
+test('the incoming ID byte limit starts another pass, and unplanned IDs still probe storage', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage } = await storedParts(env.homeDir)
+  const { ctx, entries } = runContext()
+  ctx.storage = storage
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const long = 'a'.repeat(1024 * 1024)
+  const preview = () => batches(Array(17).fill(long))
+  const source = batches(['m0', ...Array(15).fill(long), 'm129'])
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source, preview)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  const checks = entries.filter(e => e.message === 'backfill.incoming_checked')
+  assert.deepEqual(checks.map(e => e.fields.batches), [15, 2])
+  assert.ok(checks.every(e => e.fields.candidate_bytes <= 16 * 1024 * 1024))
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].message_id, long)
 })
 
 // @ref LLP 0583#failures [tests]: a budget failure cannot masquerade as a successful empty scan

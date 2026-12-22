@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-import { discoverCachePartitions } from '../../../../src/core/cache/partition.js'
+import { discoverCachePartitions, discoverWatchedPartitions } from '../../../../src/core/cache/partition.js'
 import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { scanColumnOrNulls } from '../../../../src/core/query/scan-column.js'
 import { alignRows, canPushWhere, emptySource, unionSources, whereColumns } from '../../../../src/core/query/union-source.js'
@@ -13,7 +13,7 @@ import { deriveIsUserInput, withIsUserInput } from './is_user_input.js'
 import { Attr, getLogger } from '../../../../src/core/observability/index.js'
 
 /**
- * @import { AiGatewayProjectedExchange, AiGatewaySettlementEnricher, BackfillItem, BackfillMaterializeContext, BackfillMaterializerContribution, CachePartitionMeta, ColumnSpec, DatasetColumnBackfill, DatasetColumnBackfillPass, DatasetDataSourceContext, DatasetDiscoveryContext, DatasetRefreshResult, DatasetRegistration, DatasetResettlePairs, DatasetSettleContext, QueryPartition, QueryStorageService, ScannableDataSource } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, AiGatewaySettlementEnricher, BackfillEvent, BackfillItem, BackfillRunContext, BackfillMaterializeContext, BackfillMaterializerContribution, CachePartitionMeta, ColumnSpec, DatasetColumnBackfill, DatasetColumnBackfillPass, DatasetDataSourceContext, DatasetDiscoveryContext, DatasetRefreshResult, DatasetRegistration, DatasetResettlePairs, DatasetSettleContext, QueryPartition, QueryStorageService, ScannableDataSource } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { ExtendedQueryStorageService } from '../../../../src/core/cache/types.js'
  * @import { ClaudeToolPairMerge, GatewayState } from './types.js'
  */
@@ -1322,16 +1322,150 @@ export function aiGatewayBackfillMaterializer() {
       })
       // @ref LLP 0449#reconciliation [implements]: a mutable snapshot must reach
       // storage whole, including old identities whose payload or position changed.
-      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : dedupe.skipExisting(rows, ctx)
+      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : dedupe.skipExisting(rows, ctx, item)
     },
   }
+}
+
+const MAX_INCOMING_KEYS = 200_000
+const MAX_INCOMING_BYTES = 16 * 1024 * 1024
+
+/**
+ * Only the item currently yielded to the runner can use its pass's answers.
+ * @type {WeakMap<BackfillItem, (storage: QueryStorageService) => ReadonlyMap<string, boolean> | undefined>}
+ * @ref LLP 0651#incoming [implements]: a preview never replaces the authoritative item or its write path
+ */
+const checkedParts = new WeakMap()
+
+/**
+ * Read ahead on a separate, side-effect-free iterator. The real iterator
+ * still owns progress, privacy checks, write failures and fingerprints.
+ * @param {BackfillRunContext} ctx
+ * @param {AsyncIterable<BackfillItem | BackfillEvent>} source
+ * @param {() => AsyncIterable<BackfillItem | BackfillEvent>} preview
+ */
+export async function* withIncomingPartChecks(ctx, source, preview) {
+  const { storage } = ctx
+  if (ctx.dryRun || !canScanExistingRows(storage) || typeof storage.readRowsWhere !== 'function') {
+    yield* source
+    return
+  }
+  const passes = incomingPartPasses(ctx, preview)
+  let remaining = 0
+  let pass
+  try {
+    for await (const item of source) {
+      if (item.type === 'event') {
+        yield item
+        continue
+      }
+      if (!remaining) {
+        try {
+          const next = await passes.next()
+          pass = next.value
+          remaining = pass?.batches ?? Infinity
+        } catch {
+          // A failed preview must never skip a row or prevent healthy files
+          // from importing. The authoritative reader reports file errors.
+          ctx.log.warn('backfill.preview_failed', { status: 'fallback', component: 'backfill' })
+          pass = undefined
+          remaining = Infinity
+        }
+      }
+      remaining--
+      const id = stringValue(item.value.session_id)
+      const checked = id && pass?.groups.get(id)
+      const current = pass?.current
+      if (checked && current) checkedParts.set(item, target => target === storage && current() ? checked : undefined)
+      try { yield item } finally { checkedParts.delete(item) }
+    }
+  } finally {
+    await passes.return()
+  }
+}
+
+/**
+ * Count keys and UTF-8 bytes independently. A single batch outside the
+ * budget still uses the ordinary bounded batch lookup.
+ * @param {BackfillRunContext} ctx
+ * @param {() => AsyncIterable<BackfillItem | BackfillEvent>} preview
+ */
+async function* incomingPartPasses(ctx, preview) {
+  const { storage } = ctx
+  const discover = () => discoverWatchedPartitions(storage, DATASET_NAME)
+  let snapshot = await discover()
+  if (!snapshot?.parts.some(p => p.rowCount !== 0)) return
+  /** @type {Map<string, Map<string, boolean>>} */
+  const groups = new Map()
+  let count = 0
+  let bytes = 0
+  let batches = 0
+  const check = async () => {
+    if (snapshot && !snapshot.current()) snapshot = await discover()
+    if (!snapshot || !groups.size) return { groups, batches, current: () => false }
+    const { parts, current } = snapshot
+    const sessions = [...groups.keys()]
+    const columns = ['session_id', 'part_id', 'message_id', 'part_index']
+    for (const part of parts) {
+      if (part.rowCount === 0) continue
+      const rows = sessions.length <= MAX_SCOPED_SESSION_IDS && storage.readRowsWhere
+        ? storage.readRowsWhere(part.path, columns, { session_id: sessions })
+        : storage.readRows(part.path, columns)
+      for await (const row of rows) {
+        if (ctx.signal?.aborted) throw new Error('Backfill cancelled')
+        if (typeof row.session_id !== 'string') throw new Error('Stored row has no session id')
+        const keys = groups.get(row.session_id)
+        if (!keys) continue
+        const key = partIdKey(row)
+        if (key && keys.has(key)) keys.set(key, true)
+      }
+    }
+    ctx.log.info('backfill.incoming_checked', {
+      component: 'backfill', status: 'ok', batches, candidate_count: count, candidate_bytes: bytes,
+    })
+    return { groups, batches, current }
+  }
+
+  for await (const item of preview()) {
+    if (item.type === 'event') continue
+    const exchange = asProjectedExchange(item.value)
+    if (!exchange) return
+    // Part identity is independent of the previous-message chain. Project
+    // one batch at a time without retaining a second conversation state.
+    const keys = partIdKeys(aiGatewayRowsFromProjectedExchange(exchange))
+    const id = exchange.session_id
+    let size = Buffer.byteLength(id)
+    for (const key of keys) size += Buffer.byteLength(key)
+    if (batches && (count + keys.size > MAX_INCOMING_KEYS || bytes + size > MAX_INCOMING_BYTES)) {
+      yield await check()
+      groups.clear()
+      count = 0
+      bytes = 0
+      batches = 0
+      snapshot = await discover()
+      if (!snapshot) return
+    }
+    if (size > MAX_INCOMING_BYTES || keys.size > MAX_INCOMING_KEYS) {
+      yield { groups, batches: 1, current: () => false }
+      continue
+    }
+    if (keys.size) {
+      const group = groups.get(id) ?? new Map()
+      groups.set(id, group)
+      for (const key of keys) group.set(key, false)
+    }
+    batches++
+    count += keys.size
+    bytes += size
+  }
+  if (batches && !ctx.signal?.aborted) yield await check()
 }
 
 /**
  * Build the per-run pre-write dedupe used by the backfill materializer.
  *
- * Every item probes the committed partitions only for its own candidate part
- * ids and session ids. Emitted keys are also folded into an in-run set so a
+ * Items probe committed partitions for candidate keys that were not
+ * checked together. Emitted keys are also folded into an in-run set so a
  * re-yielded item is skipped before it reaches the writer. That set and the
  * spool snapshot below are both keyed by the runner's opaque token in a
  * WeakMap, not by a process-wide current run id, so concurrent callers cannot
@@ -1348,7 +1482,7 @@ export function aiGatewayBackfillMaterializer() {
  * The spool scan is BACKFILL-ONLY (see scanSpooledPartIds); the flush-time
  * settle path must never fold spool rows into its seen-set.
  *
- * @returns {{ skipExisting(rows: Record<string, unknown>[], ctx: BackfillMaterializeContext | undefined): Promise<Record<string, unknown>[]> }}
+ * @returns {{ skipExisting(rows: Record<string, unknown>[], ctx: BackfillMaterializeContext | undefined, item: BackfillItem): Promise<Record<string, unknown>[]> }}
  */
 function createBackfillDedupe() {
   /** @type {WeakMap<object, { seen: Set<string>, spooled: Set<string> | undefined }>} */
@@ -1360,7 +1494,7 @@ function createBackfillDedupe() {
   let legacyMemo
 
   return {
-    async skipExisting(rows, ctx) {
+    async skipExisting(rows, ctx, item) {
       const storage = ctx?.storage
       // Feature-detect the committed-partition read surface. A bare
       // storage stub (unit tests that only assert row shape) has neither
@@ -1380,7 +1514,10 @@ function createBackfillDedupe() {
       }
       const spooled = state.spooled
       const seen = state.seen
-      const stored = await scanExistingPartIds(storage, partIdKeys(rows), batchSessionIds(rows))
+      // Rollouts may change between passes. Check any new keys normally.
+      const checked = checkedParts.get(item)?.(storage)
+      const unplanned = partIdKeys(rows, checked)
+      const stored = unplanned.size ? await scanExistingPartIds(storage, unplanned, batchSessionIds(rows)) : undefined
 
       /** @type {Record<string, unknown>[]} */
       const fresh = []
@@ -1391,7 +1528,7 @@ function createBackfillDedupe() {
           fresh.push(row)
           continue
         }
-        if (stored.has(key) || spooled.has(key) || seen.has(key)) continue
+        if (checked?.get(key) || stored?.has(key) || spooled.has(key) || seen.has(key)) continue
         seen.add(key)
         fresh.push(row)
       }
@@ -1402,13 +1539,14 @@ function createBackfillDedupe() {
 
 /**
  * @param {Record<string, unknown>[]} rows
+ * @param {ReadonlyMap<string, boolean>} [checked]
  * @returns {Set<string>}
  */
-function partIdKeys(rows) {
+function partIdKeys(rows, checked) {
   const keys = new Set()
   for (const row of rows) {
     const key = partIdKey(row)
-    if (key !== undefined) keys.add(key)
+    if (key !== undefined && !checked?.has(key)) keys.add(key)
   }
   return keys
 }

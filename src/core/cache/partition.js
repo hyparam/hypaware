@@ -14,7 +14,7 @@ import { appendRowsToTable, tableExists as icebergTableExists } from './iceberg/
 import { cacheTablePath, datasetsRoot, isConfirmedSymlink } from './paths.js'
 
 /**
- * @import { ColumnSpec, QueryScope } from '../../../hypaware-plugin-kernel-types.js'
+ * @import { ColumnSpec, QueryScope, QueryStorageService } from '../../../hypaware-plugin-kernel-types.js'
  * @import { CachePartitioningDeclaration, CachePartitionMeta, PartitionCursor } from '../../../src/core/cache/types.js'
  * @import { Dirent } from 'node:fs'
  */
@@ -636,6 +636,49 @@ function reportEscapingTableDir(partitionDir, tableDir) {
  */
 export async function writeCursor(partitionDir, cursor) {
   await atomicWriteJson(path.join(partitionDir, CURSOR_FILE), cursor)
+}
+
+/**
+ * Stamp the dataset before discovery so a new source cannot land between
+ * enumeration and the stamp. A writer already holding a sibling guard can
+ * commit to Iceberg before either the directory or cursor changes again.
+ * @ref LLP 0417#cache-mutation-guard [constrained-by]: only reuse a scan that started without a writer
+ * @param {QueryStorageService} storage
+ * @param {string} dataset
+ */
+export async function discoverWatchedPartitions(storage, dataset) {
+  const dir = path.join(datasetsRoot(storage.cacheRoot), dataset)
+  const read = (/** @type {string} */ file) => {
+    try { return fs.statSync(file, { bigint: true, throwIfNoEntry: false }) } catch { return undefined }
+  }
+  const initial = read(dir)
+  if (!initial) return
+  const stamps = [{ file: dir, prior: initial }]
+  for (const entry of await fsPromises.readdir(dir, { withFileTypes: true })) {
+    const { name } = entry
+    if (name.startsWith('.') && name.endsWith('.mutation-lock')) return
+    if (!entry.isDirectory() || name === RETIRED_DIR) continue
+    const child = path.join(dir, name)
+    const file = path.join(child, CURSOR_FILE)
+    const prior = read(file)
+    if (prior) {
+      stamps.push({ file, prior })
+      continue
+    }
+    // A flush leaves a spool-only folder. Stamp it before listing so a first
+    // nested commit invalidates the preview even if the dataset stays unchanged.
+    const parent = read(child)
+    const contents = await fsPromises.readdir(child)
+    if (!parent || contents.length !== 1 || contents[0] !== SPOOL_DIR) return
+    stamps.push({ file: child, prior: parent })
+  }
+  const parts = await storage.discoverCachePartitions({ datasets: [dataset] })
+  if (parts.some(part => path.dirname(part.path) !== dir)) return
+  const current = () => stamps.every(({ file, prior }) => {
+    const now = read(file)
+    return !!now && now.ino === prior.ino && now.ctimeNs === prior.ctimeNs
+  })
+  return { parts, current }
 }
 
 /**
