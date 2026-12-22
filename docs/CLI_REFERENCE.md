@@ -574,8 +574,11 @@ saved reports (/Users/me/.hyp/reports):
 ```
 
 An empty remote list
-succeeds. A report the server recorded as incomplete ends its line with a
-notice: `incomplete:` and then `N of M slices analyzed` when the survey
+succeeds. After its title, a report says who it is for, in the dashboard's
+words: `For the team`, `For admins`, `For you and your admins`, or `Only you`.
+A remote that does not say adds nothing. A report the server recorded as
+incomplete ends its line with a notice:
+`incomplete:` and then `N of M slices analyzed` when the survey
 analyzed fewer slices than it found, `N days not inventoried` for days it
 could not list, and `generation cut short` when generation stopped early,
 joined by `;`. A complete report, or one the server recorded nothing about,
@@ -590,10 +593,12 @@ none, shows no label: a missing status does not say the recommendation is
 open. The page is the artifact path
 `hyp report get` takes. A remote that does not read the page's opening at
 publish, or a report published before it did, lists the id and page alone.
-`--json` prints the records whole, `recommendations` included.
+`--json` prints the records whole, `recommendations` included, with who a
+report is for as the remote's `readers`: `team`, `admins`, `person`, or
+`person_before`.
 
 ```text
-  2026-08-24T09:00:00.000Z	usage-review/2026-W34	REPORT_ID	48213 bytes	Usage review	incomplete: 3 of 5 slices analyzed
+  2026-08-24T09:00:00.000Z	usage-review/2026-W34	REPORT_ID	48213 bytes	Usage review	For the team	incomplete: 3 of 5 slices analyzed
       hyprec-0123456789abcdef	[applied]	recommendation-batch-the-retries	Batch the retries
           Every retry is its own call, 506 times a month. One queue fixes it.
       hyprec-fedcba9876543210	recommendation-tenant-check

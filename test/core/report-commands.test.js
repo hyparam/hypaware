@@ -547,6 +547,41 @@ test('list marks incomplete coverage, blind days and truncation on the report li
   assert.equal(json.out.join(''), JSON.stringify(reports, null, 2) + '\n')
 })
 
+// The words are the dashboard's badges (server LLP 0759). An older server
+// sends no `readers`, and nothing is guessed for it.
+test('list says who each report is for, from the server\'s readers field only', async (t) => {
+  const base = { kind: 'usage-review', period: '2026-W29', bytes: 1, publishedAt: 'T' }
+  const reports = [
+    { ...base, id: 'r-team', title: 'A', readers: 'team', can_delete: false },
+    { ...base, id: 'r-admins', title: 'B', readers: 'admins' },
+    { ...base, id: 'r-own', title: 'C', readers: 'person', private: true, owner: 'https://issuer.example#user-1' },
+    { ...base, id: 'r-before', title: 'D', readers: 'person_before', private: true, owner: 'https://issuer.example#user-1' },
+    { ...base, id: 'r-cut', readers: 'team', truncated: true },
+    { ...base, id: 'r-old', title: 'E', private: true, owner: 'https://issuer.example#user-1' },
+    { ...base, id: 'r-new', title: 'F', readers: 'a_later_mark' },
+    { ...base, id: 'r-bad', title: 'G', readers: { team: true } },
+  ]
+  const { calls } = stubServer(t, () => ({ status: 200, json: { reports } }))
+  const { ctx, out } = ctxWith()
+  assert.equal(await runReportList([], ctx), 0)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(out.join('').split('\n').filter(Boolean), [
+    '  T\tusage-review/2026-W29\tr-team\t1 bytes\tA\tFor the team',
+    '  T\tusage-review/2026-W29\tr-admins\t1 bytes\tB\tFor admins',
+    '  T\tusage-review/2026-W29\tr-own\t1 bytes\tC\tFor you and your admins',
+    '  T\tusage-review/2026-W29\tr-before\t1 bytes\tD\tOnly you',
+    '  T\tusage-review/2026-W29\tr-cut\t1 bytes\tFor the team\tincomplete: generation cut short',
+    '  T\tusage-review/2026-W29\tr-old\t1 bytes\tE',
+    '  T\tusage-review/2026-W29\tr-new\t1 bytes\tF',
+    '  T\tusage-review/2026-W29\tr-bad\t1 bytes\tG',
+  ])
+
+  // --json carries the server's own field, and adds none for an older server.
+  const json = ctxWith()
+  assert.equal(await runReportList(['--json'], json.ctx), 0)
+  assert.equal(json.out.join(''), JSON.stringify(reports, null, 2) + '\n')
+})
+
 // @ref LLP 0516#listing-status [tests]: both listings display only explicit server states
 for (const flat of [false, true]) {
   test(`list ${flat ? 'flat' : 'grouped'} omits unknown states and preserves explicit states`, async (t) => {
