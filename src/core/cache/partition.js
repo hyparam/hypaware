@@ -653,19 +653,21 @@ export async function discoverWatchedPartitions(storage, dataset) {
   }
   const initial = read(dir)
   if (!initial) return
-  const entries = await fsPromises.readdir(dir)
-  if (entries.some(name => name.startsWith('.') && name.endsWith('.mutation-lock'))) return
+  let unmatched = 0
+  for (const name of await fsPromises.readdir(dir)) {
+    if (name.startsWith('.') && name.endsWith('.mutation-lock')) return
+    if (name.includes('=')) unmatched++
+  }
   const parts = await storage.discoverCachePartitions({ datasets: [dataset] })
-  // Nested guards sit below the watched directory. Even an empty client=
-  // folder can gain its first date= partition without changing the dataset stamp.
-  const unmatched = new Set(entries.filter(name => name.includes('=')))
+  // Discovery visits each direct child once. The dataset stamp catches renames.
+  // An unmatched client= folder can gain a date= partition below the watch.
   const paths = [dir]
   for (const part of parts) {
     if (path.dirname(part.path) !== dir) return
-    unmatched.delete(path.basename(part.path))
+    if (path.basename(part.path).includes('=')) unmatched--
     paths.push(path.join(part.path, CURSOR_FILE))
   }
-  if (unmatched.size) return
+  if (unmatched !== 0) return
   const stamps = paths.map(file => file === dir ? initial : read(file))
   const current = () => paths.every((file, index) => {
     const now = read(file)
