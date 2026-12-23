@@ -1841,9 +1841,10 @@ export async function runRecommendationMark(argv, ctx) {
 
 /**
  * `hyp report delete <kind> <period> <id>`: tombstone a report and delete its
- * artifacts. Org-wide and unrecoverable (any publish-scope holder can delete
- * any of the org's reports), so it follows `hyp purge`'s confirmation
- * posture: prompt on a TTY, require `--yes` otherwise.
+ * artifacts. The server decides who may delete which report. It is gone for
+ * everyone who could open it and cannot be recovered, so this follows
+ * `hyp purge`'s confirmation posture: prompt on a TTY, require `--yes`
+ * otherwise.
  *
  * `hyp report delete <rec-id>`: delete a recommendation published on its
  * own, which a current server keeps with no report around it. The id is
