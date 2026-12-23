@@ -942,7 +942,7 @@ function buildCoreCommands(registry) {
         'With --scope query it mints a personal agent token instead. It acts as',
         'you and holds two permissions: read (query the org\'s recorded history)',
         'and report-publish (publish reports and recommendations, change a',
-        "recommendation's status, and delete any report in the org). It lasts",
+        "recommendation's status, and delete the reports you can delete). It lasts",
         "until it expires (the server's default unless --expires-days) or is revoked",
         "with 'hyp remote tokens revoke <jti>'. For headless agents and CI; at your",
         "own computer 'hyp mcp serve --remote' already uses your session.",

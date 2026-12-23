@@ -127,7 +127,7 @@ revoked. It can:
   and `/v1/query`);
 - mark a recommendation's status;
 - publish reports and standalone recommendations;
-- delete any report in your organization.
+- delete the reports you can delete.
 
 It cannot change configuration, record or upload sessions, generate or
 promote a report, manage the organization, or mint more tokens.
@@ -139,7 +139,7 @@ Auth tokens page:
   `/v1/mcp` refuses a token without it.
 - `report-publish`, **Publish and manage reports**: publishing reports and
   standalone recommendations, changing a recommendation's status, and
-  deleting any report in your organization. Marking through
+  deleting the reports you can delete. Marking through
   `set_recommendation_status` needs `read` as well.
 
 ### Personal or service token

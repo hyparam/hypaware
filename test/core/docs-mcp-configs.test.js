@@ -244,7 +244,7 @@ test('the page names the mint, the token\'s reach, and the mark tool as live', (
   assert.match(PAGE, /hyp remote mint --scope query --label /)
   assert.match(PAGE, /hyp remote tokens revoke <jti>/)
   assert.match(PAGE, /acts \*\*as you\*\*, the person who minted it/)
-  for (const can of ['mark a recommendation\'s status', 'publish reports', 'delete any report']) {
+  for (const can of ['mark a recommendation\'s status', 'publish reports', 'delete the reports you can delete']) {
     assert.ok(PAGE.includes(can), `token can: ${can}`)
   }
   // The mark tool is live on HypAware Cloud: the check names it and nothing calls it upcoming.
