@@ -934,6 +934,6 @@ test('destructive commands keep their exact warnings', async () => {
 
   const reportDelete = await run(['report', 'delete', '--help'])
   assert.equal(reportDelete.code, 0)
-  assert.ok(reportDelete.out.includes('Org-wide and permanent: the report disappears for every member.'))
+  assert.ok(reportDelete.out.includes('Permanent: the report disappears for everyone who can open it.'))
   assert.ok(reportDelete.out.includes('Prompts on a TTY; pass --yes to delete non-interactively.'))
 })

@@ -942,7 +942,7 @@ function buildCoreCommands(registry) {
         'With --scope query it mints a personal agent token instead. It acts as',
         'you and holds two permissions: read (query the org\'s recorded history)',
         'and report-publish (publish reports and recommendations, change a',
-        "recommendation's status, and delete any report in the org). It lasts",
+        "recommendation's status, and delete reports). It lasts",
         "until it expires (the server's default unless --expires-days) or is revoked",
         "with 'hyp remote tokens revoke <jti>'. For headless agents and CI; at your",
         "own computer 'hyp mcp serve --remote' already uses your session.",
@@ -1211,7 +1211,7 @@ function buildCoreCommands(registry) {
       summary: "Delete a published report from the org's reports plane (destructive)",
       usage: coreUsage('report delete'),
       help: [
-        'Org-wide and permanent: the report disappears for every member.',
+        'Permanent: the report disappears for everyone who can open it.',
         'Prompts on a TTY; pass --yes to delete non-interactively.',
         "A recommendation published on its own is deleted with 'hyp recommendation",
         "delete <id>'.",

@@ -2371,7 +2371,7 @@ agent or CI job that queries and publishes as you. It holds two permissions
 until it expires or you revoke it: `read` (Query organization)
 reads your organization's recorded history, and `report-publish` (Publish and
 manage reports) publishes reports and recommendations, changes a
-recommendation's status, and deletes any report in your organization.
+recommendation's status, and deletes reports.
 `--label` names it, and `--expires-days` sets its lifetime; without it, the
 server's default applies. As with the CI token, only the token goes to
 standard output, and HypAware keeps no copy. At your own computer you don't
