@@ -1746,6 +1746,13 @@ hyp privacy ignore [path]
 Writes a shareable `.hypignore` file in an existing directory at the explicit
 path. With no path, uses
 the repository root, or the current directory when outside a repository.
+
+A `.hypignore` in your home directory stops recording and history imports for
+the projects under it. So when the target is your home directory, the command
+asks first on a terminal, and only an explicit yes writes the file. With no
+terminal it writes the file and prints a warning. To undo it, run
+`hyp privacy unignore` from your home directory.
+
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
 and `hyp privacy show [path]` to report without writing. The receipt names
 `hyp purge --ignored` to delete what was already recorded in ignored
