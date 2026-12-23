@@ -107,9 +107,9 @@ choose **Export** at the top of the report, then **Markdown ZIP**. The ZIP holds
 those pages and an `export.json` file with details such as the report's title,
 period, and recommendation ids. It does not include the recorded sessions behind
 the report, and links in it to the evidence behind the report may ask you to
-sign in to HypAware Cloud. The ZIP leaves out HTML files. For a report published
-as HTML, you get only the Markdown pages stored with it, such as its
-recommendations. If it has none, it cannot be exported.
+sign in to HypAware Cloud. A new report published as HTML has no **Export**
+button. An older one does, but its ZIP holds only the Markdown pages stored with
+it, without the HTML. If it has none, it cannot be exported.
 
 To see the recommendations your organization has not acted on yet:
 
