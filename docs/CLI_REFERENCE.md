@@ -556,10 +556,10 @@ hyp report list [--local] [--kind <kind>] [--period <period>] [--limit <n>] [--b
 
 Lists the newest reports you can open in the selected organization: the team's,
 your own personal ones, and, if you are an organization admin, any for admins.
-Other members' personal reports are never in this list. An admin can still open
-one marked for its member and the admins, with
-[`hyp report get`](#hyp-report-get) and its ID. After those come this
-host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
+Other members' personal reports are never in this list. An admin who knows the
+kind, period and ID of one marked for its member and the admins can still open
+it, with [`hyp report get <kind> <period> <id>`](#hyp-report-get). After those
+come this host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
 them) in their own section, newest first by `report.md` mtime, at most 100
 with the rest counted. A host with nothing saved prints no section.
 `--local` prints the saved section alone, with no remote read, and takes none
@@ -633,7 +633,8 @@ prints fetches that page without spelling out how it was published.
 hyp report get usage-review 2026-W34 REPORT_ID --output ./usage-review.html
 ```
 
-Replace `REPORT_ID` with the ID from `hyp report list`.
+For a report that `hyp report list` shows, replace `REPORT_ID` with the ID it
+prints.
 
 A recommendation's page is read by id with
 [`hyp recommendation get`](#hyp-recommendation-get).
@@ -654,9 +655,11 @@ Who can delete a report depends on who it is for, in the words of
 - `For the team`: the member who made or published it, and organization admins.
 - `For admins`: organization admins.
 - `For you and your admins`: the member it is for. An organization admin can
-  delete it only after that member has been removed from the organization, and
-  only while no invite and no email domain of the organization would let them
-  back in.
+  delete it only after that member was removed from the organization and has not
+  been added back or signed in again since. If an invite to the organization, or
+  a domain it claimed, still covers the email address they last signed in with,
+  an admin cannot delete it. Nor can an admin if the member was removed before
+  the server began to record removals.
 - `Only you`: the member it is for, and nobody else in the organization.
 
 ```sh
