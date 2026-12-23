@@ -554,7 +554,11 @@ hyp report publish hypaware-report-2026-08-01-to-2026-08-31 --kind usage-review 
 hyp report list [--local] [--kind <kind>] [--period <period>] [--limit <n>] [--before <publishedAt>] [--org <org>] [--json] [--remote <target>]
 ```
 
-Lists the newest reports visible to the selected organization, then this
+Lists the newest reports you can open in the selected organization: the team's,
+your own personal ones, and, if you are an organization admin, any for admins.
+Other members' personal reports are never in this list. An admin can still open
+one marked for its member and the admins, with
+[`hyp report get`](#hyp-report-get) and its ID. After those come this
 host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
 them) in their own section, newest first by `report.md` mtime, at most 100
 with the rest counted. A host with nothing saved prints no section.
@@ -641,8 +645,19 @@ hyp report delete <kind> <period> <id> [--yes] [--org <org>] [--remote <target>]
 ```
 
 **Warning:** This operation permanently deletes the report and its artifacts
-for every member of the organization. It prompts on a
-terminal. A non-interactive call without `--yes` refuses with exit code `2`.
+for everyone who can open it. It prompts on a terminal. A non-interactive call
+without `--yes` refuses with exit code `2`.
+
+Who can delete a report depends on who it is for, in the words of
+[`hyp report list`](#hyp-report-list):
+
+- `For the team`: the member who made or published it, and organization admins.
+- `For admins`: organization admins.
+- `For you and your admins`: the member it is for. An organization admin can
+  delete it only after that member has been removed from the organization, and
+  only while no invite and no email domain of the organization would let them
+  back in.
+- `Only you`: the member it is for, and nobody else in the organization.
 
 ```sh
 hyp report delete usage-review 2026-W34 REPORT_ID
