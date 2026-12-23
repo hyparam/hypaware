@@ -16,8 +16,9 @@ A host is any machine the collector runs on.
 gets an email. That includes reports HypAware Cloud generates and reports a
 member publishes from the CLI or their coding agent with
 [`hyp report publish`](REPORTS.md#publish-a-report). The organization's first
-report gets its own email. A report kept private to the member who made it is
-never announced, not even to that member.
+report gets its own email. A report kept private, to the member who made it or
+to that member and the organization's admins, is never announced, not even to
+them.
 
 **Recommendations.** When a recommendation is published on its own, outside a
 report, every member gets an email. That includes one a member publishes with
@@ -88,9 +89,9 @@ once an admin [connects Slack](integrations/slack.md).
 ## Questions
 
 **I published a report and nobody got an email.** Check that it's public: a
-private report is never announced. Then check **Org notifications**: an admin
-may have turned report email off, or Slack may be connected and getting the
-report instead.
+report marked **For you and your admins** or **Only you** is never announced.
+Then check **Org notifications**: an admin may have turned report email off, or
+Slack may be connected and getting the report instead.
 
 **I never get report emails.** Check **Your email** on the Notifications page.
 If it says the organization doesn't email reports, ask an admin, or turn report

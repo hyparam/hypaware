@@ -10,8 +10,8 @@ sees them where it already talks, without everyone needing the email.
 ## What gets posted
 
 - **New reports.** One post for each report published to the organization,
-  including its first. A report kept private to the member who made it is
-  never posted.
+  including its first. A report kept private, to the member who made it or to
+  that member and the organization's admins, is never posted.
 - **New recommendations.** One post for each recommendation published to the
   organization on its own, outside a report. A recommendation inside a report
   is counted in that report's post instead.
@@ -102,8 +102,9 @@ organization by default. If you don't see **Integrations** under
 **Configuration**, [contact us](https://hypaware.ai/contact).
 
 **A report was published and nothing posted.** Check that the report is
-public: a private report is never posted. Then check that **Slack** is on for
-**New reports** under **Org notifications**.
+public: a report marked **For you and your admins** or **Only you** is never
+posted. Then check that **Slack** is on for **New reports** under
+**Org notifications**.
 
 See also: [Notifications](../NOTIFICATIONS.md),
 [GitHub](github.md#link-github-to-your-organization), and the
