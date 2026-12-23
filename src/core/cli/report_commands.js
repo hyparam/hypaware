@@ -1901,7 +1901,7 @@ export async function runReportDelete(argv, ctx, cmd = 'report delete') {
     path = `_recommendations/${encodeURIComponent(recId)}`
   }
   if (confirm) {
-    const ok = await askYesNo(ctx, `Delete ${what} for the whole org? This cannot be undone. [y/N] `)
+    const ok = await askYesNo(ctx, `Delete ${what} for everyone who can open it? This cannot be undone. [y/N] `)
     if (!ok) {
       ctx.stdout.write('delete cancelled\n')
       return 0

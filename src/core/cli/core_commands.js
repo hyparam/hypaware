@@ -1211,7 +1211,7 @@ function buildCoreCommands(registry) {
       summary: "Delete a published report from the org's reports plane (destructive)",
       usage: coreUsage('report delete'),
       help: [
-        'Org-wide and permanent: the report disappears for every member.',
+        'Permanent: the report disappears for everyone who can open it.',
         'Prompts on a TTY; pass --yes to delete non-interactively.',
         "A recommendation published on its own is deleted with 'hyp recommendation",
         "delete <id>'.",
