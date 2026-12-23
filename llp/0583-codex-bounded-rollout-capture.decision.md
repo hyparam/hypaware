@@ -35,7 +35,7 @@ while reading. Session opt-outs and directory policy are checked before each
 batch is yielded.
 
 A line is limited to 16 MiB; metadata indexes to 100,000 entries and 8 MiB
-of turn identifiers. Exceeding a bound is an explicit retryable file failure,
+of turn identifiers and settings. Exceeding a bound is an explicit retryable file failure,
 never a silent skip. Legacy single-document JSON keeps a bounded 16 MiB
 fallback. Invalid/truncated JSONL records retain the existing tolerant policy.
 

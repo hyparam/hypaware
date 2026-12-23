@@ -789,6 +789,26 @@ async function* parseRolloutFile(filePath, window, ctx) {
     let turnId
     // Line of the open turn's `task_started`, until its first `turn_context`.
     let turnStart = -1
+    /** @type {string | undefined} */
+    let contextTurn
+    /** Retain a record per change, not every context or its prompt.
+     * @param {number} fromLine @param {string} [model] @param {string} [sandbox] */
+    const holdSettings = (fromLine, model, sandbox) => {
+      const prior = turnSettings.at(-1)
+      if (prior && prior.model === model && prior.sandbox === sandbox) return
+      turnBytes += Buffer.byteLength(model ?? '') + Buffer.byteLength(sandbox ?? '')
+      if (turnBytes > MAX_ROLLOUT_TURN_BYTES || turnSettings.length >= MAX_ROLLOUT_INDEX_ENTRIES) {
+        throw new Error('Codex rollout settings index exceeds limit')
+      }
+      turnSettings.push({ fromLine, model, sandbox })
+    }
+    // A turn without a context has unknown settings, never those of another turn.
+    // A manual import can read an open turn before its context. Its messages are
+    // kept without settings, and later imports skip them as already stored.
+    const closeTurnStart = () => {
+      if (turnStart >= 0) holdSettings(turnStart)
+      turnStart = -1
+    }
     for await (const line of rolloutLines(file, size, ctx.signal)) {
       const text = line.text.trim()
       if (!text) continue
@@ -834,17 +854,11 @@ async function* parseRolloutFile(filePath, window, ctx) {
       if (row.type === 'session_meta' && !metaPayload) metaPayload = payload
       if (row.type === 'turn_context') {
         if (!contextCwd) contextCwd = sessionMetaCwd(payload.cwd)
-        // Retain a record per change, not every context or its prompt. Codex
-        // writes a turn's first messages before its context, so the settings
-        // hold from the start of the turn.
-        const model = stringValue(payload.model)
-        const sandbox = sandboxLabel(payload)
-        const prior = turnSettings.at(-1)
-        if (!prior || prior.model !== model || prior.sandbox !== sandbox) {
-          if (turnSettings.length >= MAX_ROLLOUT_INDEX_ENTRIES) throw new Error('Codex rollout settings index exceeds limit')
-          const startsTurn = turnStart >= 0 && stringValue(payload.turn_id) === turnId
-          turnSettings.push({ fromLine: startsTurn ? turnStart : line.index, model, sandbox })
-        }
+        // Codex writes a turn's first messages before its context, so the
+        // settings hold from the start of the turn.
+        contextTurn = stringValue(payload.turn_id)
+        if (contextTurn && turnId && contextTurn !== turnId) closeTurnStart()
+        holdSettings(turnStart >= 0 ? turnStart : line.index, stringValue(payload.model), sandboxLabel(payload))
         turnStart = -1
       }
       if (row.type === 'response_item') {
@@ -861,17 +875,20 @@ async function* parseRolloutFile(filePath, window, ctx) {
       if (row.type === 'event_msg') {
         if (payload.type === 'task_started') {
           tracksLifecycle = true
+          closeTurnStart()
           turnId = stringValue(payload.turn_id)
-          turnStart = line.index
+          // A context written ahead of its turn's start already holds.
+          if (!turnId || turnId !== contextTurn) turnStart = line.index
         }
         if (codexUsageFromTokenCount(payload)) settledLine = line.index
         if (payload.type === 'task_complete' || payload.type === 'turn_aborted') {
           settledLine = line.index
           turnId = undefined
-          turnStart = -1
+          closeTurnStart()
         }
       }
     }
+    closeTurnStart()
     if (!sawRecord) {
       if (sawContent) throw new Error('Codex rollout has no readable JSON records')
       return

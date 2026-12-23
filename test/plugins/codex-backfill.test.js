@@ -691,12 +691,47 @@ test('a Codex 0.169+ permission profile fills permission_mode with a legacy sand
   }
 })
 
+/**
+ * Import one session of the given turns. Codex writes a turn's first messages
+ * before its `turn_context`, and a second context after a compaction.
+ *
+ * @param {Array<{ model?: string, context?: Record<string, unknown>, startId?: boolean, contextId?: boolean | string, contextFirst?: boolean, marked?: boolean, open?: boolean }>} turns
+ *   without `model` the turn has no context; `open` ends it before its context
+ *   would come; `marked: false` leaves out its start, first message and end
+ */
+async function projectTurns(turns) {
+  const env = await stageEnv()
+  try {
+    const items = turns.flatMap((turn, i) => {
+      const timestamp = `2026-05-25T20:0${i}:00.000Z`
+      const context = turn.model
+        ? [{ type: 'turn_context', timestamp, payload: { ...(turn.contextId === false ? {} : { turn_id: turn.contextId || `t-${i}` }), cwd: '/work/repo', model: turn.model, ...turn.context } }]
+        : []
+      const say = (/** @type {string} */ role, /** @type {string} */ text) =>
+        ({ timestamp, payload: { type: 'message', role, content: [{ type: 'input_text', text: `${i} ${text}` }] } })
+      const event = (/** @type {Record<string, unknown>} */ payload) => ({ type: 'event_msg', timestamp, payload })
+      const start = [event({ type: 'task_started', ...(turn.startId === false ? {} : { turn_id: `t-${i}` }) }), say('developer', 'before the context')]
+      if (turn.open) return start
+      if (turn.marked === false) return [...context, say('user', 'question'), say('assistant', 'answer')]
+      return [
+        ...(turn.contextFirst ? [...context, ...start] : [...start, ...context]), say('user', 'question'),
+        ...(turn.contextFirst ? [] : context), say('assistant', 'answer'),
+        event({ type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: i + 1 } } }),
+        event({ type: 'task_complete', turn_id: `t-${i}` }),
+      ]
+    })
+    await writeModernRollout(env, '2026/05/25/rollout-mixed.jsonl', { ...modernConversation('sess-mixed'), turns: [], items })
+    const collected = await collect(createCodexBackfillProvider({ homeDir: env.homeDir }).run(runContext().ctx))
+    assert.equal(collected.items.length, 1)
+    return { exchange: value(collected.items[0]), rows: await materialize(collected.items[0]) }
+  } finally {
+    await env.cleanup()
+  }
+}
+
 // A Codex session can change its model and its sandbox between turns (#3260).
-// Codex writes a turn's first messages before its `turn_context`, and a second
-// context in the same turn after a compaction.
 // @ref LLP 0026#consequences [tests]: mixed-model sessions stay accurate
 test('each message carries the model and the sandbox of its own turn', async () => {
-  /** @type {Array<{ model: string, context: Record<string, unknown>, sandbox: string | undefined }>} */
   const turns = [
     { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } }, sandbox: 'read-only' },
     { model: 'model-b', context: { permission_profile: { type: 'disabled' } }, sandbox: 'danger-full-access' },
@@ -705,33 +740,7 @@ test('each message carries the model and the sandbox of its own turn', async () 
     { model: 'model-b', context: { permission_profile: { type: 'managed' }, active_permission_profile: { id: 'my-team' } }, sandbox: undefined },
     { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } }, sandbox: 'read-only' },
   ]
-  /** @param {(typeof turns)[number][]} used */
-  const project = async (used) => {
-    const env = await stageEnv()
-    try {
-      const items = used.flatMap((turn, i) => {
-        const timestamp = `2026-05-25T20:0${i}:00.000Z`
-        const context = { type: 'turn_context', timestamp, payload: { turn_id: `t-${i}`, cwd: '/work/repo', model: turn.model, ...turn.context } }
-        const say = (/** @type {string} */ role, /** @type {string} */ text) =>
-          ({ timestamp, payload: { type: 'message', role, content: [{ type: 'input_text', text: `${i} ${text}` }] } })
-        const event = (/** @type {Record<string, unknown>} */ payload) => ({ type: 'event_msg', timestamp, payload })
-        return [
-          event({ type: 'task_started', turn_id: `t-${i}` }),
-          say('developer', 'before the context'), context, say('user', 'question'), context, say('assistant', 'answer'),
-          event({ type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: i + 1 } } }),
-          event({ type: 'task_complete', turn_id: `t-${i}` }),
-        ]
-      })
-      await writeModernRollout(env, '2026/05/25/rollout-mixed.jsonl', { ...modernConversation('sess-mixed'), turns: [], items })
-      const collected = await collect(createCodexBackfillProvider({ homeDir: env.homeDir }).run(runContext().ctx))
-      assert.equal(collected.items.length, 1)
-      return { exchange: value(collected.items[0]), rows: await materialize(collected.items[0]) }
-    } finally {
-      await env.cleanup()
-    }
-  }
-
-  const { exchange, rows } = await project(turns)
+  const { exchange, rows } = await projectTurns(turns)
   assert.equal(exchange.model, undefined)
   assert.equal(exchange.permission_mode, undefined)
   assert.equal(rows.length, turns.length * 3)
@@ -749,13 +758,55 @@ test('each message carries the model and the sandbox of its own turn', async () 
   assert.ok(!JSON.stringify([exchange, rows]).includes('my-team'))
 
   // Only what changed leaves the exchange; a session without a change is as before.
-  const modelOnly = (await project([turns[0], { ...turns[0], model: 'model-b' }])).exchange
+  const modelOnly = (await projectTurns([turns[0], { ...turns[0], model: 'model-b' }])).exchange
   assert.equal(modelOnly.model, undefined)
   assert.equal(modelOnly.permission_mode, 'read-only')
-  const unchanged = (await project([turns[0], turns[4]])).exchange
+  const unchanged = (await projectTurns([turns[0], turns[4]])).exchange
   assert.equal(unchanged.model, 'model-a')
   assert.equal(unchanged.permission_mode, 'read-only')
   for (const message of unchanged.messages) assert.ok(!('model' in message) && !('permission_mode' in message))
+})
+
+test('a turn without a context has no model or sandbox, never those of another turn', async () => {
+  const a = { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } } }
+  const b = { model: 'model-b', context: { sandbox_policy: { type: 'danger-full-access' } } }
+  const [A, B, none] = ['model-a read-only', 'model-b danger-full-access', 'none none']
+  /** @type {Array<[string, Parameters<typeof projectTurns>[0], string[]]>} */
+  const cases = [
+    ['first turn', [{}, a], [none, A]],
+    ['only turn', [{}], [none]],
+    ['between two turns', [a, {}, b], [A, none, B]],
+    ['between two equal turns', [a, {}, a], [A, none, A]],
+    ['last turn', [a, {}], [A, none]],
+    ['file read before the context', [a, { open: true }], [A, none]],
+    ['only turn, file read before the context', [{ open: true }], [none]],
+    // An id on one side only still names the turn that is open.
+    ['no id on the start', [a, { ...b, startId: false }], [A, B]],
+    ['no id on the context', [a, { ...b, contextId: false }], [A, B]],
+    ['no id on either', [a, { ...b, startId: false, contextId: false }], [A, B]],
+    ['no starts', [{ ...a, marked: false }, { ...b, marked: false }], [A, B]],
+    ['context ahead of the start', [{ ...a, contextFirst: true }, { ...b, contextFirst: true }], [A, B]],
+  ]
+  for (const [name, turns, expected] of cases) {
+    const { rows } = await projectTurns(turns)
+    assert.equal(rows.length, turns.reduce((sum, turn) => sum + (turn.open ? 1 : turn.marked === false ? 2 : 3), 0), name)
+    for (const row of rows) {
+      const want = expected[Number(String(row.content_text)[0])]
+      const attributes = /** @type {any} */ (row.attributes)
+      assert.equal(`${row.model ?? 'none'} ${row.permission_mode ?? 'none'}`, want, `${name}: ${row.content_text}`)
+      assert.equal(attributes.codex.sandbox ?? 'none', want.split(' ')[1], `${name}: ${row.content_text}`)
+    }
+  }
+
+  // A context that names another turn says nothing about the messages before it.
+  const { rows } = await projectTurns([a, { ...b, contextId: 't-other' }])
+  const conflict = rows.filter((row) => String(row.content_text).startsWith('1 '))
+  assert.deepEqual(conflict.map((row) => row.model ?? 'none'), ['none', 'model-b', 'model-b'])
+})
+
+test('settings that would fill memory fail the file', async () => {
+  const model = (/** @type {number} */ i) => `${i}`.repeat(1024 * 1024)
+  await assert.rejects(projectTurns([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ model: model(i) }))), /could not be captured.*settings index exceeds limit/)
 })
 
 // @ref LLP 0050 [tests]: capture-seam drop for backfill: a session whose
