@@ -27,6 +27,7 @@ import {
   copyNumberAlias,
   firstString,
   hasTextOrToolUse,
+  mergeJsonObjects,
   netInputUsage,
   numberValue,
   preserveToolResultIds,
@@ -41,7 +42,7 @@ import { isPlainObject, stringValue } from 'hypaware/core/util'
 
 /**
  * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject, PluginLogger } from '../../../../hypaware-plugin-kernel-types.js'
- * @import { CodexRolloutItem, CodexRolloutSession } from './types.js'
+ * @import { CodexRolloutItem, CodexRolloutSession, CodexTurnSettings } from './types.js'
  * @import { FileHandle } from 'node:fs/promises'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  */
@@ -761,8 +762,10 @@ async function* parseRolloutFile(filePath, window, ctx) {
     const { size } = await file.stat()
     /** @type {Record<string, unknown> | undefined} */
     let metaPayload
-    /** @type {Record<string, unknown>} */
-    const context = {}
+    /** @type {string | undefined} */
+    let contextCwd
+    /** @type {CodexTurnSettings[]} */
+    const turnSettings = []
     const rawTurns = new Set()
     const promptTurns = new Set()
     let turnBytes = 0
@@ -784,6 +787,8 @@ async function* parseRolloutFile(filePath, window, ctx) {
     let deliveryEvidenceSkipped = 0
     /** @type {string | undefined} */
     let turnId
+    // Line of the open turn's `task_started`, until its first `turn_context`.
+    let turnStart = -1
     for await (const line of rolloutLines(file, size, ctx.signal)) {
       const text = line.text.trim()
       if (!text) continue
@@ -828,23 +833,19 @@ async function* parseRolloutFile(filePath, window, ctx) {
       if (!payload) continue
       if (row.type === 'session_meta' && !metaPayload) metaPayload = payload
       if (row.type === 'turn_context') {
-        // Retain only first usable fields, not every context or its prompt.
-        for (const key of ['model', 'sandbox']) {
-          if (!context[key] && stringValue(payload[key])) context[key] = payload[key]
+        if (!contextCwd) contextCwd = sessionMetaCwd(payload.cwd)
+        // Retain a record per change, not every context or its prompt. Codex
+        // writes a turn's first messages before its context, so the settings
+        // hold from the start of the turn.
+        const model = stringValue(payload.model)
+        const sandbox = sandboxLabel(payload)
+        const prior = turnSettings.at(-1)
+        if (!prior || prior.model !== model || prior.sandbox !== sandbox) {
+          if (turnSettings.length >= MAX_ROLLOUT_INDEX_ENTRIES) throw new Error('Codex rollout settings index exceeds limit')
+          const startsTurn = turnStart >= 0 && stringValue(payload.turn_id) === turnId
+          turnSettings.push({ fromLine: startsTurn ? turnStart : line.index, model, sandbox })
         }
-        if (!context.cwd && sessionMetaCwd(payload.cwd)) context.cwd = payload.cwd
-        if (!context.sandbox_policy && isPlainObject(payload.sandbox_policy)) {
-          context.sandbox_policy = { type: payload.sandbox_policy.type }
-        }
-        // Codex 0.169+ writes `permission_profile` (and an optional
-        // `active_permission_profile`) instead of `sandbox_policy`. Keep only
-        // the profile's `type` and the active `id`, taken from the same turn,
-        // never its file system or network entries.
-        if (!context.permission_profile && isPlainObject(payload.permission_profile)) {
-          context.permission_profile = { type: stringValue(payload.permission_profile.type) }
-          const active = payload.active_permission_profile
-          context.active_permission_profile = { id: isPlainObject(active) ? stringValue(active.id) : undefined }
-        }
+        turnStart = -1
       }
       if (row.type === 'response_item') {
         if (isDeliveredAssistantEvidence(row.metadata, payload)) {
@@ -861,11 +862,13 @@ async function* parseRolloutFile(filePath, window, ctx) {
         if (payload.type === 'task_started') {
           tracksLifecycle = true
           turnId = stringValue(payload.turn_id)
+          turnStart = line.index
         }
         if (codexUsageFromTokenCount(payload)) settledLine = line.index
         if (payload.type === 'task_complete' || payload.type === 'turn_aborted') {
           settledLine = line.index
           turnId = undefined
+          turnStart = -1
         }
       }
     }
@@ -873,7 +876,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
       if (sawContent) throw new Error('Codex rollout has no readable JSON records')
       return
     }
-    const session = buildSession({ metaPayload: metaPayload ?? {}, turnPayloads: [context], items: [], fallbackId: sessionIdFromPath(filePath) })
+    const session = buildSession({ metaPayload: metaPayload ?? {}, contextCwd, turnSettings, items: [], fallbackId: sessionIdFromPath(filePath) })
     /** @type {Map<number, JsonObject>} */
     const usageByLine = new Map()
     /** @type {Map<string, number>} */
@@ -935,6 +938,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
       // before the checkpoint that names the same response id.
       /** @type {{ responseId: string, usageAttributes: JsonObject } | undefined} */
       let lastResponseUsage
+      let settingsAt = 0
       for await (const { row, index, bytes } of rolloutRecords(file, size, ctx.signal)) {
         const payload = isPlainObject(row.payload) ? row.payload : undefined
         if (!payload) continue
@@ -964,7 +968,12 @@ async function* parseRolloutFile(filePath, window, ctx) {
           if (usageAttributes) item = { payload: { type: 'token_count' }, timestampMs: timestampToMs(row.timestamp), usageAttributes }
           if (payload.type === 'task_complete' || payload.type === 'turn_aborted') activeTurn = undefined
         }
-        if (item) yield { item, index, bytes }
+        if (!item) continue
+        if (turnSettings.length > 1) {
+          while (settingsAt + 1 < turnSettings.length && turnSettings[settingsAt + 1].fromLine <= index) settingsAt++
+          item.settings = turnSettings[settingsAt]
+        }
+        yield { item, index, bytes }
       }
     }
   } finally { await file.close() }
@@ -995,7 +1004,7 @@ function parseLegacyDoc(text, filePath) {
   for (const raw of doc.items) {
     if (isPlainObject(raw)) items.push({ payload: raw })
   }
-  return buildSession({ metaPayload: sessionMeta, turnPayloads: [], items, fallbackId: sessionIdFromPath(filePath) })
+  return buildSession({ metaPayload: sessionMeta, items, fallbackId: sessionIdFromPath(filePath) })
 }
 
 // Guardian's Code Mode delivery markers, verbatim from the Codex serializer
@@ -1091,20 +1100,22 @@ function normalizeCompletedItem(item, threadId, rawTurns, promptTurns, unsupport
 
 /**
  * Fold a session_meta payload plus the turn contexts into the normalized
- * session header. Tolerant of missing fields across Codex versions.
+ * session header. Tolerant of missing fields across Codex versions. A model or
+ * sandbox that changed belongs to its messages, so the header leaves it out.
  *
  * @param {{
  *   metaPayload: Record<string, unknown>,
- *   turnPayloads: Record<string, unknown>[],
+ *   contextCwd?: string,
+ *   turnSettings?: CodexTurnSettings[],
  *   items: CodexRolloutItem[],
  *   fallbackId: string,
  * }} args
  * @returns {CodexRolloutSession}
  */
 function buildSession(args) {
-  const { metaPayload, turnPayloads, items, fallbackId } = args
+  const { metaPayload, contextCwd, turnSettings = [], items, fallbackId } = args
   const git = isPlainObject(metaPayload.git) ? metaPayload.git : undefined
-  const sandboxPolicy = firstTurnObject(turnPayloads, 'sandbox_policy')
+  const settings = turnSettings[0]
 
   const threadId = stringValue(metaPayload.id) ?? fallbackId
 
@@ -1135,16 +1146,12 @@ function buildSession(args) {
     // file and folds `turn_context`), but it can share the one predicate.
     // @ref LLP 0150#usable-cwd [constrained-by]: blank-and-relative means "no
     // cwd" at every site that feeds the gate, not just the first-line reader
-    cwd: firstString(sessionMetaCwd(metaPayload.cwd), firstTurnCwd(turnPayloads)),
+    cwd: firstString(sessionMetaCwd(metaPayload.cwd), contextCwd),
     gitOriginUrl: git ? redactRemoteUserinfo(firstString(stringValue(git.repository_url), stringValue(git.origin_url))) : undefined,
     gitCommit: git ? firstString(stringValue(git.commit_hash), stringValue(git.commit)) : undefined,
     gitBranch: git ? stringValue(git.branch) : undefined,
     gitDirty: git ? firstBool(boolValue(git.dirty), boolValue(git.is_dirty)) : undefined,
-    sandbox: firstString(
-      sandboxPolicy ? stringValue(sandboxPolicy.type) : undefined,
-      permissionProfileLabel(turnPayloads),
-      firstTurnString(turnPayloads, 'sandbox'),
-    ),
+    sandbox: turnSettings.every(turn => turn.sandbox === settings.sandbox) ? settings?.sandbox : undefined,
     entrypoint: stringValue(metaPayload.originator),
     clientVersion: stringValue(metaPayload.cli_version),
     threadSource: stringValue(metaPayload.thread_source),
@@ -1152,7 +1159,7 @@ function buildSession(args) {
     // in the rollout's first `session_meta` row (mirrors the live
     // `x-codex-turn-metadata` header's `parent_thread_id`).
     parentThreadId: stringValue(metaPayload.parent_thread_id),
-    model: firstTurnString(turnPayloads, 'model'),
+    model: turnSettings.every(turn => turn.model === settings.model) ? settings?.model : undefined,
     modelProvider: stringValue(metaPayload.model_provider),
     systemText: isPlainObject(metaPayload.base_instructions)
       ? stringValue(metaPayload.base_instructions.text)
@@ -1333,6 +1340,13 @@ function projectedMessageFromItem(item) {
   // Carry the native item type as a provenance breadcrumb on the row.
   const providerType = item.turnItemType ?? itemType
   if (providerType) message.provider_type = providerType
+  // @ref LLP 0026#consequences [implements]: a session that changes its model
+  // or sandbox carries them per message, so no turn reads as another's
+  if (item.settings?.model) message.model = item.settings.model
+  if (item.settings?.sandbox) {
+    message.permission_mode = item.settings.sandbox
+    message.attributes = mergeJsonObjects(message.attributes, { codex: { sandbox: item.settings.sandbox } })
+  }
   return message
 }
 
@@ -1449,33 +1463,6 @@ function readCodexIdentitySource(exchange) {
   return isPlainObject(codex) ? stringValue(codex.identity_source) : undefined
 }
 
-/** @param {Record<string, unknown>[]} turns @param {string} key */
-function firstTurnString(turns, key) {
-  for (const turn of turns) {
-    const value = stringValue(turn[key])
-    if (value) return value
-  }
-  return undefined
-}
-
-/**
- * The first `turn_context.cwd` that is a usable container. Separate from
- * `firstTurnString` because it applies the shared `cwd` predicate: a turn whose
- * `cwd` is blank or relative is skipped rather than accepted as the session's
- * directory, so the fallback cannot smuggle in what the `session_meta` branch
- * refuses.
- *
- * @param {Record<string, unknown>[]} turns
- * @returns {string | undefined}
- */
-function firstTurnCwd(turns) {
-  for (const turn of turns) {
-    const cwd = sessionMetaCwd(turn.cwd)
-    if (cwd) return cwd
-  }
-  return undefined
-}
-
 /**
  * Built-in `active_permission_profile.id` values, mapped to the labels
  * `sandbox_policy.type` used before Codex 0.169. Inferred from the id names
@@ -1521,31 +1508,25 @@ function codexTitleRevision(revisions, threadId, title) {
 }
 
 /**
- * The legacy sandbox label for a Codex 0.169+ turn: a built-in active profile
- * id first, then the profile type. Anything else (a `managed` profile with a
+ * One turn's sandbox label: `sandbox_policy.type` before Codex 0.169, then the
+ * same label from a built-in active profile id or the profile type, then the
+ * oldest `sandbox` string. Anything else (a `managed` profile with a
  * user-defined id or none, an unknown type) is undefined, so only a label
  * `sandbox_policy.type` could also have produced reaches `permission_mode`.
  *
- * @param {Record<string, unknown>[]} turns
+ * @param {Record<string, unknown>} turn a `turn_context` payload
  * @returns {string | undefined}
  */
-function permissionProfileLabel(turns) {
-  const active = firstTurnObject(turns, 'active_permission_profile')
-  const id = active ? stringValue(active.id) : undefined
-  const fromId = id ? BUILT_IN_PROFILE_LABELS.get(id) : undefined
-  if (fromId) return fromId
-  const profile = firstTurnObject(turns, 'permission_profile')
-  const type = profile ? stringValue(profile.type) : undefined
-  return type ? PROFILE_TYPE_LABELS.get(type) : undefined
-}
-
-/** @param {Record<string, unknown>[]} turns @param {string} key */
-function firstTurnObject(turns, key) {
-  for (const turn of turns) {
-    const value = turn[key]
-    if (isPlainObject(value)) return value
+function sandboxLabel(turn) {
+  const { sandbox_policy: policy, permission_profile: profile, active_permission_profile: active } = turn
+  const policyType = isPlainObject(policy) ? stringValue(policy.type) : undefined
+  if (policyType) return policyType
+  if (isPlainObject(profile)) {
+    const label = BUILT_IN_PROFILE_LABELS.get(isPlainObject(active) ? stringValue(active.id) ?? '' : '')
+      ?? PROFILE_TYPE_LABELS.get(stringValue(profile.type) ?? '')
+    if (label) return label
   }
-  return undefined
+  return stringValue(turn.sandbox)
 }
 
 /** @param {string} target */

@@ -664,9 +664,6 @@ test('a Codex 0.169+ permission profile fills permission_mode with a legacy sand
     ['active profile not an object', [turn(managed(':workspace'))], undefined],
     ['profile not an object', [{ turn_id: 't-1', permission_profile: 'disabled', active_permission_profile: { id: 'x' } }], undefined],
     ['empty-string id and type', [turn({ type: '', active: { id: '' } })], undefined],
-    // The first turn carrying a profile decides, as the first sandbox_policy does.
-    ['first profile turn decides', [turn(managed({ id: 'my-team-profile' })), turn(managed({ id: ':workspace' }))], undefined],
-    ['type and id come from the same turn', [turn({ type: 'disabled' }), turn(managed({ id: ':read-only' }))], 'danger-full-access'],
   ]
   for (const [name, turns, expected] of cases) {
     const env = await stageEnv()
@@ -692,6 +689,73 @@ test('a Codex 0.169+ permission profile fills permission_mode with a legacy sand
       await env.cleanup()
     }
   }
+})
+
+// A Codex session can change its model and its sandbox between turns (#3260).
+// Codex writes a turn's first messages before its `turn_context`, and a second
+// context in the same turn after a compaction.
+// @ref LLP 0026#consequences [tests]: mixed-model sessions stay accurate
+test('each message carries the model and the sandbox of its own turn', async () => {
+  /** @type {Array<{ model: string, context: Record<string, unknown>, sandbox: string | undefined }>} */
+  const turns = [
+    { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } }, sandbox: 'read-only' },
+    { model: 'model-b', context: { permission_profile: { type: 'disabled' } }, sandbox: 'danger-full-access' },
+    { model: 'model-b', context: { permission_profile: { type: 'managed' }, active_permission_profile: { id: ':workspace' } }, sandbox: 'workspace-write' },
+    // No label exists for this one: empty, not the label of another turn.
+    { model: 'model-b', context: { permission_profile: { type: 'managed' }, active_permission_profile: { id: 'my-team' } }, sandbox: undefined },
+    { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } }, sandbox: 'read-only' },
+  ]
+  /** @param {(typeof turns)[number][]} used */
+  const project = async (used) => {
+    const env = await stageEnv()
+    try {
+      const items = used.flatMap((turn, i) => {
+        const timestamp = `2026-05-25T20:0${i}:00.000Z`
+        const context = { type: 'turn_context', timestamp, payload: { turn_id: `t-${i}`, cwd: '/work/repo', model: turn.model, ...turn.context } }
+        const say = (/** @type {string} */ role, /** @type {string} */ text) =>
+          ({ timestamp, payload: { type: 'message', role, content: [{ type: 'input_text', text: `${i} ${text}` }] } })
+        const event = (/** @type {Record<string, unknown>} */ payload) => ({ type: 'event_msg', timestamp, payload })
+        return [
+          event({ type: 'task_started', turn_id: `t-${i}` }),
+          say('developer', 'before the context'), context, say('user', 'question'), context, say('assistant', 'answer'),
+          event({ type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: i + 1 } } }),
+          event({ type: 'task_complete', turn_id: `t-${i}` }),
+        ]
+      })
+      await writeModernRollout(env, '2026/05/25/rollout-mixed.jsonl', { ...modernConversation('sess-mixed'), turns: [], items })
+      const collected = await collect(createCodexBackfillProvider({ homeDir: env.homeDir }).run(runContext().ctx))
+      assert.equal(collected.items.length, 1)
+      return { exchange: value(collected.items[0]), rows: await materialize(collected.items[0]) }
+    } finally {
+      await env.cleanup()
+    }
+  }
+
+  const { exchange, rows } = await project(turns)
+  assert.equal(exchange.model, undefined)
+  assert.equal(exchange.permission_mode, undefined)
+  assert.equal(rows.length, turns.length * 3)
+  for (const row of rows) {
+    const turn = turns[Number(String(row.content_text)[0])]
+    const name = String(row.content_text)
+    const attributes = /** @type {any} */ (row.attributes)
+    assert.equal(row.model, turn.model, name)
+    assert.equal(row.permission_mode ?? undefined, turn.sandbox, name)
+    assert.equal(attributes.codex.sandbox, turn.sandbox, name)
+    assert.equal(attributes.codex.identity_source, 'gateway_fallback', name)
+    // Tokens count under the model that used them.
+    assert.equal(attributes.usage?.output_tokens, row.role === 'assistant' ? turns.indexOf(turn) + 1 : undefined, name)
+  }
+  assert.ok(!JSON.stringify([exchange, rows]).includes('my-team'))
+
+  // Only what changed leaves the exchange; a session without a change is as before.
+  const modelOnly = (await project([turns[0], { ...turns[0], model: 'model-b' }])).exchange
+  assert.equal(modelOnly.model, undefined)
+  assert.equal(modelOnly.permission_mode, 'read-only')
+  const unchanged = (await project([turns[0], turns[4]])).exchange
+  assert.equal(unchanged.model, 'model-a')
+  assert.equal(unchanged.permission_mode, 'read-only')
+  for (const message of unchanged.messages) assert.ok(!('model' in message) && !('permission_mode' in message))
 })
 
 // @ref LLP 0050 [tests]: capture-seam drop for backfill: a session whose

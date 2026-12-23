@@ -34,7 +34,7 @@ export interface CodexRolloutSession {
   /**
    * Sandbox policy label: `turn_context.sandbox_policy.type`, or for Codex
    * 0.169+ the same label derived from `permission_profile` and a built-in
-   * `active_permission_profile.id`.
+   * `active_permission_profile.id`. Absent when it changed during the session.
    */
   sandbox?: string
   /** Launch surface / originator (`session_meta.originator`). */
@@ -45,7 +45,7 @@ export interface CodexRolloutSession {
   threadSource?: string
   /** Parent thread that spawned this subagent (`session_meta.parent_thread_id`). */
   parentThreadId?: string
-  /** Model id resolved from the turn context(s). */
+  /** Model id from the turn contexts. Absent when it changed during the session. */
   model?: string
   /** Configured upstream provider (`session_meta.model_provider`). */
   modelProvider?: string
@@ -65,6 +65,13 @@ export interface CodexRolloutSession {
    * none were.
    */
   completedItemsUnsupported?: Map<string, number>
+}
+
+/** The model and sandbox label in force from one rollout line on. */
+export interface CodexTurnSettings {
+  fromLine: number
+  model?: string
+  sandbox?: string
 }
 
 /** One recovered rollout response item plus its envelope timestamp. */
@@ -90,6 +97,8 @@ export interface CodexRolloutItem {
   completed?: { turnId: string, threadId?: string }
   /** The TurnItem type a normalized completed item came from, e.g. `AgentMessage`. */
   turnItemType?: string
+  /** The settings of the item's turn, only when they changed during the session. */
+  settings?: CodexTurnSettings
 }
 
 /**
