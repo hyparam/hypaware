@@ -161,6 +161,74 @@ for (const storage of ['sqlite', 'file']) {
   })
 }
 
+// OpenClaw 2026.11.5+ (agent schema 37) splits a cold transcript into chunk
+// files once it passes 16 MiB. The parent row names no file: its digest is a
+// hash of the ordered chunk metadata (session-cold-storage-chunks.ts).
+const chunkSchema = `CREATE TABLE session_transcript_cold_archive_chunks (session_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, archive_name TEXT NOT NULL UNIQUE, archive_sha256 TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, event_count INTEGER NOT NULL, raw_bytes INTEGER NOT NULL, archive_bytes INTEGER NOT NULL, archive_blob BLOB, PRIMARY KEY (session_id, chunk_index)) WITHOUT ROWID`
+
+/**
+ * Write a chunked cold archive for `sessionId`, one chunk per seq group.
+ * @param {any} e staged fixture
+ * @param {string} sessionId
+ * @param {number[][]} groups
+ * @param {'file' | 'sqlite'} storage
+ */
+async function writeChunkedArchive(e, sessionId, groups, storage) {
+  const dir = path.join(e.agentsDir, 'main', 'sessions', 'cold')
+  await fs.mkdir(dir, { recursive: true })
+  const chunks = []
+  for (const [chunkIndex, seqs] of groups.entries()) {
+    const events = seqs.map(seq => ({ kind: 'event', row: { seq, event_json: JSON.stringify(records[seq]), created_at: stamp + seq * 1000 } }))
+    const text = [{ kind: 'header', version: 1, sessionId, generation: 'test-generation' }, ...events].map(x => JSON.stringify(x)).join('\n') + '\n'
+    const bytes = zlib.zstdCompressSync(Buffer.from(text))
+    const sha = createHash('sha256').update(bytes).digest('hex')
+    const rawBytes = events.reduce((sum, event) => sum + Buffer.byteLength(event.row.event_json), 0) + events.length - 1
+    chunks.push({ meta: { chunk_index: chunkIndex, archive_name: `${sha}.jsonl.zst`, archive_sha256: sha, first_seq: seqs[0], last_seq: seqs[seqs.length - 1], event_count: seqs.length, raw_bytes: rawBytes, archive_bytes: bytes.length }, bytes })
+    if (storage === 'file') await fs.writeFile(path.join(dir, `${sha}.jsonl.zst`), bytes)
+  }
+  const metas = chunks.map(c => c.meta)
+  const hash = createHash('sha256').update(JSON.stringify(metas.map(m => [m.chunk_index, m.archive_name, m.archive_sha256, m.first_seq, m.last_seq, m.event_count, m.raw_bytes, m.archive_bytes]))).digest('hex')
+  const sum = (/** @type {'event_count' | 'raw_bytes' | 'archive_bytes'} */ key) => metas.reduce((total, m) => total + m[key], 0)
+  // A 'sqlite' parent still carries a blob (upstream CHECK); chunks hold the bytes.
+  e.db.prepare('INSERT INTO session_transcript_cold_archives VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(sessionId, 'test-generation', `${hash}.jsonl.zst`, hash, sum('event_count'), sum('raw_bytes') + metas.length - 1, sum('archive_bytes'), metas[metas.length - 1].last_seq, Date.now(), storage, storage === 'sqlite' ? Buffer.alloc(0) : null)
+  for (const { meta, bytes } of chunks) {
+    e.db.prepare('INSERT INTO session_transcript_cold_archive_chunks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(sessionId, meta.chunk_index, meta.archive_name, meta.archive_sha256, meta.first_seq, meta.last_seq, meta.event_count, meta.raw_bytes, meta.archive_bytes, storage === 'sqlite' ? bytes : null)
+  }
+  return { dir, metas }
+}
+
+for (const storage of /** @type {const} */ (['sqlite', 'file'])) {
+  test(`chunked ${storage} cold archives read every chunk in order`, { skip: !zlib.zstdCompressSync }, async t => {
+    const e = await stage(t)
+    e.db.exec(chunkSchema)
+    await writeChunkedArchive(e, 'native-session', [[0], [1, 2]], storage)
+    e.db.exec('DELETE FROM transcript_events')
+    assert.equal((await e.run()).length, 1)
+    assert.equal((/** @type {any} */ ((await e.settle())[0])).message_id, 'native-user')
+    // A chunk digest that no longer matches the parent's manifest hash fails.
+    e.db.prepare('UPDATE session_transcript_cold_archive_chunks SET archive_sha256=? WHERE chunk_index=1').run('0'.repeat(64))
+    await assert.rejects(e.run(), /archive_metadata_mismatch/)
+  })
+}
+
+test('a missing chunk fails only its own session', { skip: !zlib.zstdCompressSync }, async t => {
+  const e = await stage(t)
+  e.db.exec(chunkSchema)
+  // Sorts before the readable hot `native-session`, so discovery reaches it first.
+  e.db.prepare('INSERT INTO session_windows VALUES (?, ?, ?)').run('aaa-chunked', stamp + 2000, stamp + 2000)
+  const { dir, metas } = await writeChunkedArchive(e, 'aaa-chunked', [[0], [1, 2]], 'file')
+  await fs.rm(path.join(dir, metas[1].archive_name))
+  const items = []
+  await assert.rejects(async () => {
+    for await (const item of e.provider.run({ env: {}, cacheRoot: e.root, storage: /** @type {any} */ ({}), dryRun: false, log: /** @type {any} */ (e.log) })) {
+      if (item.type !== 'event') items.push(item)
+    }
+  }, /sqlite_read_failed/)
+  assert.equal(items.length, 1)
+  assert.ok(e.events.some(x => x.event === 'openclaw.backfill.session_read_failed' && x.attrs?.session_id === 'aaa-chunked'))
+  assert.ok(e.events.some(x => x.event === 'openclaw.backfill.scan_complete' && x.attrs?.sessions_failed === 1))
+})
+
 test('actual OpenClaw 2026.9.6 CLI records preserve tools, usage, and message identity', async t => {
   const e = await stage(t)
   // Captured from a real local CLI turn against a mock provider, including a
