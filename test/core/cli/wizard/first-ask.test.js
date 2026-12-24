@@ -228,7 +228,7 @@ test('launchClient: an explicit cwd is honoured, so the low-level seam stays par
 
 test('launchClient: a .cmd client on win32 rides an escaped cmd.exe line, not a bare spawn', async () => {
   // Node refuses to spawn a `.cmd` directly (the CVE-2024-27980 fix), and
-  // the prompt is free text, so the launch goes through `ComSpec /d /s /c`
+  // the prompt is free text, so the launch goes through `ComSpec /d /e:on /v:off /s /c`
   // with the line escaped by `cmdFileSpawnPlan` and Node's own quoting off.
   const spawner = recordingSpawn()
   await launchClient({
@@ -240,11 +240,10 @@ test('launchClient: a .cmd client on win32 rides an escaped cmd.exe line, not a 
   })
   assert.equal(spawner.calls.length, 1)
   assert.equal(spawner.calls[0].cmd, 'C:\\WINDOWS\\system32\\cmd.exe')
-  assert.deepEqual(spawner.calls[0].args.slice(0, 3), ['/d', '/s', '/c'])
-  // The one line carries the script and the escaped prompt; the raw
-  // metacharacters never appear unescaped.
-  assert.match(spawner.calls[0].args[3], /claude\.CMD/)
-  assert.doesNotMatch(spawner.calls[0].args[3], /[^^]&/)
+  assert.deepEqual(spawner.calls[0].args.slice(0, 5), ['/d', '/e:on', '/v:off', '/s', '/c'])
+  // The one line carries the script and the prompt in its own quoted run,
+  // with no `%` left to form a variable.
+  assert.equal(spawner.calls[0].args[5], '""C:\\apps\\claude.CMD" "pct %%cd:~,%PATH%%cd:~,% & echo pwned""')
   assert.equal(spawner.calls[0].opts.windowsVerbatimArguments, true)
   assert.equal(spawner.calls[0].opts.stdio, 'inherit')
 })
