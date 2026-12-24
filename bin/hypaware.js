@@ -21,6 +21,22 @@ import { handoffTarget, runHandoff } from '../src/core/runtime/entrypoint.js'
 import { stateRootFromEnv } from '../src/core/runtime/paths.js'
 import { serviceRepairCheckDue } from '../src/core/daemon/service_repair_gate.js'
 
+// Below this Node the CLI half works: most commands run, then one fails on a
+// missing builtin with an error that never names the runtime. Refuse here,
+// before any command, hook, or hand-off, and say which Node is needed. The
+// floor is `engines.node` in package.json; a test holds the two together.
+const NODE_FLOOR = [22, 12]
+{
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  if (major < NODE_FLOOR[0] || (major === NODE_FLOOR[0] && minor < NODE_FLOOR[1])) {
+    process.stderr.write(
+      `hyp: HypAware requires Node.js ${NODE_FLOOR.join('.')} or newer, but this is Node.js ${process.versions.node}. ` +
+      'Upgrade Node.js, then run the command again.\n'
+    )
+    process.exit(1)
+  }
+}
+
 const argv = process.argv.slice(2)
 
 // @ref LLP 0399#coexistence: Cursor inherits these Claude hook commands even
