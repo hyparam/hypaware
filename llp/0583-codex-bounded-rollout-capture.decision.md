@@ -19,11 +19,12 @@ change the run result or transcript capture status.
 
 Extend LLP 0429's rollout reader with sequential, bounded JSONL reads.
 One pass collects session metadata, the first usable context directory, each
-change of model or sandbox with the line it holds from, turn representation
+change of folder, model or sandbox with the line it holds from, turn representation
 evidence (LLP 0567), and the last settlement position. A
 second pass resolves usage onto record positions after representation,
 settlement, and window filtering. A third emits at most 128 messages or
-4 MiB of source records per batch, allowing one larger bounded record.
+4 MiB of source records per batch, allowing one larger bounded record. A batch
+holds the turns of one folder (LLP 0654 #codex).
 No conversation bodies survive a batch. The shared materializer's run token
 retains cross-batch identity and tool lookup; explicit message indices retain
 whole-conversation positions. Titles are appended only to the final batch.
@@ -35,9 +36,13 @@ while reading. Session opt-outs and directory policy are checked before each
 batch is yielded.
 
 A line is limited to 16 MiB; metadata indexes to 100,000 entries and 8 MiB
-of turn identifiers and settings. Exceeding a bound is an explicit retryable file failure,
-never a silent skip. Legacy single-document JSON keeps a bounded 16 MiB
-fallback. Invalid/truncated JSONL records retain the existing tolerant policy.
+of turn identifiers and settings. Exceeding a bound is an explicit retryable
+file failure, never a silent skip. The folders of the turns, the answers
+that are summaries and the calls that wait for a result have the same
+limits, and past them the chat is still imported: what is not remembered
+goes by the strictest folder, as if it could not be read (LLP 0654 #codex).
+Legacy single-document JSON keeps a bounded 16 MiB fallback.
+Invalid/truncated JSONL records retain the existing tolerant policy.
 
 Three reads trade sequential I/O and JSON parsing for bounded body memory
 and correct late usage/mirror decisions. Unchanged files keep the existing

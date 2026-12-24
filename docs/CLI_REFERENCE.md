@@ -1392,7 +1392,9 @@ Scans selected providers, materializes records into live datasets, appends
 rows, and flushes the cache. Provider failures don't stop sibling providers.
 `--folder <path>` limits the import to sessions recorded in that folder or
 beneath it. A Claude chat that changed its folder counts when one of its
-messages is in it, and is taken whole, each message by its own folder.
+messages is in it, and is taken whole, each message by its own folder. Of a
+Codex chat it takes the parts with a message in that folder, and the other
+messages of those parts, each by its own folder.
 `--dry-run` runs the same full scan and projection and writes no row, so it
 reports what an import would take at nearly the cost of one: only
 materialization, the row write, and the cache flush are skipped.

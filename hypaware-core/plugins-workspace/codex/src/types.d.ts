@@ -74,12 +74,44 @@ export interface CodexTurnSettings {
   sandbox?: string
 }
 
+/** What a rollout says of the folders its text can come from. */
+export interface NamedFolders {
+  folders: Set<string>
+  /** The rollouts or threads it copied from, or goes on from. */
+  links: Set<string>
+  /** What it copied does not say for each of its turns where that one was. */
+  blind: boolean
+}
+
+/** What the import remembers of a rollout, to judge the others of its chat. */
+export interface RolloutFolders {
+  /** The file that `ids` were read from, and its size when it was last seen. */
+  ino?: number
+  size?: number
+  /** Its own ids and those of its session and its parent, from its first record. */
+  ids?: string[]
+  /** The state of the file that `named` was read from. */
+  at?: string
+  named?: NamedFolders
+}
+
+/** The state of a file that tells whether it changed. */
+export interface FileState {
+  ino: number
+  size: number
+  mtimeMs: number
+}
+
 /** One recovered rollout response item plus its envelope timestamp. */
 export interface CodexRolloutItem {
   /** The response-item payload (OpenAI Responses item shape). */
   payload: Record<string, unknown>
   /** Envelope timestamp in epoch millis, when present (modern JSONL only). */
   timestampMs?: number
+  /** Its place among the chat's messages, which does not depend on what is left out. */
+  index?: number
+  /** The folder it belongs to, when the import judged it. */
+  cwd?: string
   /** A checkpoint reduced during parsing, so its replacement snapshot can be freed. */
   projectedMessage?: AiGatewayProjectedMessage
   /**
