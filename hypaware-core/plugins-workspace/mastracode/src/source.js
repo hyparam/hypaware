@@ -433,6 +433,7 @@ async function pollOnce(runner, ctx) {
               clientName: MASTRACODE_CLIENT_NAME,
               deriveRepo,
               resolver: runner.resolver,
+              readThread: handle.readThread.bind(handle),
               log: ctx.log,
               skipped,
             })
