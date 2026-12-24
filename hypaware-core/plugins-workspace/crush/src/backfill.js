@@ -37,7 +37,7 @@ import { CrushDbError } from './errors.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { isExcluded } from './source.js'
-import { readStoredTitles, settleTitleTime } from './title_time.js'
+import { projectedTitle, readStoredTitles, settleTitleTime } from './title_time.js'
 import {
   capCrushWatermarkSessions,
   dropCrushWatermarkSession,
@@ -297,7 +297,7 @@ async function* runCrushBackfill(ctx, opts, resolver) {
             log,
           })
           if (item) {
-            if (!ctx.dryRun) {
+            if (!ctx.dryRun && projectedTitle(item)) {
               storedTitles ??= await readStoredTitles(ctx.storage)
               const was = storedTitles.get(crushScopeId(id))
               // A session without a stored title needs no read of its own,

@@ -537,9 +537,10 @@ async function pollOnce(runner, ctx) {
               log: ctx.log,
             })
             // The title is remembered, so a message or a reply that streams in
-            // under the same name reads nothing from the store. Sessions that
-            // are not known yet share one read for the tick.
-            if (item) {
+            // under the same name, on the same day, reads nothing from the
+            // store. Sessions that are not known yet share one read for the
+            // tick, and one without a title needs none.
+            if (item && projectedTitle(item)) {
               const was = titles.get(meta.id) ?? (storedTitles ??= await readStoredTitles(ctx.storage)).get(crushScopeId(meta.id))
               if (was) await settleTitleTime(ctx.storage, item, was)
             }

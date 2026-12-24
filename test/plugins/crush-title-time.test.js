@@ -214,6 +214,38 @@ test('sessions the poll does not know yet share one read of the stored titles', 
   assert.equal(h.committed.filter(r => r.content_text === 'three').length, 3)
 })
 
+test('a session without a title asks for no stored one, in the poll or in an import', async () => {
+  const h = await createCrushHarness({ projects: ['p1'] })
+  const runner = createCrushPollRunner(h.ctx)
+  await runCrushPollTick(runner, h.ctx)
+  const w = openWriter(h.dbPaths[0])
+  const say = (/** @type {string} */ id, /** @type {string} */ text) => insertMessage(w, { id: `${id}-${text}`, session_id: id, role: 'user', parts: [{ type: 'text', data: { text } }] })
+  insertSession(w, { id: 's1', title: 'Zebra' })
+  say('s1', 'one')
+  await runCrushPollTick(runner, h.ctx)
+  w.prepare('DELETE FROM sessions').run()
+  insertSession(w, { id: 's2', title: ' ' })
+  let reads = 0
+  const readRows = h.storage.readRows
+  h.storage.readRows = (/** @type {any[]} */ ...args) => { reads += 1; return readRows(...args) }
+  for (const text of ['two', 'three']) {
+    say('s2', text)
+    await runCrushPollTick(runner, h.ctx)
+  }
+  w.close()
+  assert.equal(h.committed.filter(r => r.session_id === 'crush-s2').length, 2)
+  const provider = createCrushBackfillProvider({
+    indexPath: h.indexPath, dataDirs: [], stateDir: h.dir, localOnlyListPath: path.join(h.dir, 'local-only.json'),
+  })
+  const ctx = /** @type {any} */ ({ env: h.ctx.env, storage: h.storage, cacheRoot: h.dir, dryRun: false, itemsFailed: 0, log: h.ctx.log })
+  /** @type {any[]} */
+  const items = []
+  // Each scope is claimed by the poll's own tick only, so the import gets it.
+  for await (const item of provider.run(ctx)) items.push(item)
+  assert.deepEqual(items.map(i => i.value.session_id), ['crush-s2'])
+  assert.equal(reads, 0)
+})
+
 test('in the real cache a rename gets one newer time from two imports', async () => {
   const h = await createCrushHarness({ projects: ['p1'] })
   const cacheRoot = path.join(h.dir, 'cache')
