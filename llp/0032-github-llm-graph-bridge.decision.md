@@ -14,7 +14,8 @@ LLP 0241, and whether the split collapses is an open question);
 remain; the GitHub source now ships in this repository);
 [LLP 0629](./0629-local-bitbucket-collector.spec.md) (#github-only-v1's
 reserved host-qualified keys are taken up for bitbucket.org; GitHub keys stay
-bare)
+bare); [LLP 0654](./0654-the-claude-import-judges-each-line-by-its-folder.decision.md)
+(§Backfill recovery: a hook record gives the repository only to lines in it)
 
 > The context graph is a shared substrate for many sources (LLP 0023). When two
 > sources describe the **same real-world entity**, they should land on **one

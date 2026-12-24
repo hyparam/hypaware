@@ -233,7 +233,7 @@ function conversationRows(sessionId) {
       parentUuid: null,
       type: 'user',
       version: '1.2.3',
-      cwd: '/ignored-by-projector',
+      cwd: '/work/repo-a',
       message: { role: 'user', content: 'list the files' },
       timestamp: '2026-05-20T10:00:00.000Z',
     },
@@ -1357,7 +1357,7 @@ test('recovers git_remote/repo_root from the transcript cwd when the record pred
 test('record-provided remote wins; no derivation is attempted', async () => {
   const env = await stageEnv()
   try {
-    const filePath = await writeTranscript(env, 'repo-a', 'sess-1', rowsWithCwd('sess-1', '/transcript/cwd'))
+    const filePath = await writeTranscript(env, 'repo-a', 'sess-1', rowsWithCwd('sess-1', '/work/repo-a'))
     await appendSessionContext(env.stateFile, {
       session_id: 'sess-1',
       transcript_path: filePath,
@@ -1378,7 +1378,7 @@ test('record-provided remote wins; no derivation is attempted', async () => {
     const [item] = await collectItems(provider.run(runContext().ctx))
     assert.ok(item)
     const exchange = value(item)
-    // The record won across the board; the transcript cwd was not consulted.
+    // The record was taken in the line's folder, so it speaks for it across the board.
     assert.equal(exchange.cwd, '/work/repo-a')
     assert.equal(exchange.git_remote, 'git@github.com:acme/repo-a.git')
     assert.equal(exchange.repo_root, '/work/repo-a')
@@ -1426,19 +1426,17 @@ test('derivation is memoized per cwd across sessions', async () => {
   }
 })
 
-test('recovers git_remote from the record cwd when the record predates git capture', async () => {
+test('recovers git_remote from the line cwd when the record predates git capture', async () => {
   const env = await stageEnv()
   try {
     // The canonical pre-0032 shape (LLP 0032): a session-context record EXISTS
     // (cwd and git_branch were captured) but predates git-remote capture, so
-    // it carries no git_remote/head_sha/repo_root. The record's cwd differs
-    // from the transcript line's cwd to prove derivation keys on `record.cwd`
-    // (the `record?.cwd ?? transcriptCwd` precedence), not the transcript line.
+    // it carries no git_remote/head_sha/repo_root.
     const filePath = await writeTranscript(
       env,
       '-Users-phil-workspace-repo-canon',
       'sess-canon',
-      rowsWithCwd('sess-canon', '/transcript/line/cwd')
+      rowsWithCwd('sess-canon', '/Users/phil/workspace/repo-canon')
     )
     await appendSessionContext(env.stateFile, {
       session_id: 'sess-canon',
@@ -1466,7 +1464,7 @@ test('recovers git_remote from the record cwd when the record predates git captu
     assert.ok(item)
     const exchange = value(item)
 
-    // Derivation keyed on the RECORD's cwd, not the transcript line's cwd.
+    // Derivation keyed on the folder of the line.
     assert.deepEqual(derivedFor, ['/Users/phil/workspace/repo-canon'])
     assert.equal(exchange.cwd, '/Users/phil/workspace/repo-canon')
     // The record's captured fields survive and the recovered remote lands.
@@ -1488,6 +1486,35 @@ test('recovers git_remote from the record cwd when the record predates git captu
   }
 })
 
+test('a record of another folder than the line gives no repository columns, and only the line folder is looked up', async () => {
+  const env = await stageEnv()
+  try {
+    const filePath = await writeTranscript(env, 'repo-a', 'sess-1', rowsWithCwd('sess-1', '/transcript/line/cwd'))
+    const record = { session_id: 'sess-1', transcript_path: filePath, cwd: '/work/repo-a', git_branch: 'feature/recover' }
+    for (const [at, git] of /** @type {const} */ ([
+      ['2026-05-20T10:00:06.000Z', {}],
+      ['2026-05-20T10:00:07.000Z', { git_remote: 'git@github.com:acme/repo-a.git', head_sha: 'abc', repo_root: '/work/repo-a' }],
+    ])) {
+      await appendSessionContext(env.stateFile, { ...record, ...git, ts: at })
+      /** @type {Array<string | undefined>} */
+      const derivedFor = []
+      const provider = createClaudeBackfillProvider({
+        homeDir: env.homeDir,
+        stateFile: env.stateFile,
+        resolver: permissiveResolver,
+        deriveRepo: async (cwd) => { derivedFor.push(cwd); return { git_remote: `remote-for:${cwd}`, repo_root: cwd } },
+      })
+      const [item] = await collectItems(provider.run(runContext().ctx))
+      const { cwd, git_branch, git_remote, head_sha, repo_root } = value(item)
+      assert.deepEqual(derivedFor, ['/transcript/line/cwd'])
+      assert.deepEqual([cwd, git_remote, repo_root], ['/transcript/line/cwd', 'remote-for:/transcript/line/cwd', '/transcript/line/cwd'])
+      assert.deepEqual([git_branch, head_sha], [undefined, undefined])
+    }
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('record repo_root is preserved when only the remote is derived', async () => {
   const env = await stageEnv()
   try {
@@ -1497,7 +1524,7 @@ test('record repo_root is preserved when only the remote is derived', async () =
     // the probe (run later / in a shifted worktree) reports a different
     // toplevel. This guards the `&& !exchange.repo_root` clause: drop it and
     // the derived repo_root would overwrite the record's authoritative value.
-    const filePath = await writeTranscript(env, 'repo-partial', 'sess-partial', rowsWithCwd('sess-partial', '/transcript/line/cwd'))
+    const filePath = await writeTranscript(env, 'repo-partial', 'sess-partial', rowsWithCwd('sess-partial', '/work/repo-partial'))
     await appendSessionContext(env.stateFile, {
       session_id: 'sess-partial',
       transcript_path: filePath,

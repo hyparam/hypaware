@@ -2767,6 +2767,13 @@ export interface AiGatewayProjectedMessage {
    * the field exists to fix (LLP 0194).
    */
   provider?: string
+  /**
+   * The folder this message was written in, when it is not the exchange's: a
+   * chat can change its folder. The gateway prefers this value over the
+   * exchange `cwd`, and keeps the exchange's repository columns only when this
+   * folder is in that checkout (LLP 0654).
+   */
+  cwd?: string
   entrypoint?: string
   user_type?: string
   permission_mode?: string

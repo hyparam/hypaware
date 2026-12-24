@@ -408,11 +408,12 @@ async function readSessionFromDirs(projectsDirs, sessionId, entries, readFile) {
  * yields nothing, so callers can pass the 3p dirs unconditionally.
  *
  * @param {string[]} roots
+ * @param {boolean} [whole] throw when a directory is there and cannot be listed
  * @returns {Generator<string>}
  */
-export function* walkTranscriptRoots(roots) {
+export function* walkTranscriptRoots(roots, whole) {
   for (const root of roots) {
-    yield* walkJsonlFiles(root, undefined)
+    yield* walkJsonlFiles(root, undefined, whole)
   }
 }
 
@@ -642,12 +643,14 @@ function* walkAgentMetaFiles(dir) {
  *
  * @param {string} filePath
  * @param {(row: unknown) => void} [onRow] Observe native metadata before projection discards it.
+ * @param {boolean} [whole] Throw when the file cannot be read to its end.
  * @returns {Promise<TranscriptEntry[]>}
  */
-export async function loadTranscriptFile(filePath, onRow) {
+export async function loadTranscriptFile(filePath, onRow, whole) {
   /** @type {TranscriptEntry[]} */
   const entries = []
-  await readTranscriptFile(filePath, entries, onRow)
+  const failure = await readTranscriptFile(filePath, entries, onRow)
+  if (whole && failure) throw failure
   entries.sort(byTimestampAsc)
   return linkCompactionSummaries(entries)
 }
@@ -1068,14 +1071,16 @@ export function entryBlockType(entry) {
  * @param {string} dir
  * @param {string | undefined} sessionId  match `<sessionId>.jsonl`; when
  *   undefined, match every `.jsonl` file (full backfill scan)
+ * @param {boolean} [whole] see {@link walkTranscriptRoots}
  * @returns {Generator<string>}
  */
-function* walkJsonlFiles(dir, sessionId) {
+function* walkJsonlFiles(dir, sessionId, whole) {
   /** @type {fs.Dirent[]} */
   let entries
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })
-  } catch {
+  } catch (err) {
+    if (whole && !['ENOENT', 'ENOTDIR'].includes(String(/** @type {NodeJS.ErrnoException} */ (err).code))) throw err
     return
   }
   for (const entry of entries.sort(byName)) {
@@ -1084,7 +1089,7 @@ function* walkJsonlFiles(dir, sessionId) {
       // A directory named for the session holds per-session files the
       // CLI splits out of the main transcript (subagents/agent-*.jsonl).
       // Everything under it belongs to the session, so drop the filter.
-      yield* walkJsonlFiles(filePath, entry.name === sessionId ? undefined : sessionId)
+      yield* walkJsonlFiles(filePath, entry.name === sessionId ? undefined : sessionId, whole)
     } else if (entry.isFile() && matchesTranscriptName(entry.name, sessionId)) {
       yield filePath
     }
@@ -1109,17 +1114,19 @@ function matchesTranscriptName(name, sessionId) {
  * @param {string} filePath
  * @param {TranscriptEntry[]} entries
  * @param {(row: unknown) => void} [onRow]
- * @returns {Promise<void>}
+ * @returns {Promise<unknown>} what stopped it before the end of the file
  */
 async function readTranscriptFile(filePath, entries, onRow) {
   /** @type {fs.ReadStream} */
   let stream
+  /** @type {unknown} */
+  let failure
   try {
     stream = fs.createReadStream(filePath, { encoding: 'utf8' })
-  } catch {
-    return
+  } catch (err) {
+    return err
   }
-  stream.on('error', () => {})
+  stream.on('error', (err) => { failure = err })
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
   try {
     for await (const line of rl) {
@@ -1130,7 +1137,36 @@ async function readTranscriptFile(filePath, entries, onRow) {
       const entry = transcriptEntryFromRow(row)
       if (entry) entries.push(entry)
     }
-  } catch { /* truncated/rotated file → best-effort */ }
+  } catch (err) { /* truncated/rotated file → best-effort */ failure ??= err }
+  return failure
+}
+
+/** How far {@link firstSessionId} looks. A first line can hold a pasted image. */
+const FIRST_LINES_BYTES = 16 * 1024 * 1024
+
+/**
+ * The session the first line with an id names. A copied line also holds the id
+ * of the chat it comes from, further in, so the line is parsed.
+ *
+ * @param {string} filePath
+ * @returns {Promise<string | undefined>}
+ */
+export async function firstSessionId(filePath) {
+  const stream = fs.createReadStream(filePath, { encoding: 'utf8', end: FIRST_LINES_BYTES })
+  /** @type {unknown} */
+  let failure
+  stream.on('error', (err) => { failure = err })
+  try {
+    for await (const line of readline.createInterface({ input: stream, crlfDelay: Infinity })) {
+      let row
+      try { row = JSON.parse(line) } catch { continue }
+      const sessionId = isPlainObject(row) ? stringValue(row.sessionId) : undefined
+      if (sessionId) return sessionId
+    }
+  } finally {
+    stream.destroy()
+  }
+  if (failure) throw failure
 }
 
 /**
@@ -1180,6 +1216,7 @@ export function transcriptEntryFromRow(row) {
     agent_id: stringValue(row.agentId) ?? stringValue(row.agent_id),
     hook_event: stringValue(readKey(attachment, 'hookEvent')) ?? stringValue(row.hookEvent),
     is_compact_summary: typeof row.isCompactSummary === 'boolean' ? row.isCompactSummary : undefined,
+    is_meta: row.isMeta === true || undefined,
     compact_metadata: readKey(row, 'compactMetadata') ?? readKey(row, 'compact_metadata'),
     // Claude Code stamps who a user turn came from on the transcript line only
     // (never the wire): `origin.kind` is human / task-notification / peer /

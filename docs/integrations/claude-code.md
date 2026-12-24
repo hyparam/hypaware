@@ -18,7 +18,8 @@ It installs capture before Claude launches and adds cloud lifecycle hooks.
   Claude Code's OpenTelemetry events.
 - Raw API request and response bodies, held briefly in a local spool while they
   are recorded.
-- The working directory and repository of each session, from Claude Code hooks.
+- The working directory and repository of each session, from Claude Code hooks
+  and, for imported history, from the transcript.
 - Transcript recovery from `~/.claude/projects` every five minutes.
 - OpenClaw sessions that use OpenClaw's `claude-cli` backend. They run
   through Claude Code, so they are recorded here as Claude Code sessions.

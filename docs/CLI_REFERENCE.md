@@ -1391,7 +1391,8 @@ hyp backfill [provider...] [--since <iso>] [--until <iso>] [--folder <path>] [--
 Scans selected providers, materializes records into live datasets, appends
 rows, and flushes the cache. Provider failures don't stop sibling providers.
 `--folder <path>` limits the import to sessions recorded in that folder or
-beneath it.
+beneath it. A Claude chat that changed its folder counts when one of its
+messages is in it, and is taken whole, each message by its own folder.
 `--dry-run` runs the same full scan and projection and writes no row, so it
 reports what an import would take at nearly the cost of one: only
 materialization, the row write, and the cache flush are skipped.

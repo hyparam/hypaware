@@ -33,3 +33,16 @@ export function findRepoRoot(startDir, { existsSync = nodeFs.existsSync } = {}) 
     dir = parent
   }
 }
+
+/**
+ * Is `dir` in the checkout at `repoRoot`, and not in one of its own below it (a
+ * linked worktree, a submodule, a clone)? A folder that is gone cannot tell, so
+ * it is not.
+ *
+ * @param {string} dir
+ * @param {string} repoRoot
+ * @returns {boolean}
+ */
+export function isInCheckout(dir, repoRoot) {
+  return nodeFs.existsSync(dir) && findRepoRoot(dir) === path.resolve(repoRoot)
+}

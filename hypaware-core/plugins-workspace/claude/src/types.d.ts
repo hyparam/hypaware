@@ -194,6 +194,8 @@ export interface TranscriptEntry {
   agent_id: string | undefined
   hook_event: string | undefined
   is_compact_summary: boolean | undefined
+  /** A user line Claude Code wrote itself, such as the text of a skill. */
+  is_meta: boolean | undefined
   compact_metadata: unknown
   /**
    * Claude Code's `origin` object on a user line, e.g. `{ kind: 'human' }`,
@@ -222,6 +224,29 @@ export interface TranscriptEntry {
    */
   tool_use_result: unknown
   timestampMs: number | undefined
+}
+
+export interface FileFingerprint {
+  ino: number
+  size: number
+  mtimeMs: number
+}
+
+/** A tool call of a transcript. */
+export interface ToolCall {
+  /** Its result speaks only of the folder it ran in. */
+  own: boolean
+  /** The folder its line names. */
+  cwd: string | undefined
+  messageId: string | undefined
+  /** The place of the first call of its message in the session. */
+  at: number
+}
+
+/** The folders a transcript names, kept between imports for the other transcripts of its session. */
+export interface TranscriptFolders {
+  fingerprint: FileFingerprint
+  folders: Set<string>
 }
 
 export interface TranscriptLoader {
