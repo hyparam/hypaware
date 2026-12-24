@@ -200,6 +200,18 @@ an import, or when you ran `hyp privacy ignore` or `hyp privacy show`.
   out. A clone in another place needs its own marking.
 - The paths are kept in a file on this host and are not sent.
 
+**A Claude Code chat can change its folder.** Its history import goes by the
+folder of each message: messages from an `ignore` folder are left out, and
+messages from a `local-only` folder are kept on this host. In a chat with either,
+text that Claude Code brings in from elsewhere (a subagent's answer, a summary, the
+result of a connected tool) goes by the strictest folder of the whole chat, also
+when it came before the visit. What is kept depends on when the import ran: a
+message that is stored already is not taken back by a later visit. The name of
+such a chat is not stored when a message is from an `ignore` folder, and stays on
+this host when one is from a `local-only` folder. While HypAware cannot read a file
+that could name such a folder, it holds the same text and the name back. They come
+with the next message of the chat once the file can be read, or with `hyp backfill`.
+
 ## Marking directories
 
 There are two authoring surfaces for the same classes:
@@ -251,7 +263,8 @@ hyp privacy set <path> sync          # or local-only, or ignore
 
 Answering `sync` or `local-only` also imports that folder's saved history in
 the background, so sessions from before your answer are not lost. Sources
-that keep no history on disk cannot be caught up.
+that keep no history on disk cannot be caught up. Until you answer, a Claude Code
+chat that went into such a folder is imported like one with an `ignore` folder.
 
 A chat that records no folder is not recorded at all while `ask` is on. That
 covers raw API traffic through the proxy, Ollama, and any session whose folder
@@ -301,10 +314,17 @@ not yours, so local markings and `.hypignore` never classify them either;
 > graph row with no record of its folders stays hidden too. If you explicitly
 > include them with `--include-local-only` or copy
 > private content into another session, that session follows its own directory's
-> class. A report-generating conversation in a `sync` folder can therefore sync
-> the private excerpts it quotes. `hyp report generate` uses the directory you
-> type it in and does not change its class. Choose that directory deliberately,
-> or run `hyp session ignore` inside the supported session it starts.
+> class. The same goes for files: when a chat in a `sync` folder reads a file from
+> an `ignore` or `local-only` folder, by its path or with a shell command, what it
+> read is recorded and synced with that chat. A report-generating conversation in a
+> `sync` folder can therefore sync the private excerpts it quotes.
+> `hyp report generate` uses the directory you type it in and does not change its
+> class. Choose that directory deliberately, or run `hyp session ignore` inside the
+> supported session it starts.
+> The Claude import is stricter for text that Claude Code brings into a chat from
+> elsewhere, such as a subagent's answer or a summary: it goes by the strictest
+> folder of the chat. What the assistant itself writes goes by the folder it writes
+> in, also when it repeats something from another one.
 
 ## Control a whole client's sharing
 

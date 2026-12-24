@@ -142,6 +142,15 @@ async function writeTranscript(homeDir) {
       message: { role: 'user', content: [RESULT_BLOCK] },
       timestamp: '2026-09-05T22:36:52.900Z',
     },
+    // The sweep takes the result of a shell command once a reply follows it (LLP 0654).
+    {
+      sessionId: SESSION,
+      uuid: 'e1f3c0de-5b1c-4a53-8f0f-2d6f6d0c9a11',
+      parentUuid: RESULT_UUID,
+      type: 'assistant',
+      message: { id: 'msg_reply', role: 'assistant', content: [{ type: 'text', text: 'two files' }] },
+      timestamp: '2026-09-05T22:36:54.000Z',
+    },
   ]
   await fs.writeFile(
     path.join(dir, `${SESSION}.jsonl`),
@@ -598,7 +607,8 @@ for (const agentName of ['general-purpose', undefined]) {
       const events = []
       const expected = []
       for (const agentId of ['a111111', 'a222222']) {
-        const call = { ...TOOL_BLOCK, id: `toolu_${agentId}` }
+        // A tool that keeps the folder: the sweep waits for no reply to its result (LLP 0654).
+        const call = { ...TOOL_BLOCK, id: `toolu_${agentId}`, name: 'Read' }
         const result = { ...RESULT_BLOCK, tool_use_id: call.id }
         const entries = [
           { role: 'assistant', content: [call], uuid: `${agentId}-call` },
@@ -849,7 +859,8 @@ test('settlement keeps each subagent thread\'s previous_message_id inside that a
     await fs.mkdir(agentsDir, { recursive: true })
     const events = []
     for (const agentId of ['a111111', 'a222222']) {
-      const call = { ...TOOL_BLOCK, id: `toolu_${agentId}` }
+      // A tool that keeps the folder: the sweep waits for no reply to its result (LLP 0654).
+      const call = { ...TOOL_BLOCK, id: `toolu_${agentId}`, name: 'Read' }
       const result = { ...RESULT_BLOCK, tool_use_id: call.id }
       // The two real lines that project a row (still the only ones the
       // spooled body carries). A roleless line sits between them below, in

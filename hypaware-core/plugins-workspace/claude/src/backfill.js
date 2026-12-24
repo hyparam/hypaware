@@ -12,6 +12,7 @@ import {
   defaultClaudeProjectsDir,
   DESKTOP_3P_CONTAINER_OWNER,
   findDesktop3pProjectsDirs,
+  firstSessionId,
   loadAgentMeta,
   loadTranscriptFile,
   walkTranscriptRoots,
@@ -22,7 +23,8 @@ import {
 import { createSessionContextReader, pickLatestMatching } from './session_context.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { anthropicMessageAttributes } from './anthropic.js'
-import { createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'
+import { deriveIsUserInput } from '../../ai-gateway/src/is_user_input.js'
+import { CLASS_RANK, createUsagePolicyResolver, isEqualOrDescendant, isInCheckout } from '../../../../src/core/usage-policy/index.js'
 import {
   AI_GATEWAY_MESSAGES_DATASET,
   errMessage,
@@ -40,8 +42,8 @@ import { openCodeToolEvidenceApplies, openCodeTranscriptSession, readOpenCodeCla
 
 /**
  * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
- * @import { SessionContextRecord, TranscriptEntry } from './types.js'
- * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
+ * @import { FileFingerprint, SessionContextRecord, ToolCall, TranscriptEntry, TranscriptFolders } from './types.js'
+ * @import { ResolveResult, UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  */
 
 /**
@@ -98,8 +100,12 @@ export function createClaudeBackfillProvider(opts) {
   const projectsDir = opts.projectsDir ?? defaultClaudeProjectsDir(opts.homeDir)
   const stateFile = opts.stateFile
   const config = opts.config
-  /** @type {Map<string, { ino: number, size: number, mtimeMs: number }>} */
+  /** @type {Map<string, FileFingerprint>} */
   const sweepFingerprints = new Map()
+  /** @type {Map<string, TranscriptFolders>} */
+  const transcriptFolders = new Map()
+  /** @type {Map<string, FileFingerprint & { session?: string }>} */
+  const transcriptSessions = new Map()
   // @ref LLP 0032#capture: pre-0032 Claude sessions carry no captured remote;
   // recover it by running git in the session's cwd at backfill time. Injectable
   // so tests stub the git lookup and stay hermetic.
@@ -143,6 +149,8 @@ export function createClaudeBackfillProvider(opts) {
         deriveRepo,
         resolver,
         sweepFingerprints,
+        transcriptFolders,
+        transcriptSessions,
         // Empty in a CLI process, which is the separation LLP 0067 relied on;
         // populated in the daemon, where the sweep and the recorder that holds
         // the drop set are one process.
@@ -196,13 +204,15 @@ function resolveSweepCron(config) {
  *   pluginName: string,
  *   deriveRepo: (cwd: string | undefined) => Promise<{ git_remote?: string, repo_root?: string }>,
  *   resolver: UsagePolicyResolver,
- *   sweepFingerprints: Map<string, { ino: number, size: number, mtimeMs: number }>,
+ *   sweepFingerprints: Map<string, FileFingerprint>,
+ *   transcriptFolders: Map<string, TranscriptFolders>,
+ *   transcriptSessions: Map<string, FileFingerprint & { session?: string }>,
  *   ignoredSessions?: Set<string>,
  * }} args
  * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runClaudeBackfill(args) {
-  const { ctx, projectsDir, extraProjectsDirs, stateFile, clientName, pluginName, deriveRepo, resolver, sweepFingerprints } = args
+  const { ctx, projectsDir, extraProjectsDirs, stateFile, clientName, pluginName, deriveRepo, resolver, sweepFingerprints, transcriptFolders, transcriptSessions } = args
   const { ignoredSessions } = args
   refreshSessionIgnores(ignoredSessions)
   // The fork fingerprints of the ignored sessions, read once per run: a fork
@@ -246,16 +256,39 @@ async function* runClaudeBackfill(args) {
     status: 'ok',
   })
 
+  /** @type {SessionContextRecord[]} */
+  let sessionRecords = []
+  /** @type {unknown} */
+  let recordsError
+  const recordsNow = createSessionContextReader(stateFile, (err) => { recordsError = err }, true)
+  const unread = new Set()
+  /** Said once a run. @param {string} name @param {unknown} err */
+  const cannotRead = (name, err) => {
+    if (unread.has(name)) return
+    unread.add(name)
+    const kind = name === stateFile ? 'session_context_read_failed' : 'transcript_read_failed'
+    log.warn(`claude.backfill.${kind}`, {
+      component: 'plugin.claude.backfill',
+      operation: 'backfill.scan',
+      source_path: name,
+      held_back: 'chat names, lines without a folder, and text brought in from elsewhere',
+      status: 'error',
+      error_kind: kind,
+      error: errMessage(err),
+    })
+  }
+
   let filesSeen = 0
   let filesRead = 0
   let filesUnchanged = 0
   let filesFailed = 0
   /** @type {Array<{ filePath: string, inContainer: boolean, fingerprint?: { ino: number, size: number, mtimeMs: number } }>} */
   const candidates = []
-  const presentPaths = new Set()
+  /** @type {Map<string, FileFingerprint | undefined>} */
+  const presentPaths = new Map()
   for (const found of walkRootsWithOrigin(projectsDir, extraProjectsDirs)) {
     if (presentPaths.has(found.filePath)) continue
-    presentPaths.add(found.filePath)
+    presentPaths.set(found.filePath, undefined)
     filesSeen += 1
     if (!ctx.sweep) {
       candidates.push(found)
@@ -264,6 +297,7 @@ async function* runClaudeBackfill(args) {
     let fingerprint
     try {
       fingerprint = await transcriptFingerprint(found.filePath)
+      presentPaths.set(found.filePath, fingerprint)
     } catch {
       filesFailed += 1
       continue
@@ -275,10 +309,12 @@ async function* runClaudeBackfill(args) {
     candidates.push({ ...found, fingerprint })
   }
   if (ctx.sweep) {
-    for (const filePath of sweepFingerprints.keys()) {
-      if (!presentPaths.has(filePath)) sweepFingerprints.delete(filePath)
+    for (const known of [sweepFingerprints, transcriptFolders, transcriptSessions]) {
+      for (const filePath of known.keys()) if (!presentPaths.has(filePath)) known.delete(filePath)
     }
   }
+  // A session's own transcript right before those of its subagents, so it is not read twice.
+  candidates.sort((a, b) => a.filePath.replace(/\.jsonl$/, '') < b.filePath.replace(/\.jsonl$/, '') ? -1 : 1)
 
   // A failed ownership read is not evidence that these are Claude sessions.
   // Stop before yielding any rows, so repairing a locked or drifted store
@@ -345,19 +381,6 @@ async function* runClaudeBackfill(args) {
     }
   }
 
-  // Degrades to [] on error so a missing or unreadable channel never
-  // aborts the backfill: the join is best-effort and `cwd` /
-  // `git_branch` are nullable columns.
-  const sessionRecords = candidates.length === 0 ? [] : await createSessionContextReader(stateFile, (err) => {
-    log.warn('claude.backfill.session_context_read_failed', {
-      component: 'plugin.claude.backfill',
-      operation: 'backfill.scan',
-      state_file: stateFile,
-      status: 'error',
-      error_kind: 'session_context_read_failed',
-      error: errMessage(err),
-    })
-  })()
   // Subagent → spawning tool call: one scan per transcript root builds
   // the agent-id → toolUseId map from the `agent-<id>.meta.json` sidecars,
   // so backfilled subagent rows carry the same `spawned_by_tool_use_id`
@@ -374,6 +397,82 @@ async function* runClaudeBackfill(args) {
         if (!agentMeta.has(agentId)) agentMeta.set(agentId, meta)
       }
     }
+  }
+
+  const roots = [projectsDir, ...extraProjectsDirs ?? []].map((dir) => path.join(dir, path.sep))
+  /** What a transcript's place says of its chat stands below the root: a home can lie in a directory of any name. @param {string} filePath */
+  const belowRoot = (filePath) => filePath.slice(roots.find((root) => filePath.startsWith(root))?.length ?? 0)
+  /** @param {string} filePath */
+  const isSubagentFile = (filePath) => isSubagentPlace(belowRoot(filePath))
+  /** @type {Map<string, string[]>} the transcripts of each session, those of its subagents too */
+  const filesBySession = new Map()
+  for (const [filePath, fingerprint] of candidates.length > 0 ? presentPaths : []) {
+    for (const session of await sessionsOf(filePath, path.basename(chatOf(belowRoot(filePath))), fingerprint, transcriptSessions)) {
+      const files = filesBySession.get(session)
+      if (files) files.push(filePath)
+      else filesBySession.set(session, [filePath])
+    }
+  }
+  /** @type {Map<string, { folders: Set<string>, records: SessionContextRecord[], unread: boolean }>} */
+  const foldersBySession = new Map()
+  /**
+   * The folders that the transcripts and the records of a session name, and
+   * what could not be read. Looked up when the session's own transcript has
+   * been read: a subagent whose answer stands in it is there by now. For a
+   * subagent's transcript only the session's own is looked at again: what the
+   * chat sent it stands behind the chat's own line.
+   *
+   * What is there and cannot be read may name a closed folder.
+   *
+   * @ref LLP 0654#unread [implements]: one answer for the hook's records, a transcript and the directory of the subagents
+   * @param {string} session one the transcript has lines of
+   * @param {string} filePath the transcript just read
+   * @param {FileFingerprint} fingerprint taken before that
+   * @param {Set<string>} own the folders it names
+   */
+  const foldersOfSession = async (session, filePath, fingerprint, own) => {
+    const earlier = isSubagentFile(filePath) ? foldersBySession.get(session) : undefined
+    const known = earlier ?? { folders: new Set(), records: [], unread: false }
+    foldersBySession.set(session, known)
+    for (const cwd of own) known.folders.add(cwd)
+    let files = filesBySession.get(session) ?? []
+    if (earlier) files = files.filter((other) => !isSubagentFile(other))
+    else {
+      recordsError = undefined
+      const records = await recordsNow()
+      if (recordsError === undefined) sessionRecords = records
+      else {
+        cannotRead(stateFile, recordsError)
+        known.unread = true
+      }
+      known.records = sessionRecords.filter((record) => record.session_id === session).reverse()
+      const place = belowRoot(filePath)
+      const dir = path.join(filePath.slice(0, filePath.length - place.length), chatOf(place), 'subagents')
+      try {
+        files = [...new Set([...files, ...walkTranscriptRoots([dir], true)])]
+      } catch (err) {
+        cannotRead(dir, err)
+        known.unread = true
+      }
+      if (files.length > 1) transcriptFolders.set(filePath, { fingerprint, folders: own })
+    }
+    for (const other of files) {
+      if (other === filePath) continue
+      try {
+        const now = await transcriptFingerprint(other)
+        let named = transcriptFolders.get(other)
+        if (!named || !sameFingerprint(named.fingerprint, now)) {
+          named = { fingerprint: now, folders: new Set() }
+          await loadTranscriptFile(other, addFolder.bind(undefined, named.folders), true)
+          transcriptFolders.set(other, named)
+        }
+        for (const cwd of named.folders) known.folders.add(cwd)
+      } catch (err) {
+        cannotRead(other, err)
+        known.unread = true
+      }
+    }
+    return known
   }
 
   let sessionsProjected = 0
@@ -393,13 +492,19 @@ async function* runClaudeBackfill(args) {
     const failedBefore = ctx.itemsFailed ?? 0
     /** @type {TranscriptEntry[]} */
     let entries
+    /** @type {Set<string>} */
+    const own = new Set()
+    /** @type {Map<string, Awaited<ReturnType<typeof foldersOfSession>>>} */
+    const known = new Map()
     /** @type {Map<string, Set<string>>} */
     const forks = new Map()
     const transcriptOwnedSessions = new Set()
     /** @type {Set<string> | undefined} */
     let toolEvidenceSessions
     try {
+      const readAt = fingerprint ?? await transcriptFingerprint(filePath)
       entries = await loadTranscriptFile(filePath, row => {
+        addFolder(own, row)
         const evidence = openCodeTranscriptSession(row)
         if (evidence?.launched) transcriptOwnedSessions.add(evidence.sessionId)
         else if (evidence) (toolEvidenceSessions ??= new Set()).add(evidence.sessionId)
@@ -412,16 +517,10 @@ async function* runClaudeBackfill(args) {
           neighbors.add(b)
           forks.set(a, neighbors)
         }
-      })
+      }, true)
+      for (const { sessionId } of entries) if (!known.has(sessionId)) known.set(sessionId, await foldersOfSession(sessionId, filePath, readAt, own))
     } catch (err) {
-      log.warn('claude.backfill.transcript_read_failed', {
-        component: 'plugin.claude.backfill',
-        operation: 'backfill.scan',
-        source_path: filePath,
-        status: 'error',
-        error_kind: 'transcript_read_failed',
-        error: errMessage(err),
-      })
+      cannotRead(filePath, err)
       filesFailed += 1
       continue
     }
@@ -492,33 +591,46 @@ async function* runClaudeBackfill(args) {
         continue
       }
 
-      const windowed = filterByWindow(sessionEntries, window)
       const record = pickLatestMatching(sessionRecords, { sessionId, transcriptPath: filePath })
 
-      // @ref LLP 0050 [implements]: capture-seam drop for backfill. Skip an
-      // ignored session BEFORE projecting/writing it, else `hyp backfill` would
-      // silently re-import the exact sessions ignored live (LLP 0049#requirements
-      // R1). The cwd precedence mirrors projectedExchangeFromEntries (the
-      // hook-written record wins, else the first transcript line's cwd), so the
-      // session is tested on the same cwd the row would have carried.
-      const sessionCwd = record?.cwd ?? windowed.find((entry) => entry.cwd)?.cwd
-      const sessionPolicy = sessionCwd ? resolver.resolve(sessionCwd) : null
-      if (sessionPolicy?.class === 'ignore') {
+      // @ref LLP 0050 [implements]: capture-seam drop for backfill, before
+      // projecting or writing (LLP 0049#requirements R1).
+      // @ref LLP 0654#line-folder [implements]: each line is judged by its own folder, so a chat that changed folders is taken in part
+      /** @type {Map<string, ResolveResult>} */
+      const policies = new Map()
+      /** @param {string} cwd */
+      const policyOf = (cwd) => {
+        const policy = policies.get(cwd) ?? resolver.resolve(cwd)
+        policies.set(cwd, policy)
+        return policy
+      }
+      // Decided on the whole session: a window may cut the line that says
+      // where a later one belongs.
+      const { folders, records, unread: missing } = known.get(sessionId) ?? { folders: own, records: [], unread: false }
+      const alone = !filesBySession.get(sessionId)?.some((other) => other !== filePath && !isSubagentFile(other))
+      const { strictest, waiting, nameless } = nameLineFolders(sessionEntries, policyOf, folders, alone, records, missing)
+      const windowed = filterByWindow(sessionEntries, window)
+      const ignored = windowed.filter((entry) => entry.cwd && policyOf(entry.cwd).class === 'ignore')
+      if (ignored.length > 0) {
+        const policy = policyOf(/** @type {string} */ (ignored[0].cwd))
         // A fail-safe clamp (declared token unimplemented) escalates to warn
         // so an operator can tell it from an intended ignore (R3 SHOULD).
-        log[sessionPolicy.warn ? 'warn' : 'info']('claude.backfill.usage_policy_drop', {
+        log[policy.warn ? 'warn' : 'info']('claude.backfill.usage_policy_drop', {
           component: 'plugin.claude.backfill',
           operation: 'usage_policy_drop',
           session_id: sessionId,
-          declared: sessionPolicy.declared,
-          governed_by: sessionPolicy.governedBy,
+          lines_dropped: ignored.length,
+          declared: policy.declared,
+          governed_by: policy.governedBy,
           status: 'ok',
-          ...(sessionPolicy.warn ? { warn: sessionPolicy.warn } : {}),
+          ...(policy.warn ? { warn: policy.warn } : {}),
         })
-        continue
       }
-      // @ref LLP 0624#scoped [implements]: a folder-limited import skips another folder's session before projecting it
-      if (ctx.folder && !(sessionCwd && isEqualOrDescendant(path.resolve(sessionCwd), ctx.folder))) continue
+      /** @param {TranscriptEntry} entry */
+      const wanted = (entry) => !waiting.has(entry) && !(entry.cwd && policyOf(entry.cwd).class === 'ignore')
+      // @ref LLP 0624#scoped [implements]: a folder-limited import skips a session with no line in that folder before projecting it
+      const { folder } = ctx
+      if (!windowed.some((entry) => wanted(entry) && (!folder || (entry.cwd && isEqualOrDescendant(path.resolve(entry.cwd), folder))))) continue
 
       // Claude Desktop writes its sessions into THIS transcript tree, tagged
       // `entrypoint: "claude-desktop"`. Importing them because they happen to
@@ -567,14 +679,16 @@ async function* runClaudeBackfill(args) {
         record,
         agentMeta,
         deriveRepo: deriveRepoCached,
+        wanted,
       })
       if (!exchange) continue
 
       // @ref LLP 0556#updates: title records have no timestamp and must be
       // read from the whole file, including records outside the message window.
+      // @ref LLP 0654#carried [implements]: a name speaks of the whole chat, so it belongs to the strictest folder in it
       let title
       let titleRevision = 0
-      for (const entry of sessionEntries) {
+      for (const entry of nameless ? [] : sessionEntries) {
         if (!entry.session_title) continue
         titleRevision++
         if (entry.session_title_kind === 'custom-title' || title?.kind !== 'custom-title') {
@@ -585,6 +699,9 @@ async function* runClaudeBackfill(args) {
         updatedAt: new Date((fingerprint ?? await transcriptFingerprint(filePath)).mtimeMs).toISOString(),
         revision: String(title.revision),
       }) : false
+      if (titleCaptured && strictest && policyOf(strictest).class !== 'full') {
+        exchange.messages[exchange.messages.length - 1].cwd = strictest
+      }
 
       sessionsProjected += 1
       messagesProjected += exchange.messages.length
@@ -618,6 +735,10 @@ async function* runClaudeBackfill(args) {
     }
   }
 
+  if (!ctx.sweep && unread.size > 0) {
+    const [first] = unread
+    yield { type: 'event', event: 'import_unavailable', attributes: { note: `Some Claude messages were held back. Make this readable, then run the import again: ${first}${unread.size > 1 ? ` and ${unread.size - 1} more` : ''}` } }
+  }
   log.info('claude.backfill.scan_complete', {
     component: 'plugin.claude.backfill',
     operation: 'backfill.scan',
@@ -713,6 +834,199 @@ function groupBySession(entries) {
   return bySession
 }
 
+/** Tools whose results speak only of the folder they were called in, or of none. */
+const FILE_TOOLS = ['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Grep', 'Glob', 'AskUserQuestion', 'WebSearch', 'WebFetch', 'TodoWrite']
+/** Those that cannot change it either. A subagent has a folder of its own. */
+const KEEPING_TOOLS = new Set([...FILE_TOOLS, 'Agent', 'Task'])
+/** Tools whose results speak only of the folder they ran in, or of the one a shell command went to. */
+const OWN_FOLDER_TOOLS = new Set([...FILE_TOOLS, 'Bash'])
+
+/**
+ * Does a call name a file that Claude Code wrote an earlier result to: the
+ * output of a background task, or a result that was too long for the chat?
+ *
+ * @param {Record<string, unknown>} input
+ */
+function namesSavedResult({ command, file_path, path, glob }) {
+  const text = [command, file_path, path, glob].join(' ')
+  return /\btool-results\b/.test(text) || (/\btasks\b/.test(text) && /\.output\b/.test(text)) || /(^|[\\/])tasks[\\/]?$/.test(String(path))
+}
+
+/** Tags of what Claude Code adds, wherever they stand, in a line of the person too. */
+const CLIENTS_TAG = /<(task-notification|system-reminder|teammate-message|local-command-(caveat|stdout|stderr)|bash-(stdout|stderr)|user-prompt-submit-hook)[\s>]/
+/** Tags that open a line the person sent, where Claude Code did not mark who did. */
+const PERSONS_TAG = /^\s*<(pasted_content|command-message|command-name|bash-input)[\s>]/
+
+/**
+ * Give every line of a session the folder it belongs to, in its `cwd`. Returns
+ * the strictest folder of the session, the lines that are not to be taken yet,
+ * and whether its name stays out. A closed folder is an ignored or a local-only one.
+ *
+ * A line that speaks only of its own folder belongs to that one, and every
+ * other line to the strictest the session names. The result of a tool that can
+ * change the folder may name the one before or the one after, so it takes the
+ * folders up to the reply too, and waits for it, with the other lines that can
+ * repeat it. In a session that names no closed folder no line changes its class.
+ *
+ * Needs the entries in time order, as `loadTranscriptFile` returns them. Cost:
+ * a fixed number of steps for each of them, and one policy question a folder.
+ *
+ * @ref LLP 0654#line-folder [implements]
+ * @ref LLP 0654#carried [implements]: a line never gets a more open folder than what it carries
+ * @param {TranscriptEntry[]} entries
+ * @param {(cwd: string) => ResolveResult} policyOf
+ * @param {Set<string>} folders all that the transcripts of the session name
+ * @param {boolean} alone the chat has no other transcript of its own
+ * @param {SessionContextRecord[]} records those of the session, newest first
+ * @param {boolean} unread not everything that could name a folder could be read
+ * @returns {{ strictest: string | undefined, waiting: Set<TranscriptEntry>, nameless: boolean }}
+ */
+function nameLineFolders(entries, policyOf, folders, alone, records, unread) {
+  /** @param {string | undefined} a @param {string | undefined} b @returns {string | undefined} `a`, unless `b` is stricter */
+  const stricter = (a, b) => !a || (b && b !== a && CLASS_RANK[policyOf(b).class] > CLASS_RANK[policyOf(a).class]) ? b : a
+  /** @type {string | undefined} */
+  let strictest
+  for (const { cwd } of entries) strictest = stricter(strictest, cwd)
+  for (const { cwd } of records) strictest = stricter(strictest, cwd)
+  // An open folder of another transcript does not say where this one was.
+  for (const cwd of folders) if (policyOf(cwd).class !== 'full') strictest = stricter(strictest, cwd)
+
+  /** @type {Map<string, ToolCall>} read ahead of the lines: a call can sort behind its result */
+  const calls = new Map()
+  /** @type {Set<string | undefined>} the messages with a call that can change the folder */
+  const moving = new Set()
+  /** @type {Map<string, number>} the place of the first call of each message */
+  const places = new Map()
+  for (const [at, { content, cwd, messageId }] of entries.entries()) {
+    for (const block of Array.isArray(content) ? content : []) {
+      if (!isPlainObject(block) || block.type !== 'tool_use' || typeof block.id !== 'string') continue
+      const name = String(block.name)
+      const input = isPlainObject(block.input) ? block.input : {}
+      const own = OWN_FOLDER_TOOLS.has(name) && !namesSavedResult(input)
+      if (messageId && !places.has(messageId)) places.set(messageId, at)
+      calls.set(block.id, { own, cwd, messageId, at: places.get(messageId ?? '') ?? at })
+      if (!KEEPING_TOOLS.has(name)) moving.add(messageId)
+    }
+  }
+  /** @type {Set<TranscriptEntry>} */
+  const waiting = new Set()
+  const first = entries.find((entry) => entry.role && (entry.is_compact_summary || speaksForItself(entry, calls)))
+  // It sums up a chat that is not here, and nothing says where that was.
+  const opens = !!first?.is_compact_summary && alone
+  if (first && opens) waiting.add(first)
+  // `held` are the results that wait and the lines behind them, `since` is the
+  // first call of those results, `visits` the last line in a folder of each class.
+  /** @type {Map<string, { last?: string, held: TranscriptEntry[], since: number, calledBy: Set<string>, visits: Map<string, { at: number, cwd: string }> }>} */
+  const threads = new Map()
+  for (const [at, entry] of entries.entries()) {
+    const of = entry.agent_id ?? String(!!entry.is_sidechain)
+    let thread = threads.get(of)
+    if (!thread) threads.set(of, thread = { held: [], since: Infinity, calledBy: new Set(), visits: new Map() })
+    if (unread && !entry.cwd) waiting.add(entry)
+    const own = entry.cwd ?? stricter(thread.last, strictest)
+    entry.cwd = thread.last = own
+    if (own) thread.visits.set(policyOf(own).class, { at, cwd: own })
+    // Another call of the same message is not yet the reply to its results.
+    if (thread.held.length > 0 && entry.role === 'assistant' && !thread.calledBy.has(entry.messageId ?? '')) {
+      const visits = [...thread.visits.values()].filter((visit) => visit.at >= thread.since)
+      for (const held of thread.held) for (const { cwd } of visits) held.cwd = stricter(held.cwd, cwd)
+      thread.held = []
+      thread.since = Infinity
+      thread.calledBy.clear()
+    }
+    let holds = false
+    if (entry.role && !speaksForItself(entry, calls)) {
+      entry.cwd = stricter(own, strictest)
+      if (unread) waiting.add(entry)
+      holds = thread.held.length > 0
+    }
+    for (const id of resultIds(entry)) {
+      const call = calls.get(id)
+      if (call) entry.cwd = stricter(entry.cwd, call.cwd ?? strictest)
+      if (call && !moving.has(call.messageId)) continue
+      thread.since = Math.min(thread.since, at, call?.at ?? at)
+      if (call?.messageId) thread.calledBy.add(call.messageId)
+      holds = true
+    }
+    if (holds) thread.held.push(entry)
+  }
+  for (const { held } of threads.values()) for (const entry of held) waiting.add(entry)
+  return { strictest, waiting, nameless: opens || unread || (!!strictest && policyOf(strictest).class === 'ignore') }
+}
+
+/**
+ * Does a line speak only of its own folder? What the assistant wrote and called
+ * does, what the person sent, and the results of the tools on the list. A line
+ * of any other kind, a new one too, can repeat something from elsewhere, and
+ * one block of that kind is enough.
+ *
+ * Claude Code says who sent a line from 2.1.241 on, and a line without a mark
+ * is its own. Before that, what it adds itself begins with a tag. A mark nobody
+ * knows is not the person's.
+ *
+ * @ref LLP 0654#carried [implements]: the list names what is safe, by name
+ * @param {TranscriptEntry} entry
+ * @param {Map<string, ToolCall>} calls
+ * @returns {boolean}
+ */
+function speaksForItself(entry, calls) {
+  const { role, content, provider_type, provider_uuid, client_version, is_compact_summary, origin, prompt_source } = entry
+  if (role === 'assistant') return provider_type === 'assistant'
+  const is_sidechain = entry.is_sidechain || !!entry.agent_id
+  const marked = provider_type === 'user' && !entry.is_meta
+    && (deriveIsUserInput({ role, is_compact_summary, is_sidechain, client_name: 'claude', client_version, provider_uuid: provider_uuid ?? 'none', attributes: withTurnOrigin(undefined, entry) }) ?? (origin || prompt_source ? false : undefined))
+  return (Array.isArray(content) ? content : [{ type: 'text', text: content }]).every((block) => {
+    if (!isPlainObject(block)) return false
+    if (block.type === 'tool_result') return !!calls.get(String(block.tool_use_id))?.own
+    if (!['text', 'image', 'document'].includes(String(block.type))) return false
+    const text = String(block.text)
+    if (CLIENTS_TAG.test(text)) return false
+    return marked ?? (!/^\s*<[a-z]/i.test(text) || PERSONS_TAG.test(text))
+  })
+}
+
+/** @param {TranscriptEntry} entry @returns {string[]} the calls whose results a line holds */
+function resultIds({ content }) {
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block) => isPlainObject(block) && block.type === 'tool_result' ? String(block.tool_use_id) : [])
+}
+
+/** Add the folder a row of a transcript names, also of one that is no message. @param {Set<string>} folders @param {unknown} row */
+function addFolder(folders, row) {
+  if (isPlainObject(row) && typeof row.cwd === 'string' && row.cwd) folders.add(row.cwd)
+}
+
+/** @param {string} place below the root @returns {boolean} older versions of Claude Code wrote a subagent's transcript beside the chat */
+const isSubagentPlace = (place) => /.[\\/]subagents[\\/]|(^|[\\/])agent-[^\\/]*$/.test(place)
+
+/** @param {string} place below the root @returns {string} the place of the chat, for a subagent's transcript too */
+const chatOf = (place) => /^(.+?)(?:[\\/]subagents[\\/].*|\.jsonl)$/.exec(place)?.[1] ?? place
+
+/**
+ * The sessions a transcript belongs to: the one its first line with an id
+ * names, and the one of its place and name. They differ in the copy of a chat
+ * that went on under a new id, and in a renamed file.
+ *
+ * @param {string} filePath
+ * @param {string} byPlace the session that its place and name say
+ * @param {FileFingerprint | undefined} fingerprint
+ * @param {Map<string, FileFingerprint & { session?: string }>} known kept between imports, while a file only grows
+ * @returns {Promise<Set<string>>}
+ */
+async function sessionsOf(filePath, byPlace, fingerprint, known) {
+  const sessions = new Set([byPlace])
+  try {
+    const now = fingerprint ?? await transcriptFingerprint(filePath)
+    let named = known.get(filePath)
+    if (!named || named.ino !== now.ino || (named.session ? named.size > now.size : named.size !== now.size)) {
+      named = { ...now, session: await firstSessionId(filePath) }
+    }
+    known.set(filePath, { ...named, size: now.size })
+    if (named.session) sessions.add(named.session)
+  } catch { /* the import of the file itself reports it */ }
+  return sessions
+}
+
 /**
  * Project one session's entries into an `AiGatewayProjectedExchange`.
  * Returns `undefined` when no entry carries a usable message (so the
@@ -726,11 +1040,13 @@ function groupBySession(entries) {
  *   agentMeta: Map<string, { tool_use_id: string, fork?: boolean }>,
  *   deriveRepo: (cwd: string | undefined) => Promise<{ git_remote?: string, repo_root?: string }>,
  *   usageCarrier?: 'first' | 'last',
- * }} args
+ *   wanted?: (entry: TranscriptEntry) => boolean,
+ * }} args `wanted` says that each entry names its own folder, and which of
+ *   them to take; without it the whole session belongs to the record's folder
  * @returns {Promise<AiGatewayProjectedExchange | undefined>}
  */
 export async function projectedExchangeFromEntries(args) {
-  const { sessionId, entries, clientName, record, agentMeta, deriveRepo, usageCarrier = 'last' } = args
+  const { sessionId, entries, clientName, record, agentMeta, deriveRepo, usageCarrier = 'last', wanted } = args
   /** @type {AiGatewayProjectedMessage[]} */
   const messages = []
   /** @type {string | undefined} */
@@ -739,6 +1055,9 @@ export async function projectedExchangeFromEntries(args) {
   let startedAtMs
   /** @type {string | undefined} */
   let transcriptCwd
+  let position = 0
+  /** @type {Array<string | undefined>} the folder of each message taken, with `wanted` */
+  const folders = []
   // Usage is a response-level (per API message) figure that Claude Code
   // duplicates onto every block line of an assistant turn. By default record
   // the last block per API message id so usage is stamped on only one block:
@@ -761,6 +1080,13 @@ export async function projectedExchangeFromEntries(args) {
     const stampUsage = !entry.messageId || usageIndexByMessageId.get(entry.messageId) === index
     const message = projectedMessageFromEntry(entry, agentMeta, stampUsage)
     if (!message) continue
+    const at = position++
+    if (wanted) {
+      if (!wanted(entry)) continue
+      // Its place in the session, which must not depend on what was left out.
+      if (at !== messages.length) message.message_index = at
+      folders.push(entry.cwd)
+    }
     messages.push(message)
     if (!clientVersion && entry.client_version) clientVersion = entry.client_version
     if (entry.timestampMs !== undefined && (startedAtMs === undefined || entry.timestampMs < startedAtMs)) {
@@ -787,20 +1113,23 @@ export async function projectedExchangeFromEntries(args) {
   }
   if (startedAtMs !== undefined) exchange.conversation_started_at = new Date(startedAtMs).toISOString()
   if (clientVersion) exchange.client_version = clientVersion
-  // The hook-written record wins (it captured cwd in the live session); the
-  // transcript line's cwd is the fallback for sessions whose record predates
-  // cwd capture, so backfilled rows carry a cwd the join can key on.
-  const cwd = record?.cwd ?? transcriptCwd
+  // The newest line taken names the folder of the session, and only a message
+  // from elsewhere names its own. Without per-line folders the record wins and
+  // the first line is the fallback, so the rows carry a cwd the join can key on.
+  const cwd = wanted ? folders[folders.length - 1] : record?.cwd ?? transcriptCwd
   if (cwd) exchange.cwd = cwd
-  if (record?.git_branch) exchange.git_branch = record.git_branch
+  folders.forEach((folder, i) => { if (folder !== cwd) messages[i].cwd = folder })
+  // @ref LLP 0654#repository [implements]: a record of another folder speaks of this one when both are in its checkout
+  const repo = !wanted || cwd === record?.cwd || (cwd && record?.repo_root && isInCheckout(cwd, record.repo_root)) ? record : undefined
+  if (repo?.git_branch) exchange.git_branch = repo.git_branch
   // @ref LLP 0032#capture: repo identity rides the same hook-written
   // session-context record as cwd/git_branch; the live projector stamps these
   // too (projector.js), so backfilled and live Claude rows converge identically.
   // Unlike Codex, the Claude hook captures `git rev-parse --show-toplevel`, so
   // repo_root is a verified toplevel and File keys bridge safely.
-  if (record?.git_remote) exchange.git_remote = record.git_remote
-  if (record?.head_sha) exchange.head_sha = record.head_sha
-  if (record?.repo_root) exchange.repo_root = record.repo_root
+  if (repo?.git_remote) exchange.git_remote = repo.git_remote
+  if (repo?.head_sha) exchange.head_sha = repo.head_sha
+  if (repo?.repo_root) exchange.repo_root = repo.repo_root
   // @ref LLP 0032#capture: sessions recorded before the hook captured git
   // identity have a record with no remote; recover it by running git in the
   // recovered cwd. Only when the record didn't already supply a remote, and

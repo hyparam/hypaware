@@ -1,6 +1,6 @@
 // @ts-check
 
-import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
+import { isInCheckout, isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { canonicalJson, isPlainObject, parseMaybeJson, sha256Hex, stringValue, stripVolatileBlockFields } from 'hypaware/core/util'
 
 export const SCHEMA_VERSION = 10
@@ -787,6 +787,16 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
   /** @type {Record<string, unknown>[]} */
   const rows = []
 
+  // Asked only for a message that names a folder of its own, once a folder.
+  /** @type {Map<string, boolean>} */
+  const sharing = new Map()
+  /** @param {string} cwd */
+  const sharesRepo = (cwd) => {
+    let shares = sharing.get(cwd)
+    if (shares === undefined) sharing.set(cwd, shares = !!projection.repo_root && isInCheckout(cwd, projection.repo_root))
+    return shares
+  }
+
   for (let i = 0; i < projection.messages.length; i++) {
     const message = projection.messages[i]
     // @ref LLP 0416#ordering: incremental producers supply a stable session position
@@ -848,6 +858,7 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
       identity,
       conversationLookup,
       metadataOnly,
+      sharesRepo,
     })
 
     for (const row of parts) {
@@ -1129,6 +1140,11 @@ function expandMessageParts(ctx) {
     stringValue(ctx.projection.client_name)
   )
 
+  // @ref LLP 0654#repository [implements]: a message keeps the folder it was
+  // written in, and has the exchange's repository when that folder is in it
+  const cwd = stringValue(ctx.message.cwd) ?? ctx.projection.cwd
+  const repo = !cwd || cwd === ctx.projection.cwd || ctx.sharesRepo(cwd) ? ctx.projection : undefined
+
   const base = {
     schema_version: SCHEMA_VERSION,
     session_id: ctx.sessionId,
@@ -1152,13 +1168,13 @@ function expandMessageParts(ctx) {
     conversation_started_at: ctx.conversationStarted,
     conversation_source: ctx.projection.conversation_source,
     client_name: stringValue(ctx.projection.client_name),
-    cwd: ctx.projection.cwd,
-    git_branch: ctx.projection.git_branch,
+    cwd,
+    git_branch: repo?.git_branch,
     // @ref LLP 0032#capture: repo identity for the graph bridge, exchange-level
     // like cwd/git_branch (captured by the Claude hook / Codex turn metadata).
-    git_remote: ctx.projection.git_remote,
-    head_sha: ctx.projection.head_sha,
-    repo_root: ctx.projection.repo_root,
+    git_remote: repo?.git_remote,
+    head_sha: repo?.head_sha,
+    repo_root: repo?.repo_root,
     client_version: ctx.projection.client_version,
     entrypoint: stringValue(ctx.message.entrypoint) ?? ctx.projection.entrypoint,
     user_type: stringValue(ctx.message.user_type) ?? ctx.projection.user_type,

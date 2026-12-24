@@ -62,13 +62,13 @@ export async function appendSessionContext(filePath, record, opts = {}) {
  * long-lived Claude install has accumulated older hook events.
  *
  * @param {string} filePath
- * @param {{ maxBytes?: number }} [opts]
+ * @param {{ maxBytes?: number, whole?: boolean }} [opts] `whole`: throw when the file is there and cannot be read
  * @returns {Promise<SessionContextRecord[]>}
  */
 export async function readSessionContext(filePath, opts = {}) {
   /** @type {SessionContextRecord[]} */
   const out = []
-  const raw = await readTail(filePath, positiveInt(opts.maxBytes) ?? SESSION_CONTEXT_READ_TAIL_BYTES)
+  const raw = await readTail(filePath, positiveInt(opts.maxBytes) ?? SESSION_CONTEXT_READ_TAIL_BYTES, opts.whole)
   if (!raw) return out
   const lines = raw.split('\n')
   try {
@@ -272,8 +272,9 @@ function compactBody(records, { maxBytes, maxRecords }) {
  *
  * @param {string} filePath
  * @param {number} maxBytes
+ * @param {boolean} [whole]
  */
-async function readTail(filePath, maxBytes) {
+async function readTail(filePath, maxBytes, whole) {
   let handle
   try {
     handle = await fsp.open(filePath, 'r')
@@ -284,11 +285,13 @@ async function readTail(filePath, maxBytes) {
     if (length <= 0) return ''
     const buffer = Buffer.alloc(length)
     const { bytesRead } = await handle.read(buffer, 0, length, start)
+    if (whole && bytesRead < length) throw new Error(`read ${bytesRead} of ${length} bytes`)
     const text = buffer.subarray(0, bytesRead).toString('utf8')
     if (start === 0) return text
     const newline = text.indexOf('\n')
     return newline === -1 ? '' : text.slice(newline + 1)
-  } catch {
+  } catch (err) {
+    if (whole && /** @type {{ code?: string }} */ (err)?.code !== 'ENOENT') throw err
     return ''
   } finally {
     await handle?.close().catch(() => undefined)
@@ -313,9 +316,10 @@ function positiveInt(value) {
  *
  * @param {string} stateFile
  * @param {(err: unknown) => void} [onError]
+ * @param {boolean} [whole] report a failed read too, not only a failed look at the file
  * @returns {() => Promise<SessionContextRecord[]>}
  */
-export function createSessionContextReader(stateFile, onError) {
+export function createSessionContextReader(stateFile, onError, whole) {
   /** @type {number | undefined} */
   let size
   /** @type {number | undefined} */
@@ -332,7 +336,7 @@ export function createSessionContextReader(stateFile, onError) {
         return records
       }
       if (size === stat.size && mtimeMs === stat.mtimeMs) return records
-      records = await readSessionContext(stateFile)
+      records = await readSessionContext(stateFile, { whole })
       size = stat.size
       mtimeMs = stat.mtimeMs
       return records
