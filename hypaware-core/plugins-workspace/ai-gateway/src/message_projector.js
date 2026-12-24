@@ -1121,6 +1121,7 @@ function resolveIdentity(ctx) {
  *   identity: { messageId: string, previousMessageId: string[], fromFallback: boolean },
  *   conversationLookup: Map<string, { tool_name?: string }>,
  *   metadataOnly: boolean,
+ *   sharesRepo: (cwd: string) => boolean,
  * }} ctx
  * @returns {Record<string, unknown>[]}
  */
