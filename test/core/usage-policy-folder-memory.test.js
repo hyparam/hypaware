@@ -609,7 +609,10 @@ test('while a line is damaged, opening a folder that is there does not open what
   const work = folder(path.join(m.root, 'work'))
   const secret = folder(path.join(work, 'secret'), 'local-only')
   m.resolver().resolve(secret)
-  fs.writeFileSync(m.file, fs.readFileSync(m.file, 'utf8').replace('"local-only"}', '"loc'))
+  const whole = fs.readFileSync(m.file, 'utf8')
+  const torn = whole.replace('"local-only"}', '"loc')
+  assert.notEqual(torn, whole)
+  fs.writeFileSync(m.file, torn)
   remove(secret)
   const sub = path.join(secret, 'sub')
   const closed = (/** @type {string} */ when) => {

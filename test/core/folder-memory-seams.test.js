@@ -71,6 +71,20 @@ function machine() {
 /** @param {string} dir */
 const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true })
 
+/**
+ * Cut the line of a `local-only` folder short, as a crash would. Goes by the
+ * line as it is written: JSON doubles the backslashes of a Windows path.
+ *
+ * @param {string} file
+ * @param {string} dir
+ */
+function damageLineOf(file, dir) {
+  const text = fs.readFileSync(file, 'utf8')
+  const line = JSON.stringify({ dir, class: 'local-only' })
+  assert.ok(text.includes(line), text)
+  fs.writeFileSync(file, text.replace(line, () => line.slice(0, line.lastIndexOf('ass"'))))
+}
+
 test('the export holds back the rows of a marked folder that is gone', async () => {
   const m = machine()
   const secret = m.folder('secret', 'local-only')
@@ -258,7 +272,8 @@ test('hyp privacy set stores its entry beside a .hypignore, and says that both m
   const m = machine()
   const dir = m.folder('work', 'local-only')
   const file = path.join(dir, '.hypignore')
-  assert.match((await m.run('privacy set', dir, 'local-only')).stdout, new RegExp(`^marked .*, and ${file} marks it too\\n$`))
+  const marked = (await m.run('privacy set', dir, 'local-only')).stdout
+  assert.ok(marked.startsWith('marked ') && marked.endsWith(`, and ${file} marks it too\n`), marked)
   assert.equal((await m.run('privacy set', dir, 'local-only')).stdout, `already local-only (governed by machine-local policy store), and ${file} marks it too\n`)
   fs.rmSync(file)
   assert.equal(m.resolver().resolve(dir).class, 'local-only')
@@ -466,7 +481,7 @@ for (const above of /** @type {const} */ (['marker', 'entry'])) {
     const child = m.folder('outer/parent/child', 'local-only')
     const file = folderMemoryPath(m.stateDir)
     m.resolver().resolve(child)
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(`${child}","class":"local-only"}`, `${child}","cl`))
+    damageLineOf(file, child)
     remove(parent)
     const res = await m.run('unignore', parent)
     assert.equal(res.code, 0)
@@ -487,7 +502,7 @@ test('taking back what is remembered of a deleted folder does not open what a da
     m.folder('parent/child', 'local-only')
     const file = folderMemoryPath(m.stateDir)
     for (const dir of [parent, child]) m.resolver().resolve(dir)
-    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(`${child}","class":"local-only"}`, `${child}","cl`))
+    damageLineOf(file, child)
     remove(parent)
     const res = await m.run(verb[0], parent, ...verb.slice(1))
     assert.equal(m.resolver().resolve(child).class, 'local-only', verb[0])
@@ -562,10 +577,10 @@ test('the repair of a damaged line keeps the folder it names closed, and lets th
   m.resolver().resolve(secret)
   remove(secret)
   remove(open)
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"local-only"}', '"loc'))
+  damageLineOf(file, secret)
   assert.deepEqual([m.resolver().resolve(secret).class, m.resolver().resolve(open).class], ['local-only', 'local-only'])
   assert.equal((await m.run('privacy set', secret, 'local-only')).code, 0)
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((line) => !line.includes('"loc') || line.endsWith('}')).join('\n'))
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((line) => line === '' || line.endsWith('}')).join('\n'))
   assert.deepEqual([m.resolver().resolve(secret).class, m.resolver().resolve(open).class], ['local-only', 'full'])
 })
 
