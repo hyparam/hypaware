@@ -2,13 +2,14 @@
 
 import fs from 'node:fs/promises'
 import { withIncomingPartChecks } from '../../ai-gateway/src/dataset.js'
+import { deriveIsUserInput } from '../../ai-gateway/src/is_user_input.js'
 import { captureSessionTitle } from '../../../../src/core/backfill/session_title.js'
 import { readCodexSessionTitles, readCodexTitleDatabase } from './session_titles.js'
 import path from 'node:path'
 import { refreshSessionIgnores } from '../../../../src/core/control/session_ignore_store.js'
 
 import { sessionMetaCwd } from '../../../../src/core/codex/rollout_session_meta.js'
-import { createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'
+import { CLASS_RANK, createUsagePolicyResolver, findRepoRoot, isEqualOrDescendant, isInCheckout } from '../../../../src/core/usage-policy/index.js'
 import {
   AI_GATEWAY_MESSAGES_DATASET,
   errMessage,
@@ -42,7 +43,8 @@ import { isPlainObject, stringValue } from 'hypaware/core/util'
 
 /**
  * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject, PluginLogger } from '../../../../hypaware-plugin-kernel-types.js'
- * @import { CodexRolloutItem, CodexRolloutSession, CodexTurnSettings } from './types.js'
+ * @import { CodexRolloutItem, CodexRolloutSession, CodexTurnSettings, FileState, NamedFolders, RolloutFolders } from './types.js'
+ * @import { Stats } from 'node:fs'
  * @import { FileHandle } from 'node:fs/promises'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  */
@@ -153,6 +155,10 @@ export function createCodexBackfillProvider(opts) {
   // scan that read both.
   /** @type {Map<string, { name: string, revision: string }>} */
   const titleRevisions = new Map()
+  // The chat of each rollout, and the folders of one that has others beside
+  // it. Keyed and pruned like `fingerprints`.
+  /** @type {Map<string, RolloutFolders>} */
+  const rolloutFolders = new Map()
   // One `.hypignore` resolver per backfill run, holding its per-cwd cache for
   // the whole scan (LLP 0049 R6).
   // @ref LLP 0103 [implements]: the machine-local list is the resolver's second
@@ -213,7 +219,7 @@ export function createCodexBackfillProvider(opts) {
         }
       }
       const args = {
-        ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures, titleRevisions,
+        ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures, titleRevisions, rolloutFolders,
         ignoredSessions: opts.ignoredSessions,
         ...(ctx.sweep && sweepFloorMs !== undefined ? { floorMs: sweepFloorMs } : {}),
       }
@@ -309,6 +315,7 @@ function defaultUnsupportedLocations(homeDir, gatewayCapture = false) {
  *   deferrals: Map<string, number>,
  *   readFailures: Map<string, string>,
  *   titleRevisions: Map<string, { name: string, revision: string }>,
+ *   rolloutFolders: Map<string, RolloutFolders>,
  *   floorMs?: number,
  * }} args
  * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
@@ -386,7 +393,23 @@ async function* runCodexBackfill(args) {
   /** @type {Map<string, number>} */
   const completedUnsupported = new Map()
   const files = await listRolloutFiles(sessionsDir)
+  const states = await fileStates(files)
   const present = new Set(files)
+  for (const filePath of args.rolloutFolders.keys()) {
+    if (!present.has(filePath)) args.rolloutFolders.delete(filePath)
+  }
+  const unread = new Set()
+  const foldersOfChat = chatFolders({ sessionsDir, files, states, known: args.rolloutFolders, resolver, signal: ctx.signal, heldBack(filePath, errorKind, err) {
+    if (errorKind === 'rollout_read_failed') {
+      if (unread.has(filePath)) return
+      unread.add(filePath)
+    }
+    log.warn('codex.backfill.chat_rollout_unread', {
+      component: COMPONENT, operation: 'backfill.scan', source_path: filePath, status: 'error',
+      held_back: 'chat names, turns without a folder, and text brought in from elsewhere',
+      error_kind: errorKind, ...(err ? { error: errMessage(err) } : {}),
+    })
+  } })
   for (const filePath of args.fingerprints.keys()) {
     if (!present.has(filePath)) args.fingerprints.delete(filePath)
   }
@@ -411,7 +434,7 @@ async function* runCodexBackfill(args) {
     const failedBefore = ctx.itemsFailed ?? 0
     try {
       if (ctx.sweep) {
-        const stat = await fs.stat(filePath)
+        const stat = states.get(filePath) ?? await fs.stat(filePath)
         fingerprint = { ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs }
         const prior = args.fingerprints.get(filePath)
         if (prior && prior.ino === stat.ino && prior.size === stat.size && prior.mtimeMs === stat.mtimeMs
@@ -423,7 +446,7 @@ async function* runCodexBackfill(args) {
         }
       }
       filesRead += 1
-      for await (const parsed of parseRolloutFile(filePath, window, ctx)) {
+      for await (const parsed of parseRolloutFile(filePath, window, ctx, resolver, foldersOfChat)) {
         const { session } = parsed
         threadIds.add(session.threadId)
         refreshSessionIgnores(args.ignoredSessions)
@@ -439,10 +462,11 @@ async function* runCodexBackfill(args) {
           continue
         }
         // @ref LLP 0050 [implements]: capture-seam drop for backfill, symmetric
-        // to the @hypaware/claude backfill skip. A session whose recorded cwd has
-        // an ancestor `.hypignore` of class `ignore` is skipped before projecting
+        // to the @hypaware/claude backfill skip. Turns whose recorded cwd has
+        // an ancestor `.hypignore` of class `ignore` are skipped before projecting
         // or yielding any row, so `hyp backfill` never re-imports the exact
         // sessions ignored live (LLP 0049 R1).
+        // @ref LLP 0654#codex [implements]: `session.cwd` is the folder of this batch's turns
         const sessionPolicy = session.cwd ? resolver.resolve(session.cwd) : null
         if (sessionPolicy?.class === 'ignore') {
           if (!ignoredThreads.has(session.threadId)) sessionsIgnored += 1
@@ -462,7 +486,8 @@ async function* runCodexBackfill(args) {
           continue
         }
         // @ref LLP 0624#scoped [implements]: a folder-limited import skips another folder's session before projecting it
-        if (ctx.folder && !(session.cwd && isEqualOrDescendant(path.resolve(session.cwd), ctx.folder))) continue
+        const { folder } = ctx
+        if (folder && ![session, ...session.items].some(({ cwd }) => cwd && isEqualOrDescendant(path.resolve(cwd), folder))) continue
         if (parsed.deferred) fileDeferred = 1
         // Counted only for sessions the scan keeps, so an ignored session
         // leaves no trace of what it held.
@@ -475,14 +500,17 @@ async function* runCodexBackfill(args) {
           session,
           items: filterByWindow(session.items, window),
           clientName,
-          messageOffset: parsed.offset,
           identitySource: parsed.identitySource,
         })
         if (!exchange) continue
-        const title = titles.get(session.threadId)
+        // @ref LLP 0654#carried [implements]: a name speaks of the whole chat, so it belongs to the strictest folder in it
+        const { strictest } = parsed
+        const namedIn = strictest ? resolver.resolve(strictest).class : 'full'
+        const title = namedIn === 'ignore' || parsed.unread ? undefined : titles.get(session.threadId)
         const titleCaptured = title && parsed.final
           ? captureSessionTitle(exchange, title.title, { updatedAt: title.updatedAt, revision: codexTitleRevision(args.titleRevisions, session.threadId, title) })
           : false
+        if (titleCaptured && namedIn !== 'full') exchange.messages[exchange.messages.length - 1].cwd = strictest
 
         if (!projectedThreads.has(session.threadId)) sessionsProjected += 1
         projectedThreads.add(session.threadId)
@@ -555,6 +583,10 @@ async function* runCodexBackfill(args) {
     }
   }
 
+  if (!ctx.sweep && unread.size > 0) {
+    const [first] = unread
+    yield { type: 'event', event: 'import_unavailable', attributes: { note: `Some Codex messages were held back. Make this readable, then run the import again: ${first}${unread.size > 1 ? ` and ${unread.size - 1} more` : ''}` } }
+  }
   log.info('codex.backfill.scan_complete', {
     component: COMPONENT,
     operation: 'backfill.scan',
@@ -693,6 +725,9 @@ const MAX_ROLLOUT_INDEX_ENTRIES = 100_000
 const MAX_ROLLOUT_TURN_BYTES = 8 * 1024 * 1024
 const MAX_BATCH_MESSAGES = 128
 const MAX_BATCH_BYTES = 4 * 1024 * 1024
+// Most times one import lists the rollouts, which it does again for one that
+// went on meanwhile. Later ones hold back what they cannot judge.
+const MAX_LISTINGS = 100
 
 /**
  * Read bounded lines from the same descriptor and initial byte extent on every
@@ -755,11 +790,14 @@ async function* rolloutRecords(file, size, signal) {
  * @param {string} filePath
  * @param {ReturnType<typeof resolveWindow>} window
  * @param {BackfillRunContext} ctx
+ * @param {UsagePolicyResolver} resolver
+ * @param {ReturnType<typeof chatFolders>} foldersOfChat
  */
-async function* parseRolloutFile(filePath, window, ctx) {
+async function* parseRolloutFile(filePath, window, ctx, resolver, foldersOfChat) {
   const file = await fs.open(filePath, 'r')
   try {
-    const { size } = await file.stat()
+    const stat = await file.stat()
+    const { size } = stat
     /** @type {Record<string, unknown> | undefined} */
     let metaPayload
     /** @type {string | undefined} */
@@ -803,11 +841,23 @@ async function* parseRolloutFile(filePath, window, ctx) {
       turnSettings.push({ fromLine, model, sandbox })
     }
     // A turn without a context has unknown settings, never those of another turn.
-    // A manual import can read an open turn before its context. Its messages are
-    // kept without settings, and later imports skip them as already stored.
     const closeTurnStart = () => {
       if (turnStart >= 0) holdSettings(turnStart)
       turnStart = -1
+    }
+    const { rank, stricter } = strictness(resolver)
+    const named = foldersNamed(sessionIdFromPath(filePath))
+    const turns = turnFolders(stricter)
+    // The last message of the assistant, which can be a summary that Codex
+    // writes a second time as the checkpoint after it.
+    /** @type {{ line: number, content: unknown, last: boolean } | undefined} */
+    let answer
+    /** @type {Set<number>} */
+    const summaries = new Set()
+    let summariesFrom = Infinity
+    const addSummary = (/** @type {number} */ line) => {
+      if (summaries.size < MAX_ROLLOUT_INDEX_ENTRIES) summaries.add(line)
+      else summariesFrom = Math.min(summariesFrom, line)
     }
     for await (const line of rolloutLines(file, size, ctx.signal)) {
       const text = line.text.trim()
@@ -828,7 +878,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
           }
           const legacy = parseLegacyDoc(buffer.toString('utf8'), filePath)
           if (legacy) {
-            yield { session: legacy, offset: 0, deferred: false, final: true, identitySource: undefined }
+            yield { session: legacy, deferred: false, final: true, identitySource: undefined, strictest: legacy.cwd, unread: false }
             return
           }
         }
@@ -845,15 +895,22 @@ async function* parseRolloutFile(filePath, window, ctx) {
       // Single-line legacy files use the same bounded read as JSONL records.
       if (Array.isArray(row.items)) {
         const legacy = parseLegacyDoc(text, filePath)
-        if (legacy) yield { session: legacy, offset: 0, deferred: false, final: true, identitySource: undefined }
+        if (legacy) yield { session: legacy, deferred: false, final: true, identitySource: undefined, strictest: legacy.cwd, unread: false }
         return
       }
       sawRecord = true
       const payload = isPlainObject(row.payload) ? row.payload : undefined
       if (!payload) continue
-      if (row.type === 'session_meta' && !metaPayload) metaPayload = payload
+      if (row.type === 'session_meta' && !metaPayload) {
+        metaPayload = payload
+        // What a subagent's rollout holds before its first turn can be copied.
+        turns.begin(parentOf(payload) ? undefined : sessionMetaCwd(payload.cwd), !!parentOf(payload))
+      }
+      if (named.see(row.type, payload, line.index)) turns.restart(line.index, sessionMetaCwd(metaPayload?.cwd))
       if (row.type === 'turn_context') {
-        if (!contextCwd) contextCwd = sessionMetaCwd(payload.cwd)
+        const cwd = sessionMetaCwd(payload.cwd)
+        if (!contextCwd) contextCwd = cwd
+        turns.context(stringValue(payload.turn_id), cwd)
         // Codex writes a turn's first messages before its context, so the
         // settings hold from the start of the turn.
         contextTurn = stringValue(payload.turn_id)
@@ -866,14 +923,27 @@ async function* parseRolloutFile(filePath, window, ctx) {
           deliveryEvidenceSkipped++
           continue
         }
+        if (answer && payload.type !== 'reasoning') answer.last = false
+        if (payload.type === 'message' && payload.role === 'assistant') {
+          answer = { line: line.index, content: payload.content, last: true }
+          if (isPlainObject(row.metadata) && row.metadata.compaction_output) addSummary(line.index)
+        }
+        const passed = payload.internal_chat_message_metadata_passthrough
+        if (isPlainObject(passed)) turns.owned(stringValue(passed.turn_id), line.index)
         if (turnId !== undefined) {
           if (payload.type === 'message' && payload.role !== 'assistant') {
             if (contentItemKinds(payload)?.some(kind => kind.startsWith('user.'))) addTurn(promptTurns, turnId)
           } else if (RAW_TURN_EVIDENCE.has(stringValue(payload.type) ?? '')) addTurn(rawTurns, turnId)
         }
       }
+      if (row.type === 'compacted') {
+        if (answer && endsWithText(payload.message, answer.content)) addSummary(answer.line)
+        answer = undefined
+      }
       if (row.type === 'event_msg') {
+        if (payload.type === 'item_completed') turns.owned(stringValue(payload.turn_id), line.index)
         if (payload.type === 'task_started') {
+          turns.start(stringValue(payload.turn_id), line.index)
           tracksLifecycle = true
           closeTurnStart()
           turnId = stringValue(payload.turn_id)
@@ -883,6 +953,8 @@ async function* parseRolloutFile(filePath, window, ctx) {
         if (codexUsageFromTokenCount(payload)) settledLine = line.index
         if (payload.type === 'task_complete' || payload.type === 'turn_aborted') {
           settledLine = line.index
+          turns.end(stringValue(payload.turn_id), line.index)
+          answer = undefined
           turnId = undefined
           closeTurnStart()
         }
@@ -894,6 +966,51 @@ async function* parseRolloutFile(filePath, window, ctx) {
       return
     }
     const session = buildSession({ metaPayload: metaPayload ?? {}, contextCwd, turnSettings, items: [], fallbackId: sessionIdFromPath(filePath) })
+    const open = turns.finish()
+    const copied = named.finish()
+    const beside = await foldersOfChat(filePath, stat, copied)
+    // An open folder of another rollout does not say where this one was.
+    const strictest = stricter([...copied.folders].reduce(stricter, session.cwd), beside.strictest)
+    const unread = beside.unread || turns.full()
+    // The task of a subagent comes from another thread. Only a client's own name
+    // stands as an object beside it.
+    const driven = !(metaPayload && parentOf(metaPayload)) && (!isPlainObject(metaPayload?.source) || 'custom' in metaPayload.source)
+    const mixed = unread || (!!strictest && rank(strictest) > 0)
+    /**
+     * Does an item have to wait for a later import? One of a turn that has not
+     * named its folder yet does, a prompt behind the last turn too, and in a
+     * chat with a closed folder an answer that can turn out to be a summary.
+     * @param {CodexRolloutItem} item @param {number} index
+     */
+    const waits = ({ payload }, index) => index >= open.unnamedFrom
+      || (index >= open.betweenFrom && payload.type === 'message' && payload.role !== 'assistant')
+      || (mixed && open.inTurn && !!answer?.last && index === answer.line)
+    /** @type {Map<string | undefined, boolean>} */
+    const sharing = new Map()
+    /**
+     * The session's header for messages of one folder. What it took from the
+     * folder the chat began in stays off a more open one, and the repository
+     * off one that is not in the same checkout.
+     *
+     * @ref LLP 0654#codex [implements]
+     * @param {string | undefined} cwd
+     * @returns {CodexRolloutSession}
+     */
+    const sessionIn = (cwd) => {
+      const { cwd: began } = session
+      if (cwd === began) return session
+      const tells = !!began && !!cwd && rank(began) <= rank(cwd)
+      let shares = sharing.get(cwd)
+      if (shares === undefined) {
+        const root = tells ? findRepoRoot(began) : null
+        sharing.set(cwd, shares = tells && !!root && isInCheckout(began, root) && isInCheckout(cwd, root))
+      }
+      return {
+        ...session, cwd,
+        ...(tells ? {} : { systemText: undefined }),
+        ...(shares ? {} : { gitOriginUrl: undefined, gitCommit: undefined, gitBranch: undefined, gitDirty: undefined }),
+      }
+    }
     /** @type {Map<number, JsonObject>} */
     const usageByLine = new Map()
     /** @type {Map<string, number>} */
@@ -904,6 +1021,11 @@ async function* parseRolloutFile(filePath, window, ctx) {
     for await (const { item, index } of selectedItems(unsupported)) {
       if (ctx.sweep && tracksLifecycle && index > settledLine) {
         deferred = true
+        continue
+      }
+      if (waits(item, index)) {
+        deferred = true
+        lastAssistant = -1
         continue
       }
       if (filterByWindow([item], window).length === 0) continue
@@ -928,26 +1050,74 @@ async function* parseRolloutFile(filePath, window, ctx) {
     let batch = []
     let batchBytes = 0
     let count = 0
-    let offset = 0
-    for await (const { item, index, bytes } of selectedItems()) {
+    /** @type {string | undefined} */
+    let batchFolder
+    let started = false
+    let leftOut = 0
+    const tools = metaPayload?.dynamic_tools
+    const calls = openCalls(new Set(Array.isArray(tools) ? tools.map((tool) => isPlainObject(tool) ? tool.name : undefined) : []))
+    let turnAt = 0
+    // The strictest folder that a call of this turn reached. What the assistant
+    // sends after it can repeat what the call read there.
+    /** @type {string | undefined} */
+    let reached
+    let reachUnknown = false
+    for await (const { item, index, bytes, folder, known, base, turn } of selectedItems()) {
+      if (turn !== turnAt) {
+        turnAt = turn
+        reached = undefined
+        reachUnknown = false
+      }
+      const work = workFolders(item.payload, base)
+      const at = work.folders.reduce(stricter, folder)
+      const called = calls.see(item.payload, known && folder && at && !work.unsure ? { turn: folder, at } : undefined)
+      const message = item.usageAttributes ? undefined : projectedMessageFromItem(item)
+      const sent = message?.role === 'assistant'
+      const speaks = !!message && !summaries.has(index) && index < summariesFrom && !work.unsure && !(sent && reachUnknown)
+        && speaksForItself(message, item.payload, session, driven, called?.turn === folder && !!called)
+      // A result goes by the folders of its own call, not by what the turn reached.
+      const own = sent ? stricter(at, reached) : called?.at ?? at
+      if (work.folders.length > 0) reached = work.folders.reduce(stricter, reached)
+      if (work.unsure) {
+        reached = stricter(reached, strictest)
+        reachUnknown = unread
+      }
       if (ctx.sweep && tracksLifecycle && index > settledLine) continue
-      if (item.usageAttributes || filterByWindow([item], window).length === 0 || !projectedMessageFromItem(item)) continue
-      if (count && (count >= MAX_BATCH_MESSAGES || batchBytes + bytes > MAX_BATCH_BYTES)) {
-        yield { session: { ...session, items: batch }, offset, deferred: false, final: false, identitySource }
-        offset += count
+      if (!message || filterByWindow([item], window).length === 0) continue
+      item.index = count++
+      if (waits(item, index)) continue
+      if (started && (batch.length >= MAX_BATCH_MESSAGES || batchBytes + bytes > MAX_BATCH_BYTES || folder !== batchFolder)) {
+        yield { session: { ...sessionIn(batchFolder), items: batch }, deferred: false, final: false, identitySource, strictest, unread }
         batch = []
         batchBytes = 0
-        count = 0
+      }
+      started = true
+      batchFolder = folder
+      item.cwd = speaks ? own : stricter(folder, strictest)
+      if (unread && !(speaks && known)) continue
+      if (item.cwd && item.cwd !== folder && resolver.resolve(item.cwd).class === 'ignore') {
+        leftOut++
+        continue
       }
       batch.push(item)
       const usageAttributes = usageByLine.get(index)
       if (usageAttributes) batch.push({ payload: { type: 'token_count' }, usageAttributes, timestampMs: item.timestampMs })
       batchBytes += bytes
-      count++
     }
-    yield { session: { ...session, items: batch, deliveryEvidenceSkipped, completedItemsUnsupported: unsupported }, offset, deferred, final: true, identitySource }
+    if (leftOut > 0) {
+      ctx.log.info('codex.backfill.usage_policy_drop', {
+        component: COMPONENT, operation: 'usage_policy_drop', conversation_id: session.threadId, messages_dropped: leftOut, status: 'ok',
+      })
+    }
+    yield { session: { ...(started ? sessionIn(batchFolder) : session), items: batch, deliveryEvidenceSkipped, completedItemsUnsupported: unsupported }, deferred, final: true, identitySource, strictest, unread }
 
-    /** @param {Map<string, number>} [counts] */
+    /**
+     * The records to project, each with the folder of its turn. One whose
+     * folder is not `known` can come from any of the chat.
+     *
+     * @ref LLP 0654#codex [implements]
+     * @param {Map<string, number>} [counts]
+     */
     async function* selectedItems(counts) {
       /** @type {string | undefined} */
       let activeTurn
@@ -956,6 +1126,8 @@ async function* parseRolloutFile(filePath, window, ctx) {
       /** @type {{ responseId: string, usageAttributes: JsonObject } | undefined} */
       let lastResponseUsage
       let settingsAt = 0
+      const folderAt = turns.reader()
+      let turn = 0
       for await (const { row, index, bytes } of rolloutRecords(file, size, ctx.signal)) {
         const payload = isPlainObject(row.payload) ? row.payload : undefined
         if (!payload) continue
@@ -973,7 +1145,10 @@ async function* parseRolloutFile(filePath, window, ctx) {
           const usageAttributes = codexUsageAttributes(payload.usage)
           lastResponseUsage = responseId && usageAttributes ? { responseId, usageAttributes } : undefined
         } else if (row.type === 'event_msg') {
-          if (payload.type === 'task_started') activeTurn = stringValue(payload.turn_id)
+          if (payload.type === 'task_started') {
+            activeTurn = stringValue(payload.turn_id)
+            turn++
+          }
           if (payload.type === 'item_completed' && isPlainObject(payload.item)) {
             const completedAt = numberValue(payload.completed_at_ms)
             item = normalizeCompletedItem({ payload: payload.item,
@@ -990,10 +1165,728 @@ async function* parseRolloutFile(filePath, window, ctx) {
           while (settingsAt + 1 < turnSettings.length && turnSettings[settingsAt + 1].fromLine <= index) settingsAt++
           item.settings = turnSettings[settingsAt]
         }
-        yield { item, index, bytes }
+        const place = index < copied.border ? undefined : folderAt(index)
+        yield { item, index, bytes, folder: place?.cwd ?? strictest, known: !!place?.cwd, base: place?.base, turn }
       }
     }
   } finally { await file.close() }
+}
+
+/**
+ * The thread that started this one. Versions before 0.137 name it only inside
+ * the source.
+ *
+ * @param {Record<string, unknown>} meta a `session_meta` payload
+ */
+function parentOf(meta) {
+  const subagent = isPlainObject(meta.source) ? meta.source.subagent : undefined
+  const spawn = isPlainObject(subagent) ? subagent.thread_spawn : undefined
+  return stringValue(meta.parent_thread_id) ?? (isPlainObject(spawn) ? stringValue(spawn.parent_thread_id) : undefined)
+}
+
+/**
+ * The folder of each stretch of a rollout, from what marks its turns. A turn
+ * has one when Codex marks its start and names its folder. What stands between
+ * two turns goes by the stricter of both, and so does a turn that never ended,
+ * since nothing says where it stopped. Anything else has none.
+ *
+ * @ref LLP 0654#codex [implements]: what cannot be placed for certain is not placed
+ * @param {(a: string | undefined, b: string | undefined) => string | undefined} stricter
+ */
+function turnFolders(stricter) {
+  /** @type {{ fromLine: number, cwd: string | undefined, base: string | undefined }[]} */
+  let places = []
+  /** @type {Set<number>} items that name another turn than the one they stand in */
+  const strays = new Set()
+  let straysFrom = Infinity
+  let bytes = 0
+  let full = false
+  /** @type {{ from: number, id: string | undefined, cwd: string | undefined, placed: boolean } | undefined} */
+  let turn
+  /** @type {string | undefined} */
+  let lastId
+  /** @type {{ id: string | undefined, cwd: string | undefined } | undefined} a context without a turn, so far */
+  let ahead
+  // The stretch before the turn, which waits for the folder of that turn.
+  /** @type {{ from: number, folders: (string | undefined)[], after?: boolean, base?: string, lost?: boolean }} */
+  let before = { from: 0, folders: [] }
+  // The folder a stretch goes by need not be the one its commands start from.
+  /** @param {number} fromLine @param {(string | undefined)[]} folders @param {string} [named] the folder that the turn itself named */
+  const place = (fromLine, folders, named) => {
+    const cwd = full || folders.includes(undefined) ? undefined : folders.reduce(stricter, undefined)
+    const base = !cwd ? undefined : named ?? (folders.every((folder) => folder === cwd) ? cwd : undefined)
+    const prior = places.at(-1)
+    if (prior && prior.cwd === cwd && prior.base === base) return
+    bytes += Buffer.byteLength(cwd ?? '') + (base && base !== cwd ? Buffer.byteLength(base) : 0)
+    full ||= bytes > MAX_ROLLOUT_TURN_BYTES || places.length >= MAX_ROLLOUT_INDEX_ENTRIES
+    places.push(full ? { fromLine, cwd: undefined, base: undefined } : { fromLine, cwd, base })
+  }
+  /** @param {number} [endedAt] */
+  const close = (endedAt) => {
+    if (!turn) return
+    place(before.from, [...before.folders, before.lost ? undefined : turn.cwd], before.base)
+    before = { from: turn.from, folders: [turn.cwd], base: turn.cwd }
+    if (endedAt !== undefined) {
+      place(turn.from, [turn.cwd])
+      before = { from: endedAt, folders: [turn.cwd], after: true }
+    }
+    lastId = turn.id
+    turn = undefined
+  }
+  // Contexts that no start claims come from a version that marks no turns.
+  const unmarked = () => {
+    before.lost = true
+    before.after = false
+  }
+  return {
+    /** @param {string | undefined} cwd the folder of the header @param {boolean} unsure */
+    begin(cwd, unsure) { if (cwd || unsure) before.folders.push(cwd) },
+    /** The rollout's own part begins here. @param {number} line @param {string | undefined} cwd */
+    restart(line, cwd) {
+      places = []
+      turn = lastId = ahead = undefined
+      before = { from: line, folders: cwd ? [cwd] : [] }
+    },
+    /** @param {string | undefined} id @param {number} line */
+    start(id, line) {
+      close()
+      const own = ahead?.id !== undefined && ahead.id === id ? ahead : undefined
+      if (ahead && !own) unmarked()
+      ahead = undefined
+      turn = { from: line, id, cwd: own?.cwd, placed: !!own }
+    },
+    /** @param {string | undefined} id @param {string | undefined} cwd */
+    context(id, cwd) {
+      if (!turn) {
+        if (ahead) unmarked()
+        ahead = { id, cwd }
+        return
+      }
+      const own = !id || !turn.id || id === turn.id
+      if (own && !turn.placed) turn.cwd = cwd
+      else if (!own || turn.cwd !== cwd) turn.cwd = undefined
+      turn.placed = true
+    },
+    /** @param {string | undefined} id @param {number} line */
+    end(id, line) {
+      if (!turn) return unmarked()
+      if (id && turn.id && id !== turn.id) turn.cwd = undefined
+      close(line)
+    },
+    /** An item says itself which turn it is of. @param {string | undefined} id @param {number} line */
+    owned(id, line) {
+      if (!id || id === (turn ? turn.id : lastId)) return
+      if (strays.size < MAX_ROLLOUT_INDEX_ENTRIES) strays.add(line)
+      else straysFrom = Math.min(straysFrom, line)
+    },
+    /** What stays open at the end: from where a turn has not named its folder, from where the next turn is awaited, and whether a turn runs. */
+    finish() {
+      const inTurn = !!turn
+      if (ahead) unmarked()
+      if (turn && !turn.cwd) {
+        place(before.from, [undefined])
+        return { unnamedFrom: before.from, betweenFrom: Infinity, inTurn }
+      }
+      if (turn) {
+        const { from, cwd } = turn
+        close()
+        place(from, [cwd])
+      } else place(before.from, [undefined])
+      return { unnamedFrom: Infinity, betweenFrom: before.after ? before.from : Infinity, inTurn }
+    },
+    full: () => full,
+    /** Reads the folders in the order of the lines. */
+    reader() {
+      let at = 0
+      return (/** @type {number} */ line) => {
+        while (at + 1 < places.length && places[at + 1].fromLine <= line) at++
+        return line >= straysFrom || strays.has(line) || !places.length || places[at].fromLine > line ? undefined : places[at]
+      }
+    },
+  }
+}
+
+/**
+ * The folders a rollout names, the rollouts it copied from, and where the copy
+ * ends: at the first settings Codex writes under the thread's own id. Without
+ * them nothing says which part is its own.
+ *
+ * @ref LLP 0654#codex [implements]: a copy stands under a new session, often without the folders of its turns
+ * @param {string} fallbackId
+ */
+function foldersNamed(fallbackId) {
+  /** @type {Set<string>} */
+  const folders = new Set()
+  /** @type {Set<string>} */
+  const links = new Set()
+  /** @type {string | undefined} */
+  let thread
+  let bytes = 0
+  let full = false
+  let seen = false
+  let copied = false
+  let refers = false
+  let border = -1
+  // Did each turn of the copy name its folder, and was there one?
+  let bare = false
+  let waiting = false
+  let any = false
+  /** @type {string | undefined} */
+  let started
+  // The context of the running turn, the folder before it, and the relative
+  // ones that calls named without a context: each can start from the folder
+  // before or from the next one.
+  /** @type {{ id: string | undefined, cwd: string | undefined } | undefined} */
+  let context
+  let running = false
+  /** @type {string | undefined} */
+  let began
+  /** @type {string | undefined} */
+  let prior
+  /** @type {Set<string>} */
+  const relative = new Set()
+  const leave = () => {
+    prior = context?.cwd ?? prior
+    context = undefined
+  }
+  /** @param {string | undefined} cwd */
+  const add = (cwd) => {
+    if (!cwd || folders.has(cwd)) return
+    bytes += Buffer.byteLength(cwd)
+    full ||= bytes > MAX_ROLLOUT_TURN_BYTES || folders.size >= MAX_ROLLOUT_INDEX_ENTRIES
+    if (!full) folders.add(cwd)
+  }
+  return {
+    folders,
+    links,
+    /**
+     * @param {unknown} type @param {Record<string, unknown>} payload @param {number} line
+     * @returns {boolean} the rollout's own part begins here
+     */
+    see(type, payload, line) {
+      seen = true
+      if (type === 'session_meta' || type === 'turn_context') add(sessionMetaCwd(payload.cwd))
+      if (type === 'turn_context') {
+        const cwd = sessionMetaCwd(payload.cwd)
+        leave()
+        context = { id: stringValue(payload.turn_id), cwd }
+        if (cwd) {
+          for (const dir of relative) add(path.resolve(cwd, dir))
+          relative.clear()
+        }
+      } else if (type === 'event_msg' && payload.type === 'task_started') {
+        if (!context?.id || context.id !== payload.turn_id) leave()
+        else if (context.cwd) relative.clear()
+        running = true
+      } else if (type === 'event_msg' && (payload.type === 'task_complete' || payload.type === 'turn_aborted')) {
+        leave()
+        running = false
+      } else if (type === 'response_item') {
+        for (const dir of workdirsOf(payload).dirs) {
+          if (sessionMetaCwd(dir)) {
+            add(dir)
+            continue
+          }
+          if (context?.cwd) add(path.resolve(context.cwd, dir))
+          if (context?.cwd && running) continue
+          if (prior) add(path.resolve(prior, dir))
+          if (!relative.has(dir)) {
+            bytes += Buffer.byteLength(dir)
+            full ||= bytes > MAX_ROLLOUT_TURN_BYTES || relative.size >= MAX_ROLLOUT_INDEX_ENTRIES
+            if (!full) relative.add(dir)
+          }
+        }
+      }
+      if (type === 'session_meta') {
+        const id = stringValue(payload.id)
+        const base = isPlainObject(payload.history_base) ? stringValue(payload.history_base.thread_id) : undefined
+        const from = [stringValue(payload.forked_from_id), base]
+        prior = sessionMetaCwd(payload.cwd) ?? prior
+        if (thread === undefined) {
+          began = prior
+          thread = id ?? fallbackId
+          refers = !!base
+          copied = !!from[0] || payload.subagent_history_start_ordinal !== undefined
+          if (copied && !from[0]) from.push(parentOf(payload))
+        } else {
+          copied = true
+          border = -1
+          from.push(id)
+        }
+        for (const link of from) if (link && link !== thread && links.size < MAX_ROLLOUT_INDEX_ENTRIES) links.add(link)
+      } else if (border < 0) {
+        // Only a usable folder of that same turn says where the turn was.
+        if (type === 'turn_context') {
+          if (waiting && running && context?.cwd && (!context.id || !started || context.id === started)) {
+            any = true
+            waiting = false
+          }
+        } else if (type === 'event_msg' && payload.type === 'task_started') {
+          bare ||= waiting
+          started = stringValue(payload.turn_id)
+          waiting = !context?.cwd
+          any ||= !waiting
+        } else if (copied && type === 'event_msg' && payload.type === 'thread_settings_applied' && payload.thread_id === thread) {
+          border = line
+          leave()
+          running = false
+          prior = began
+          return true
+        }
+      }
+      return false
+    },
+    // Without a single record it names nothing, which does not say there was nothing.
+    finish: () => ({ folders, links, partial: full || !seen, blind: refers || (copied && (bare || waiting || !any)), border: !copied ? -1 : border < 0 ? Infinity : border }),
+  }
+}
+
+/**
+ * The calls whose results are still to come. A result belongs to its call only
+ * when nothing else can have been meant: one open call with that id, of the
+ * same kind.
+ *
+ * @ref LLP 0583#bounded-projection [constrained-by]: a call that is not remembered makes its result a strict one
+ * @param {Set<unknown>} appTools names that an app gave to tools of its own
+ */
+function openCalls(appTools) {
+  /** @type {Map<string, { type: string, count: number, bytes: number, folders: { turn: string, at: string } | undefined }>} */
+  const calls = new Map()
+  let bytes = 0
+  let full = false
+  return {
+    /**
+     * @param {Record<string, unknown>} payload a call, a result or anything else
+     * @param {{ turn: string, at: string } | undefined} folders that of its turn, and the strictest it works in, when both are known
+     * @returns {{ turn: string, at: string } | undefined} for a result: those of its call, when that is of a tool on the list
+     */
+    see(payload, folders) {
+      const type = String(payload.type)
+      const id = stringValue(payload.call_id) ?? (/^(function|custom_tool)_call/.test(type) ? stringValue(payload.id) : undefined)
+      if (!id) return undefined
+      const open = calls.get(id)
+      if (type.endsWith('_output')) {
+        if (!open) return undefined
+        if (--open.count === 0) {
+          calls.delete(id)
+          bytes -= open.bytes
+        }
+        return `${open.type}_output` !== type ? undefined : open.folders
+      }
+      if (!type.endsWith('_call')) return undefined
+      if (open) {
+        open.count++
+        open.folders = undefined
+        return undefined
+      }
+      const listed = (type === 'function_call' || type === 'custom_tool_call') && !payload.namespace && OWN_FOLDER_TOOLS.has(String(payload.name)) && !appTools.has(payload.name)
+      const kept = Buffer.byteLength(id) + (listed && folders ? Buffer.byteLength(folders.at) : 0)
+      bytes += kept
+      full ||= bytes > MAX_ROLLOUT_TURN_BYTES || calls.size >= MAX_ROLLOUT_INDEX_ENTRIES
+      if (!full) calls.set(id, { type, count: 1, bytes: kept, folders: listed ? folders : undefined })
+      return undefined
+    },
+  }
+}
+
+// How a call names the folder its command works in.
+const WORK_FOLDER = /workdir|working_directory/
+const MAX_WORK_FOLDER_LENGTH = 4096
+
+/**
+ * The work folders in the text of a script: a literal right behind the name.
+ * Anything else there, such as a variable, is one that cannot be read, and so
+ * is a literal that is not certain to end up as one path.
+ *
+ * @param {string} text
+ * @param {Set<string>} dirs
+ * @returns {boolean} each of them could be read
+ */
+function searchScript(text, dirs) {
+  let certain = true
+  const name = /(?:workdir|working_directory)(?:["'`]?\s*[:=]\s*(["'`]))?/g
+  const goesOn = /\s*[+.?[|&`/]/y
+  for (let found; (found = name.exec(text));) {
+    const dir = found[1] ? scriptLiteral(text, name.lastIndex, found[1]) : undefined
+    if (!dir) {
+      certain = false
+      continue
+    }
+    dirs.add(dir.value)
+    name.lastIndex = dir.end
+    // A literal that goes on, as with `+`, is only a part of the path, and a
+    // comment behind it can hide that.
+    goesOn.lastIndex = dir.end
+    if (goesOn.test(text)) certain = false
+  }
+  return certain
+}
+
+/**
+ * The absolute paths that stand as text in a script. One of them can be the
+ * value of a work folder that cannot be read, which none of them proves. An
+ * escaped quote belongs to a text that is open already.
+ *
+ * @param {string} text
+ * @param {Set<string>} dirs
+ */
+function addPathsOf(text, dirs) {
+  for (const { index } of text.matchAll(/(?<!\\)["'`](?=[\\/]|[a-z]:)/gi)) {
+    const dir = scriptLiteral(text, index + 1, text[index])
+    if (dir && path.isAbsolute(dir.value)) dirs.add(dir.value)
+  }
+}
+
+/**
+ * A string of a script, read as JavaScript reads it.
+ *
+ * @param {string} text @param {number} start behind the quote @param {string} quote
+ * @returns {{ value: string, end: number } | undefined} undefined when it cannot be read for certain
+ */
+function scriptLiteral(text, start, quote) {
+  let value = ''
+  for (let i = start; i < text.length && value.length <= MAX_WORK_FOLDER_LENGTH;) {
+    const char = text[i]
+    if (char === quote) return { value, end: i + 1 }
+    if (char === '\n' || (quote === '`' && char === '$' && text[i + 1] === '{')) return undefined
+    if (char !== '\\') {
+      value += char
+      i++
+      continue
+    }
+    const code = /^\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]{1,6})\}|(["'`\\/]))/.exec(text.slice(i, i + 12))
+    if (!code) return undefined
+    const point = parseInt(code[1] ?? code[2] ?? code[3], 16)
+    if (point > 0x10ffff) return undefined
+    value += code[4] ?? String.fromCodePoint(point)
+    i += code[0].length
+  }
+  return undefined
+}
+
+/**
+ * The work folders that a call names, in its arguments or in the text of a
+ * script, and whether it names one that cannot be read.
+ *
+ * @param {Record<string, unknown>} payload
+ */
+function workdirsOf(payload) {
+  /** @type {Set<string>} */
+  const dirs = new Set()
+  let unsure = false
+  if (!String(payload.type).endsWith('_call')) return { dirs, unsure }
+  // The text of a command or a patch only mentions the word.
+  const isScript = !OWN_FOLDER_TOOLS.has(String(payload.name))
+  /** @type {unknown[]} */
+  const values = [payload.input, payload.action]
+  if (typeof payload.arguments !== 'string') values.push(payload.arguments)
+  else if (WORK_FOLDER.test(payload.arguments)) {
+    try { values.push(JSON.parse(payload.arguments)) } catch {
+      values.push(payload.arguments)
+      unsure = true
+    }
+  }
+  for (let next; values.length > 0;) {
+    next = values.pop()
+    if (typeof next === 'string') {
+      if (!searchScript(next, dirs) && isScript) {
+        unsure = true
+        addPathsOf(next, dirs)
+      }
+    } else if (Array.isArray(next)) for (const inner of next) values.push(inner)
+    else if (isPlainObject(next)) {
+      for (const [key, inner] of Object.entries(next)) {
+        if (!WORK_FOLDER.test(key) || inner === null) values.push(inner)
+        else if (typeof inner === 'string') dirs.add(inner)
+        else unsure = true
+      }
+    }
+  }
+  return { dirs, unsure }
+}
+
+/**
+ * The folders a call works in beside that of its turn. A relative one that has
+ * no certain base cannot be read.
+ *
+ * @ref LLP 0654#codex [implements]: a command can work in another folder than its turn
+ * @param {Record<string, unknown>} payload
+ * @param {string | undefined} base the folder that its turn named, when that is certain
+ */
+function workFolders(payload, base) {
+  const { dirs, unsure } = workdirsOf(payload)
+  const folders = [...dirs].map((dir) => sessionMetaCwd(dir) ?? (base && path.resolve(base, dir)))
+  return { folders: folders.filter((dir) => dir !== undefined), unsure: unsure || folders.includes(undefined) }
+}
+
+/**
+ * Does a text end with the last text of a message?
+ *
+ * @param {unknown} text @param {unknown} content
+ */
+function endsWithText(text, content) {
+  const last = String(textBlocksFromContent(content).at(-1)?.text ?? '').trim()
+  return !!last && typeof text === 'string' && text.trimEnd().endsWith(last)
+}
+
+/**
+ * The state of each file, for later: a file that still has it was not written
+ * to since. One that is gone or cannot be asked is left out.
+ *
+ * @param {string[]} files
+ */
+async function fileStates(files) {
+  /** @type {Map<string, FileState>} */
+  const states = new Map()
+  for (let i = 0; i < files.length; i += 64) {
+    await Promise.all(files.slice(i, i + 64).map(async (filePath) => {
+      try {
+        const { ino, size, mtimeMs } = await fs.stat(filePath)
+        states.set(filePath, { ino, size, mtimeMs })
+      } catch { /* the import of the file itself reports it */ }
+    }))
+  }
+  return states
+}
+
+/**
+ * The strictest closed folder that the rollouts of a chat name, and whether
+ * something is missing that may name one. A chat is every rollout that its
+ * session or a parent joins, and those it was copied from. The first record of
+ * each rollout says so, and is read when the first chat is.
+ *
+ * The files are listed after the state of each was taken, and again when one
+ * has changed by the time it is read. So a rollout holds nothing newer than the
+ * answer of its chat, and no clock decides that. The states therefore stay
+ * those of the start: with later ones, a file could hold what another one did
+ * after it was asked.
+ *
+ * @ref LLP 0654#codex [implements]: a chat is every rollout of its session, those of its subagents too
+ * @param {{
+ *   sessionsDir: string,
+ *   files: string[],
+ *   states: Map<string, FileState>,
+ *   known: Map<string, RolloutFolders>,
+ *   resolver: UsagePolicyResolver,
+ *   signal: AbortSignal | undefined,
+ *   heldBack: (filePath: string, errorKind: string, err?: unknown) => void,
+ * }} args
+ */
+function chatFolders({ sessionsDir, files, states, known, resolver, signal, heldBack }) {
+  let listings = 0
+  /** @type {Map<string, string>} each id to another one of its chat, the last one to none */
+  const joined = new Map()
+  /** @type {Map<string, string[]>} the rollouts of a chat, by its last id */
+  const byChat = new Map()
+  /** @type {Set<string>} */
+  const listed = new Set()
+  /** @type {Map<string, { strictest: string | undefined, unread: boolean }>} */
+  const found = new Map()
+  const { rank, stricter } = strictness(resolver)
+  /** @param {string} id */
+  const chatOf = (id) => {
+    let chat = id
+    for (let next; (next = joined.get(chat)) !== undefined;) chat = next
+    for (let next; (next = joined.get(id)) !== undefined; id = next) if (next !== chat) joined.set(id, chat)
+    return chat
+  }
+  /** @param {string} filePath */
+  const remembered = (filePath) => {
+    const entry = known.get(filePath) ?? {}
+    known.set(filePath, entry)
+    return entry
+  }
+  /** @param {string} filePath @param {FileState | undefined} state none when it is gone: then what is remembered stays @returns {Promise<string[]>} */
+  const idsOf = async (filePath, state) => {
+    const own = sessionIdFromPath(filePath)
+    // A legacy `.json` is one document, and no other rollout belongs to it.
+    if (!filePath.endsWith('.jsonl')) return [own]
+    const entry = remembered(filePath)
+    if (entry.ids && (!state || (state.ino === entry.ino && state.size >= (entry.size ?? 0)))) {
+      if (state) entry.size = state.size
+      return [own, ...entry.ids]
+    }
+    try {
+      // Only a header that was read is remembered. Until then an older one says
+      // whom to ask, and one that is still being written is read again.
+      await readRollout(filePath, async (file, { ino, size }) => {
+        for await (const { row } of rolloutRecords(file, size, signal)) {
+          const meta = row.type === 'session_meta' && isPlainObject(row.payload) ? row.payload : {}
+          const ids = [stringValue(meta.id), stringValue(meta.session_id), parentOf(meta)].filter((id) => id !== undefined)
+          Object.assign(entry, { ids, ino, size })
+          return
+        }
+      })
+    } catch { /* the import of the file itself reports it */ }
+    return [own, ...entry.ids ?? []]
+  }
+  const list = async () => {
+    listings++
+    // One that is gone meanwhile still belongs to its chat, and counts there as unread.
+    files = [...new Set([...files, ...await listRolloutFiles(sessionsDir)])]
+    for (const map of [joined, byChat, listed, found]) map.clear()
+    // A file that was replaced since the start belongs to another chat.
+    const now = await fileStates(files)
+    for (const filePath of files) {
+      const [own, thread, ...others] = await idsOf(filePath, now.get(filePath))
+      listed.add(own)
+      if (thread) listed.add(thread)
+      const chat = chatOf(own)
+      for (const id of [thread, ...others]) if (id && chatOf(id) !== chat) joined.set(chatOf(id), chat)
+    }
+    for (const filePath of files) {
+      const chat = chatOf(sessionIdFromPath(filePath))
+      const same = byChat.get(chat)
+      if (same) same.push(filePath)
+      else byChat.set(chat, [filePath])
+    }
+  }
+  /** @param {string} chat @param {string} filePath @param {FileState} state @param {NamedFolders & { partial: boolean }} own */
+  const ask = async (chat, filePath, state, own) => {
+    /** @type {string | undefined} */
+    let strictest
+    let unread = own.partial
+    const chats = new Set([chat])
+    for (const next of chats) {
+      for (const other of byChat.get(next) ?? []) {
+        const entry = remembered(other)
+        let named = entry.named
+        if (other === filePath) named = own
+        else {
+          try {
+            if (entry.at !== stamp(await fs.stat(other))) {
+              await readRollout(other, async (file, now) => {
+                entry.named = named = await namedFolders(file, now.size, signal, sessionIdFromPath(other))
+                entry.at = stamp(now)
+              })
+            }
+          } catch (err) {
+            if (signal?.aborted) throw err
+            // One that is gone can have named a folder after it was last read.
+            heldBack(other, readFailureCode(err) === 'ENOENT' ? 'rollout_gone' : 'rollout_read_failed', err)
+            unread = true
+          }
+        }
+        if (!named) continue
+        for (const cwd of named.folders) if (rank(cwd) > 0) strictest = stricter(strictest, cwd)
+        for (const link of named.links) {
+          if (listed.has(link)) chats.add(chatOf(link))
+          else if (named.blind) {
+            heldBack(other, 'copied_rollout_missing')
+            unread = true
+          }
+        }
+      }
+    }
+    if (!own.partial && (chats.size > 1 || (byChat.get(chat)?.length ?? 0) > 1)) {
+      const { folders, links, blind } = own
+      Object.assign(remembered(filePath), { at: stamp(state), named: { folders, links, blind } })
+    }
+    return { strictest, unread }
+  }
+  /**
+   * @param {string} filePath the rollout just read
+   * @param {FileState} state taken before that
+   * @param {NamedFolders & { partial: boolean }} own what it names, and whether there can be more
+   */
+  return async (filePath, state, own) => {
+    const before = states.get(filePath)
+    if (!listings || !before || stamp(before) !== stamp(state)) {
+      if (listings >= MAX_LISTINGS) {
+        heldBack(filePath, 'rollouts_keep_changing')
+        return { strictest: undefined, unread: true }
+      }
+      states.set(filePath, state)
+      await list()
+    }
+    const chat = chatOf(sessionIdFromPath(filePath))
+    let answer = found.get(chat)
+    if (!answer) found.set(chat, answer = await ask(chat, filePath, state, own))
+    return answer
+  }
+}
+
+/** @param {UsagePolicyResolver} resolver */
+function strictness(resolver) {
+  const rank = (/** @type {string} */ cwd) => CLASS_RANK[resolver.resolve(cwd).class]
+  /** @param {string | undefined} a @param {string | undefined} b @returns {string | undefined} `a`, unless `b` is stricter */
+  const stricter = (a, b) => !a || (b && b !== a && rank(b) > rank(a)) ? b : a
+  return { rank, stricter }
+}
+
+/** @param {FileState} state */
+const stamp = ({ ino, size, mtimeMs }) => `${ino}:${size}:${mtimeMs}`
+
+/**
+ * @template T
+ * @param {string} filePath
+ * @param {(file: FileHandle, stat: Stats) => Promise<T>} read
+ */
+async function readRollout(filePath, read) {
+  const file = await fs.open(filePath, 'r')
+  try { return await read(file, await file.stat()) } finally { await file.close() }
+}
+
+const TURN_MARK = /"(?:turn_context|session_meta|task_started|task_complete|turn_aborted)"/
+
+/**
+ * What another rollout names. Only the records that can say so are parsed.
+ *
+ * @param {FileHandle} file
+ * @param {number} size
+ * @param {AbortSignal | undefined} signal
+ * @param {string} fallbackId
+ * @returns {Promise<NamedFolders>}
+ */
+async function namedFolders(file, size, signal, fallbackId) {
+  const named = foldersNamed(fallbackId)
+  for await (const { text, index } of rolloutLines(file, size, signal)) {
+    if (!TURN_MARK.test(text)
+      && !(WORK_FOLDER.test(text) && text.includes('_call"'))
+      && !(named.links.size > 0 && text.includes('"thread_settings_applied"'))) continue
+    /** @type {unknown} */
+    let row
+    try { row = JSON.parse(text) } catch { continue }
+    if (isPlainObject(row) && isPlainObject(row.payload)) named.see(row.type, row.payload, index)
+  }
+  const { folders, links, blind, partial } = named.finish()
+  if (partial) throw new Error('Codex rollout has no record of its chat, or names too many folders')
+  return { folders, links, blind }
+}
+
+/** Tools whose results speak only of the folder their turn works in, or of none. */
+const OWN_FOLDER_TOOLS = new Set([
+  'shell', 'shell_command', 'local_shell', 'container.exec', 'exec_command', 'apply_patch', 'read_file', 'list_dir', 'grep_files',
+  'view_image', 'update_plan', 'request_user_input',
+])
+
+/**
+ * Does a message speak only of the folder of its turn? What the assistant wrote
+ * and called does, what the person typed, and the results of the tools on the
+ * list. One of any other kind, a new one too, can repeat something from
+ * elsewhere.
+ *
+ * @ref LLP 0654#codex [implements]: the list names what is safe, by name
+ * @param {AiGatewayProjectedMessage} message
+ * @param {Record<string, unknown>} payload the item it was made from
+ * @param {CodexRolloutSession} session
+ * @param {boolean} driven a person drives this thread, as far as the header says
+ * @param {boolean} calledHere a tool on the list was called for it, in the same folder
+ */
+function speaksForItself(message, payload, session, driven, calledHere) {
+  const { role, content } = message
+  if (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output') return calledHere
+  if (message.is_compact_summary) return false
+  // The use of a summary made on the server: numbers, and no text.
+  if (role === 'system' && message.provider_subtype === 'compaction.usage') return true
+  const texts = Array.isArray(content) ? content.map((block) => isPlainObject(block) && typeof block.text === 'string' ? block.text : '') : [String(content)]
+  // What one agent sends another is written as a message of the assistant.
+  if (role === 'assistant') return !texts.some((text) => /^\s*\{/.test(text) && text.includes('"author"') && text.includes('"recipient"'))
+  if (!driven) return false
+  const kinds = contentItemKinds(payload)
+  const typed = deriveIsUserInput({ role, user_type: session.threadSource, attributes: { codex: { content_item_kinds: kinds ?? [] } } })
+  return kinds ? typed === true && kinds.every((kind) => kind.startsWith('user.'))
+    : typed !== false && texts.every((text) => !/^\s*(<[a-z]|# AGENTS\.md)/i.test(text))
 }
 
 /**
@@ -1199,7 +2092,6 @@ function buildSession(args) {
  *   session: CodexRolloutSession,
  *   items: CodexRolloutItem[],
  *   clientName: string,
- *   messageOffset?: number,
  *   identitySource?: string,
  * }} args
  * @returns {AiGatewayProjectedExchange | undefined}
@@ -1229,7 +2121,8 @@ function projectedExchangeFromSession(args) {
     const message = projectedMessageFromItem(item)
     if (!message) continue
     if (message.message_id && message.provider_type !== 'compaction') nativeIdCount += 1
-    if (args.messageOffset !== undefined) message.message_index = args.messageOffset + messages.length
+    if (item.index !== undefined) message.message_index = item.index
+    if (item.cwd && item.cwd !== session.cwd) message.cwd = item.cwd
     messages.push(message)
   }
   if (messages.length === 0) return undefined

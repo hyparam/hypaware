@@ -492,6 +492,7 @@ test('scheduled capture waits for delayed usage before committing an active assi
       meta: { id: 'active', originator: 'codex-tui' },
       items: [
         { type: 'event_msg', payload: { type: 'task_started' } },
+        { type: 'turn_context', payload: { cwd: '/work/repo' } },
         { payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'answer' }] } },
       ],
     })
@@ -778,8 +779,8 @@ test('a turn without a context has no model or sandbox, never those of another t
     ['between two turns', [a, {}, b], [A, none, B]],
     ['between two equal turns', [a, {}, a], [A, none, A]],
     ['last turn', [a, {}], [A, none]],
-    ['file read before the context', [a, { open: true }], [A, none]],
-    ['only turn, file read before the context', [{ open: true }], [none]],
+    // Such a turn waits for the next import, since its folder is not known yet.
+    ['file read before the context', [a, { open: true }], [A]],
     // An id on one side only still names the turn that is open.
     ['no id on the start', [a, { ...b, startId: false }], [A, B]],
     ['no id on the context', [a, { ...b, contextId: false }], [A, B]],
@@ -789,7 +790,7 @@ test('a turn without a context has no model or sandbox, never those of another t
   ]
   for (const [name, turns, expected] of cases) {
     const { rows } = await projectTurns(turns)
-    assert.equal(rows.length, turns.reduce((sum, turn) => sum + (turn.open ? 1 : turn.marked === false ? 2 : 3), 0), name)
+    assert.equal(rows.length, turns.reduce((sum, turn) => sum + (turn.open ? 0 : turn.marked === false ? 2 : 3), 0), name)
     for (const row of rows) {
       const want = expected[Number(String(row.content_text)[0])]
       const attributes = /** @type {any} */ (row.attributes)

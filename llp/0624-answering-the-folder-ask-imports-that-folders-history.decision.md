@@ -69,12 +69,15 @@ the answer and it stands. The failure is logged and the line names
 `hyp backfill` as the way to retry.
 
 <a id="scoped"></a>**The import is limited to that folder.** `hyp backfill`
-could be limited by date and not by folder, so it gains `--folder <path>`.
-A folder-limited run writes only sessions recorded in that folder or inside
-it. The runner enforces that for every provider, taking or leaving a session
-whole. It also hands the folder to the provider, and a provider that knows a
-session's folder before projecting it skips the others there, which is where
-the time is saved.
+could be limited by date and not by folder, so it gains `--folder <path>`. A
+folder-limited run writes only sessions recorded in that folder or inside it.
+The runner enforces that for every provider, taking or leaving a session
+whole. A Codex chat comes in parts, each from turns in one folder and of at
+most 128 messages or 4 MiB, so there it takes or leaves a part. One message
+that goes by the folder brings the others of its part (LLP 0654 #codex). It
+also hands the folder to the provider, and a provider that knows a session's
+folder before projecting it skips the others there, which is where the time
+is saved.
 
 <a id="one-at-a-time"></a>**One import runs at a time.** A second answer
 while one is running waits its turn. Answers do not start parallel imports.
