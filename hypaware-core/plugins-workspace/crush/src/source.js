@@ -42,6 +42,7 @@ import { MAX_DATABASES, createDiscoveryState, discoverDatabases, fileSig } from 
 import { CrushDbError } from './errors.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
+import { settleTitleTime } from './title_time.js'
 import { readCrushWatermark, writeCrushWatermark } from './watermark.js'
 
 const PLUGIN_NAME = '@hypaware/crush'
@@ -531,6 +532,12 @@ async function pollOnce(runner, ctx) {
               resolver: runner.resolver,
               log: ctx.log,
             })
+            // Only what changed without its time moving can be a rename that
+            // needs one. A reply that streams in looks the same, on every
+            // tick, and ends with a write that moves the time.
+            if (item && entry && !entry.open && entry.updated_at === snapshot.session.updated_at) {
+              await settleTitleTime(ctx.storage, item, snapshot.session.updated_at)
+            }
             // @ref LLP 0573#privacy [implements]: a usage-policy ignore
             // reconciles the session to an empty snapshot, removing rows
             // captured before.

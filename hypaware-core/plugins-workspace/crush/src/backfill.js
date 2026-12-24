@@ -17,7 +17,7 @@
  *
  * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
- * @import { CrushBackfillOptions, CrushDatabase, CrushSessionRow, CrushWatermarkState } from './types.js'
+ * @import { CrushBackfillOptions, CrushDatabase, CrushSessionRow, CrushStoredTitle, CrushWatermarkState } from './types.js'
  * @import { CrushDb } from './crush_db.js'
  */
 
@@ -37,6 +37,7 @@ import { CrushDbError } from './errors.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { isExcluded } from './source.js'
+import { readStoredTitles, settleTitleTime } from './title_time.js'
 import {
   capCrushWatermarkSessions,
   dropCrushWatermarkSession,
@@ -158,6 +159,8 @@ async function* runCrushBackfill(ctx, opts, resolver) {
   /** @type {Map<string, string>} session id to the database that claimed it this run */
   const owner = new Map()
   const nowSecond = () => Math.floor(Date.now() / 1000)
+  /** @type {Map<string, CrushStoredTitle> | undefined} read once, when the first session is projected */
+  let storedTitles
 
   let sessionsSeen = 0
   let sessionsSkippedWindow = 0
@@ -294,6 +297,10 @@ async function* runCrushBackfill(ctx, opts, resolver) {
             log,
           })
           if (item) {
+            if (!ctx.dryRun) {
+              storedTitles ??= await readStoredTitles(ctx.storage)
+              await settleTitleTime(ctx.storage, item, snapshot.session.updated_at, storedTitles)
+            }
             sessionsProjected += 1
             log.debug('crush.backfill.session_projected', {
               component: COMPONENT,

@@ -12,6 +12,28 @@ import path from 'node:path'
 
 export { CRUSH_V0_99_0_SCHEMA, createCrushDb, insertMessage, insertSession, openWriter } from '../../hypaware-core/smoke/lib/crush_fixture.js'
 
+/**
+ * The trigger that moves `sessions.updated_at`, as each Crush release writes
+ * it. Since v1.2.0 (migration 20261221000000) a new title leaves the time alone.
+ */
+export const SESSION_TIME_TRIGGERS = {
+  'v1.1.0': `CREATE TRIGGER update_sessions_updated_at
+AFTER UPDATE ON sessions
+BEGIN
+UPDATE sessions SET updated_at = strftime('%s', 'now')
+WHERE id = new.id;
+END;`,
+  'v1.2.0': `CREATE TRIGGER update_sessions_updated_at
+AFTER UPDATE OF
+    parent_session_id, message_count, prompt_tokens, completion_tokens, cost,
+    summary_message_id, todos, channel
+ON sessions
+BEGIN
+UPDATE sessions SET updated_at = strftime('%s', 'now')
+WHERE id = new.id;
+END;`,
+}
+
 /** @returns {Promise<string>} */
 export async function tmpDir() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'crush-db-'))

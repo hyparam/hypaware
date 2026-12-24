@@ -114,8 +114,11 @@ new project, the one that creates its `.crush/crush.db`, arrives with the
 next scheduled import, up to 15 minutes, or at once with `hyp backfill crush`.
 A scheduled import also runs every 15 minutes. It picks up changes Crush
 makes to a message it already finished, so those can take up to 15 minutes
-to appear. Set `backfill.window_days` to limit both imports to recent
-sessions. With `backfill.on_join` set to `false`, neither runs.
+to appear. So can a new name: since Crush v1.2.0, renaming a session does not
+count as activity in it. Set `backfill.window_days` to limit both imports to
+recent sessions. A session outside that window gets its new name with its next
+message, or with `hyp backfill crush`.
+With `backfill.on_join` set to `false`, neither runs.
 
 ## Privacy
 

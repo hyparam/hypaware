@@ -172,6 +172,14 @@ export interface CrushSessionWatermark {
   digest?: string
 }
 
+/** The title row one session has in the cache. */
+export interface CrushStoredTitle {
+  /** Names the title and its content day, so a rename gives another one. */
+  message_id: string
+  /** Its `title_updated_at`, epoch milliseconds. */
+  at: number
+}
+
 export interface CrushWatermarkState {
   /** Keyed by database path. */
   dbs: Record<string, CrushDbWatermark>

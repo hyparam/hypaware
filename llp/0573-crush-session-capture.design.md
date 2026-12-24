@@ -110,7 +110,8 @@ update trigger are observed; the other rows are source):
 | Append a message | new `messages` row | yes (insert trigger) |
 | Stream into a message | `messages` row updated in place | no |
 | Delete a message (failed summary) | `messages` row removed | yes (delete trigger) |
-| Rename, usage, cost, todos, channel | `sessions` row updated | yes |
+| Usage, cost, todos, channel | `sessions` row updated | yes |
+| Rename | `sessions` row updated | before v1.2.0 only (#3265, LLP 0556 `#updates`) |
 | Delete a session | session and its messages removed | n/a (row gone) |
 
 ## Motivating scenario
