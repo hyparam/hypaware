@@ -592,6 +592,84 @@ test('crush backfill: a rename the poll meets keeps its time in the sweep', asyn
   assert.deepEqual(titleRow(h.committed), polled)
 })
 
+test('crush backfill: a rename the poll meets with a message in an earlier second is still newer', async () => {
+  /** @type {{ runner?: any }} */
+  const holder = {}
+  const h = await stage({ holder })
+  seedNamed(h.dbPaths[0], 'v1.2.0')
+  const runner = createCrushPollRunner(h.ctx)
+  holder.runner = runner
+  await runCrushPollTick(runner, h.ctx)
+  await h.run({ sweep: true })
+  rename(h.dbPaths[0], 'Mango')
+  await h.run({ sweep: true })
+  const mango = titleRow(h.committed)
+  assert.ok(mango.at > LAST_WRITE * 1000)
+  rename(h.dbPaths[0], 'Apple')
+  const w = openWriter(h.dbPaths[0])
+  addTurn(w, 's1', 'second')
+  w.exec('DROP TRIGGER update_sessions_updated_at')
+  w.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(Math.floor(mango.at / 1000) - 60, 's1')
+  w.close()
+  await runCrushPollTick(runner, h.ctx)
+  const apple = titleRow(h.committed)
+  assert.equal(apple.title, 'Apple')
+  assert.ok(apple.at > mango.at, `${apple.at} ${mango.at}`)
+})
+
+test('crush backfill: a session renamed after a manual import, before the poll knows it', async () => {
+  const h = await stage()
+  const runner = createCrushPollRunner(h.ctx)
+  await runCrushPollTick(runner, h.ctx)
+  const w = openWriter(h.dbPaths[0])
+  insertSession(w, { id: 's1', title: 'Zebra' })
+  addTurn(w, 's1', 'first')
+  w.exec('DROP TRIGGER update_sessions_updated_at')
+  w.exec(SESSION_TIME_TRIGGERS['v1.2.0'])
+  w.close()
+  await h.run()
+  const zebra = titleRow(h.committed)
+  rename(h.dbPaths[0], 'Apple')
+  await runCrushPollTick(runner, h.ctx)
+  const apple = titleRow(h.committed)
+  assert.equal(apple.title, 'Apple')
+  assert.ok(apple.at > zebra.at)
+})
+
+for (const projects of [['p1'], ['p1', 'p2']]) {
+  test(`crush backfill: another import stores a session first and it is renamed during this one, databases: ${projects.length}`, async () => {
+    const h = await stage({ projects })
+    for (const id of ['s1', 's2']) {
+      const w = openWriter(h.dbPaths[id === 's1' ? 0 : projects.length - 1])
+      insertSession(w, { id, title: 'Zebra' })
+      addTurn(w, id, id)
+      w.exec('DROP TRIGGER update_sessions_updated_at')
+      w.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(LAST_WRITE, id)
+      if (id === 's1' && projects.length === 1) w.exec(SESSION_TIME_TRIGGERS['v1.1.0'])
+      w.close()
+    }
+    // This import has read the stored titles, none, when it yields its first
+    // session. Then the other one runs, and the second session is renamed.
+    const items = h.provider.run(/** @type {any} */ ({ env: h.ctx.env, storage: h.storage, cacheRoot: h.storage.cacheRoot, dryRun: false, itemsFailed: 0, log: h.ctx.log }))[Symbol.asyncIterator]()
+    const first = /** @type {any} */ ((await items.next()).value).value.session_id
+    await h.run()
+    const other = first === 'crush-s1' ? 's2' : 's1'
+    const old = h.committed.filter(row => row.part_type === 'session_metadata' && row.session_id === `crush-${other}`)
+    assert.equal(titleRow(old).at, LAST_WRITE * 1000)
+    for (const dbPath of h.dbPaths) {
+      const w = openWriter(dbPath)
+      w.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('Apple', other)
+      w.close()
+    }
+    const second = /** @type {any} */ ((await items.next()).value).value
+    await items.return?.(undefined)
+    assert.equal(second.session_id, `crush-${other}`)
+    const { session } = second.messages.at(-1).attributes
+    assert.equal(session.title, 'Apple')
+    assert.ok(Date.parse(session.title_updated_at) > LAST_WRITE * 1000)
+  })
+}
+
 test('crush backfill: a new message moves the title to the session\'s own time again', async () => {
   const h = await stage()
   seedNamed(h.dbPaths[0], 'v1.2.0')

@@ -83,10 +83,16 @@ test('only title rows of Crush count, the newest for a session, and a broken par
   assert.deepEqual([...(await readStoredTitles(storage, 'crush-s2')).keys()], ['crush-s2'])
 })
 
+test('a store that cannot be listed has no titles to give', async () => {
+  const { storage } = store([])
+  storage.discoverCachePartitions = async () => { throw new Error('unreadable') }
+  assert.deepEqual([...await readStoredTitles(storage)], [])
+})
+
 test('a title stored by another import since the run began keeps its time', async () => {
   const { storage } = store([{ source: 'crush', rows: [row('crush-s1', 'Apple', T * 1000 + 700)] }])
   const projected = item('Apple')
-  await settleTitleTime(storage, projected, T, new Map([['crush-s1', { message_id: 'session-title:Zebra', at: T * 1000 }]]))
+  await settleTitleTime(storage, projected, { message_id: 'session-title:Zebra', at: T * 1000 })
   assert.equal(timeOf(projected), T * 1000 + 700)
 })
 
@@ -94,23 +100,25 @@ test('a new title is newer than the stored one, also when the clock is behind it
   const ahead = Date.now() + 3_600_000
   const { storage } = store([{ source: 'crush', rows: [row('crush-s1', 'Zebra', ahead)] }])
   const projected = item('Apple')
-  await settleTitleTime(storage, projected, T)
+  await settleTitleTime(storage, projected)
   assert.equal(timeOf(projected), ahead + 1)
 })
 
-test('the session\'s own time stands when it moved, and a session without a stored title reads nothing more', async () => {
+test('the session\'s own time stands when it moved, and a title that is known under this name reads nothing', async () => {
   const { storage, reads } = store([{ source: 'crush', rows: [row('crush-s1', 'Zebra', T * 1000 - 1000)] }])
   const moved = item('Apple')
-  await settleTitleTime(storage, moved, T)
+  await settleTitleTime(storage, moved)
   assert.equal(timeOf(moved), T * 1000)
-  const before = reads.length
-  const first = item('Apple')
-  await settleTitleTime(storage, first, T, new Map())
-  assert.equal(timeOf(first), T * 1000)
-  assert.equal(reads.length, before)
+  assert.equal(reads.length, 1)
+  for (const [at, expected] of [[T * 1000 - 1000, T * 1000], [T * 1000 + 700, T * 1000 + 700]]) {
+    const known = item('Apple')
+    await settleTitleTime(storage, known, { message_id: 'session-title:Apple', at })
+    assert.equal(timeOf(known), expected)
+  }
+  assert.equal(reads.length, 1)
 })
 
-test('the poll reads no stored title for a new message or for a reply that streams in', async () => {
+test('the poll reads no stored title for a new message or a reply that streams in, and one for a rename in it', async () => {
   const h = await createCrushHarness({ projects: ['p1'] })
   let reads = 0
   const readRows = h.storage.readRows
@@ -126,13 +134,84 @@ test('the poll reads no stored title for a new message or for a reply that strea
   w.prepare('UPDATE sessions SET updated_at = updated_at + 10').run()
   insertMessage(w, { id: 'm2', session_id: 's1', role: 'assistant', parts: parts('par'), finished_at: null })
   await runCrushPollTick(runner, h.ctx)
-  for (const text of ['partial', 'partial reply']) {
+  const stream = async (/** @type {string} */ text) => {
     w.prepare('UPDATE messages SET parts = ? WHERE id = ?').run(JSON.stringify(parts(text)), 'm2')
     await runCrushPollTick(runner, h.ctx)
+    assert.deepEqual(h.committed.filter(r => r.provider_uuid === 'm2').map(r => r.content_text), [text])
+    const [title, more] = h.committed.filter(r => r.part_type === 'session_metadata')
+    assert.equal(more, undefined)
+    const { session } = typeof title.attributes === 'string' ? JSON.parse(title.attributes) : title.attributes
+    return { title: session.title, at: Date.parse(session.title_updated_at) }
   }
-  w.close()
-  assert.deepEqual(h.committed.filter(r => r.provider_uuid === 'm2').map(r => r.content_text), ['partial reply'])
+  await stream('partial')
+  const old = await stream('partial re')
+  assert.equal(old.title, 'Zebra')
   assert.equal(reads, 0)
+  w.prepare('UPDATE sessions SET title = ?').run('Apple')
+  const renamed = await stream('partial repl')
+  assert.equal(renamed.title, 'Apple')
+  assert.ok(renamed.at > old.at, 'renamed while the reply is open')
+  assert.equal(reads, 1)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.deepEqual(await stream('partial reply'), renamed, 'the next part keeps the time')
+  assert.equal(reads, 1)
+  delete runner.titles
+  w.prepare('UPDATE sessions SET title = ?').run('Aardvark')
+  const restarted = await stream('partial reply.')
+  w.close()
+  assert.equal(restarted.title, 'Aardvark')
+  assert.ok(restarted.at > renamed.at, 'after a restart the store is asked')
+})
+
+test('the poll remembers a title only when its commit went through', async () => {
+  let fail = false
+  const h = await createCrushHarness({ projects: ['p1'], hooks: { failBatch: () => fail, failReconcile: () => fail } })
+  const runner = createCrushPollRunner(h.ctx)
+  await runCrushPollTick(runner, h.ctx)
+  const w = openWriter(h.dbPaths[0])
+  insertSession(w, { id: 's1', title: 'Zebra' })
+  insertMessage(w, { id: 'm1', session_id: 's1', role: 'user', parts: [{ type: 'text', data: { text: 'prompt' } }] })
+  await runCrushPollTick(runner, h.ctx)
+  const known = runner.titles?.get('s1')
+  assert.ok(known)
+  w.exec('DROP TRIGGER update_sessions_updated_at')
+  w.prepare('UPDATE sessions SET title = ?').run('Apple')
+  w.close()
+  runner.unsettled = new Set(['s1'])
+  fail = true
+  await runCrushPollTick(runner, h.ctx)
+  assert.deepEqual(runner.titles?.get('s1'), known)
+  fail = false
+  runner.unsettled = new Set(['s1'])
+  await runCrushPollTick(runner, h.ctx)
+  const apple = (await readStoredTitles(h.storage)).get('crush-s1')
+  assert.deepEqual(runner.titles?.get('s1'), apple)
+  assert.ok(apple && apple.message_id !== known.message_id && apple.at > known.at)
+})
+
+test('sessions the poll does not know yet share one read of the stored titles', async () => {
+  const h = await createCrushHarness({ projects: ['p1'] })
+  const runner = createCrushPollRunner(h.ctx)
+  await runCrushPollTick(runner, h.ctx)
+  const w = openWriter(h.dbPaths[0])
+  const turn = (/** @type {string} */ tag) => {
+    for (const id of ['s1', 's2', 's3']) insertMessage(w, { id: `${id}-${tag}`, session_id: id, role: 'user', parts: [{ type: 'text', data: { text: tag } }] })
+  }
+  for (const id of ['s1', 's2', 's3']) insertSession(w, { id, title: `Name ${id}` })
+  turn('one')
+  await runCrushPollTick(runner, h.ctx)
+  let reads = 0
+  const readRows = h.storage.readRows
+  h.storage.readRows = (/** @type {any[]} */ ...args) => { reads += 1; return readRows(...args) }
+  delete runner.titles
+  turn('two')
+  await runCrushPollTick(runner, h.ctx)
+  assert.equal(reads, 1)
+  turn('three')
+  w.close()
+  await runCrushPollTick(runner, h.ctx)
+  assert.equal(reads, 1)
+  assert.equal(h.committed.filter(r => r.content_text === 'three').length, 3)
 })
 
 test('in the real cache a rename gets one newer time from two imports', async () => {

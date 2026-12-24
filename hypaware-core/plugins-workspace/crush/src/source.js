@@ -14,7 +14,7 @@
  *   signature, per-session digest; nothing advances past an uncommitted session.
  *
  * @import { BackfillItem, PluginActivationContext, SourceStatus, StartedSource } from '../../../../hypaware-plugin-kernel-types.js'
- * @import { CrushBatchEntry, CrushChanges, CrushDatabase, CrushDbWatermark, CrushDiscoveryResult, CrushPollRunner, CrushRunnerHolder, CrushSessionMeta, CrushSessionWatermark } from './types.js'
+ * @import { CrushBatchEntry, CrushChanges, CrushDatabase, CrushDbWatermark, CrushDiscoveryResult, CrushPollRunner, CrushRunnerHolder, CrushSessionMeta, CrushSessionWatermark, CrushStoredTitle } from './types.js'
  * @import { CrushDb } from './crush_db.js'
  */
 
@@ -42,7 +42,7 @@ import { MAX_DATABASES, createDiscoveryState, discoverDatabases, fileSig } from 
 import { CrushDbError } from './errors.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
-import { settleTitleTime } from './title_time.js'
+import { projectedTitle, readStoredTitles, settleTitleTime } from './title_time.js'
 import { readCrushWatermark, writeCrushWatermark } from './watermark.js'
 
 const PLUGIN_NAME = '@hypaware/crush'
@@ -349,12 +349,16 @@ async function pollOnce(runner, ctx) {
   let written = 0
 
   const unsettled = runner.unsettled ?? (runner.unsettled = new Set())
+  const titles = runner.titles ?? (runner.titles = new Map())
+  /** @type {Map<string, CrushStoredTitle> | undefined} */
+  let storedTitles
   const budgetSpent = () => admitted >= CRUSH_SESSIONS_PER_TICK || (admitted > 0 && batchRows >= CRUSH_ROWS_PER_TICK)
 
   /** @param {CrushBatchEntry} entry */
   const markCommitted = (entry) => {
     if (entry.mark) watermark.sessions[entry.session_id] = entry.mark
     else delete watermark.sessions[entry.session_id]
+    if (entry.title) titles.set(entry.session_id, entry.title)
     // @ref LLP 0573#reconciliation [implements]: an entry recorded in the
     // second it carries is unsettled: a write later in that second can leave
     // updated_at, message_count and max_rowid unchanged, so the session stays
@@ -532,18 +536,19 @@ async function pollOnce(runner, ctx) {
               resolver: runner.resolver,
               log: ctx.log,
             })
-            // Only what changed without its time moving can be a rename that
-            // needs one. A reply that streams in looks the same, on every
-            // tick, and ends with a write that moves the time.
-            if (item && entry && !entry.open && entry.updated_at === snapshot.session.updated_at) {
-              await settleTitleTime(ctx.storage, item, snapshot.session.updated_at)
+            // The title is remembered, so a message or a reply that streams in
+            // under the same name reads nothing from the store. Sessions that
+            // are not known yet share one read for the tick.
+            if (item) {
+              const was = titles.get(meta.id) ?? (storedTitles ??= await readStoredTitles(ctx.storage)).get(crushScopeId(meta.id))
+              if (was) await settleTitleTime(ctx.storage, item, was)
             }
             // @ref LLP 0573#privacy [implements]: a usage-policy ignore
             // reconciles the session to an empty snapshot, removing rows
             // captured before.
             const prepared = item ? await prepareProjectedItem(runner, ctx, item) : emptySnapshot(ctx, meta.id)
             batchRows += prepared.rows.length
-            batch.push({ session_id: meta.id, db: db.dbPath, mark, snapshot: prepared })
+            batch.push({ session_id: meta.id, db: db.dbPath, mark, snapshot: prepared, title: item ? projectedTitle(item) : undefined })
           } catch (err) {
             hold()
             failure = { err, sessionId: meta.id }
@@ -666,6 +671,7 @@ async function pollOnce(runner, ctx) {
     }
 
     for (const id of unsettled) if (!watermark.sessions[id]) unsettled.delete(id)
+    for (const id of titles.keys()) if (!watermark.sessions[id]) titles.delete(id)
     runner.rowsWritten += written
     runner.sessionsTracked = Object.keys(watermark.sessions).length
     runner.sessionsPending = sessionsPending

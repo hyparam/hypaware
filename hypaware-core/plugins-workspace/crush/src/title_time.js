@@ -10,7 +10,7 @@ import { CRUSH_CLIENT_NAME } from './projector.js'
  * time of the old one, and a reader that takes the newest could keep the old
  * name (#3265).
  *
- * @import { AiGatewayProjectedExchange, BackfillItem, QueryStorageService } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, BackfillItem, JsonObject, QueryStorageService } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { CrushStoredTitle } from './types.js'
  */
 
@@ -28,7 +28,8 @@ export async function readStoredTitles(storage, sessionId) {
   /** @type {Map<string, CrushStoredTitle>} */
   const titles = new Map()
   const columns = ['client_name', 'session_id', 'part_type', 'message_id', 'attributes']
-  for (const part of await storage.discoverCachePartitions({ datasets: [AI_GATEWAY_MESSAGES_DATASET] })) {
+  const parts = await storage.discoverCachePartitions({ datasets: [AI_GATEWAY_MESSAGES_DATASET] }).catch(() => [])
+  for (const part of parts) {
     if (part.rowCount === 0 || (part.partition?.source ?? CRUSH_CLIENT_NAME) !== CRUSH_CLIENT_NAME) continue
     try {
       const rows = storage.readRowsWhere
@@ -51,6 +52,19 @@ export async function readStoredTitles(storage, sessionId) {
 }
 
 /**
+ * A projected session's title and its time, or undefined when it has none.
+ *
+ * @param {BackfillItem} item
+ * @returns {CrushStoredTitle | undefined}
+ */
+export function projectedTitle(item) {
+  const title = /** @type {AiGatewayProjectedExchange} */ (/** @type {unknown} */ (item.value)).messages.at(-1)
+  const session = title?.attributes?.session
+  if (!title?.message_id || !isPlainObject(session) || session.title_updated_at === undefined) return undefined
+  return { message_id: title.message_id, at: Date.parse(String(session.title_updated_at)) }
+}
+
+/**
  * Give a projected session's title the time it was first seen, when the
  * session's own time did not move with it. A title that is stored already
  * keeps its time, so every import that meets one rename gives it one time.
@@ -59,20 +73,16 @@ export async function readStoredTitles(storage, sessionId) {
  * @ref LLP 0556#updates [implements]: a Crush rename that moves no time takes the time it was first seen
  * @param {QueryStorageService} storage
  * @param {BackfillItem} item
- * @param {number} updatedAt the session's `updated_at`, epoch seconds
- * @param {Map<string, CrushStoredTitle>} [stored] all stored titles; without it the session's own is read
+ * @param {CrushStoredTitle} [was] the title as last known; another name is decided on what is stored now
  * @returns {Promise<void>}
  */
-export async function settleTitleTime(storage, item, updatedAt, stored) {
+export async function settleTitleTime(storage, item, was) {
   const exchange = /** @type {AiGatewayProjectedExchange} */ (/** @type {unknown} */ (item.value))
-  const title = exchange.messages.at(-1)
-  const session = title?.attributes?.session
-  const sessionId = exchange.session_id
-  if (!title || !sessionId || !isPlainObject(session) || session.title_updated_at === undefined) return
-  let was = stored?.get(sessionId)
-  if (stored && !was) return
-  // The rename itself is decided on what is stored now, not at the start of a run.
-  if (!was || was.message_id !== title.message_id) was = (await readStoredTitles(storage, sessionId)).get(sessionId)
-  if (!was || was.at < updatedAt * 1000) return
-  session.title_updated_at = new Date(was.message_id === title.message_id ? was.at : Math.max(Date.now(), was.at + 1)).toISOString()
+  const title = projectedTitle(item)
+  if (!title || !exchange.session_id) return
+  if (was?.message_id !== title.message_id) was = (await readStoredTitles(storage, exchange.session_id)).get(exchange.session_id)
+  if (!was || was.at < title.at) return
+  const at = was.message_id === title.message_id ? was.at : Math.max(Date.now(), was.at + 1)
+  const session = /** @type {JsonObject} */ (exchange.messages.at(-1)?.attributes?.session)
+  session.title_updated_at = new Date(at).toISOString()
 }

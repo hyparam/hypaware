@@ -39,9 +39,11 @@ Crush's `updated_at` does the opposite since v1.2.0: a rename leaves it alone
 (#3265). The new name would tie with the old one, and a reader that chooses by
 time could keep the old. So a Crush title that is not stored yet, on a session
 whose stored title is not older than `updated_at`, takes the time it was first
-seen. One that is stored keeps its time, so each import that meets the same
-rename gives it the same time.
-The identity also includes the UTC day of that timestamp, so a session that
+seen. One that is stored keeps its time until `updated_at` passes it, so each
+import that meets the same rename gives it the same time. This is only the
+time that orders titles: the identity and the content day stay as they are,
+and a time given later does not replace a title a reader already has.
+The identity also includes the UTC day of the content timestamp, so a session that
 continues onto a new content day re-carries its current name there and the
 newest day is never unnamed.
 Claude uses title-record ordinal as revision and transcript mtime as the

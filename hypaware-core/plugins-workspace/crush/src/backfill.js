@@ -159,8 +159,6 @@ async function* runCrushBackfill(ctx, opts, resolver) {
   /** @type {Map<string, string>} session id to the database that claimed it this run */
   const owner = new Map()
   const nowSecond = () => Math.floor(Date.now() / 1000)
-  /** @type {Map<string, CrushStoredTitle> | undefined} read once, when the first session is projected */
-  let storedTitles
 
   let sessionsSeen = 0
   let sessionsSkippedWindow = 0
@@ -235,6 +233,8 @@ async function* runCrushBackfill(ctx, opts, resolver) {
       handle = openCrushDb(db.dbPath)
       const sessions = await handle.listSessions()
       sessionsSeen += sessions.length
+      /** @type {Map<string, CrushStoredTitle> | undefined} read once for a database, after its sessions were listed */
+      let storedTitles
       /** @type {Array<{ session: CrushSessionRow, timestampMs?: number }>} */
       const keyed = sessions.map(session => ({ session, timestampMs: session.updated_at * 1000 }))
       const windowed = filterByWindow(keyed, window)
@@ -299,7 +299,11 @@ async function* runCrushBackfill(ctx, opts, resolver) {
           if (item) {
             if (!ctx.dryRun) {
               storedTitles ??= await readStoredTitles(ctx.storage)
-              await settleTitleTime(ctx.storage, item, snapshot.session.updated_at, storedTitles)
+              const was = storedTitles.get(crushScopeId(id))
+              // A session without a stored title needs no read of its own,
+              // unless it was renamed since the list: then another import can
+              // have stored the name it had.
+              if (was || listed.title !== snapshot.session.title) await settleTitleTime(ctx.storage, item, was)
             }
             sessionsProjected += 1
             log.debug('crush.backfill.session_projected', {
