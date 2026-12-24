@@ -3,9 +3,8 @@
 // Public API for the `.hypignore` folder-scoped usage policy (LLP 0049/0050/0052).
 // The shared, cwd-agnostic matcher lives in core; the Claude/Codex adapters
 // import it exactly as they import `src/core/observability`.
-export { parseHypignore } from './format.js'
+export { CLASS_RANK, parseHypignore } from './format.js'
 export {
-  CLASS_RANK,
   createUsagePolicyResolver,
   governingListEntry,
   isEqualOrDescendant,
@@ -55,6 +54,20 @@ export {
   LocalOnlyListUnreadableError,
   LOCAL_ONLY_LIST_UNREADABLE_ERROR_KIND,
 } from './local_only.js'
+// The memory of folders a `.hypignore` marked (LLP 0655): it answers for a
+// folder that is gone, and only for one. The resolver reads and writes it by
+// itself; these are for the verbs that take a marking back, the daemon's one
+// pass over the cache, and `hyp status`.
+export {
+  askFolder,
+  createFolderMemory,
+  folderMemoryPath,
+  FolderMemoryUnreadableError,
+  forgetFolder,
+  goneFolderOf,
+  rememberRecordedFolders,
+  FOLDER_MEMORY_UNREADABLE_ERROR_KIND,
+} from './folder_memory.js'
 // The machine-local per-client sync opt-out list (LLP 0188): on an enrolled
 // machine every configured source syncs by default, and this store lists the
 // sources the user keeps local. Absence of the file is the upgrade-migration

@@ -1,3 +1,5 @@
+import type nodeFs from 'node:fs'
+
 // Shared types for the `.hypignore` folder-scoped usage policy.
 // See LLP 0049 (spec), LLP 0050 (enforcement decision), LLP 0052 (design).
 
@@ -37,17 +39,80 @@ export interface ParseResult {
 // is the raw token before fail-safe (`'local-only'` for a list-governed
 // result; null when nothing governs or the file was empty/comment-only);
 // `warn` is carried from the `.hypignore` parse and is present only on a
-// fail-safe clamp, so adapters can warn on it (R3).
+// fail-safe clamp, so adapters can warn on it (R3). `remembered` is set when
+// the governing `.hypignore` went away with its folder and the class comes
+// from the memory of marked folders (LLP 0655): `governedBy` is then the path
+// the marker had. `undetermined` is set when the folder is not there and that
+// memory cannot be read whole, to what is wrong with it: the class is the
+// fail-safe `local-only`, and `governedBy` is the memory file.
 export interface ResolveResult {
   class: UsageClass
   governedBy: string | null
   declared: string | null
   warn?: string
+  remembered?: true
+  undetermined?: 'line' | 'unreadable'
 }
+
+// One folder the memory knows. `link` marks a folder that held no marker
+// itself: its spelling is a link into a marked tree. `full` is a folder whose
+// marker was taken out on purpose. `lines` counts the folder's lines in the
+// file, so that a line that repeats the last one is news too.
+export interface RememberedFolder {
+  class: UsageClass
+  link?: boolean
+  lines?: number
+}
+
+export interface FolderMemoryState {
+  entries: Map<string, RememberedFolder>
+  /**
+   * Folders a person set to `sync` by name and that got no class since, after the last damaged
+   * line, and whether the folder was gone then: only so it covers what was in it.
+   */
+  said: Map<string, boolean>
+  /** The folders in the cache have been resolved once. */
+  seeded: boolean
+  /** `line`: some lines are damaged. `unreadable`: the file is there and no byte of it could be read. */
+  damage: 'line' | 'unreadable' | null
+}
+
+/** What a process last read of one memory file, shared by its resolvers. */
+export interface FolderMemorySnapshot extends FolderMemoryState {
+  /** Identity, size and time of the file that was read; empty when there is none. */
+  stamp: string
+  /** Goes up with every change, so answers taken from an older one can be dropped. */
+  version: number
+}
+
+export interface FolderMemory {
+  filePath: string
+  /** The state on disk, read again only when the file changed. */
+  read(): FolderMemorySnapshot
+  /** What is known of one folder since the last `read`, with what could not be written yet. */
+  get(dir: string): RememberedFolder | undefined
+  /** Set a folder's class; `full` forgets it. True only when the line is on the disk. */
+  set(dir: string, usageClass: UsageClass, opts?: { link?: boolean, said?: boolean, gone?: boolean, always?: boolean }): boolean
+  /** A marker was there and could not be read (set by the resolver), or this file could not. */
+  unread: boolean
+  /** Write what waits in one go; `done` adds that the folders in the cache were resolved. False when that failed. */
+  settle(done: boolean): boolean
+}
+
+/** The synchronous file calls the memory makes, for tests. */
+export type FolderMemoryFs = Pick<
+  typeof nodeFs,
+  'statSync' | 'readFileSync' | 'mkdirSync' | 'openSync' | 'writeSync' | 'fsyncSync' | 'fstatSync' | 'closeSync'
+>
 
 export interface UsagePolicyResolver {
   resolve(cwd: string): ResolveResult
   isIgnored(cwd: string): boolean
+  /**
+   * Look at the memory of marked folders now (LLP 0655), before a read of rows
+   * that cannot be taken back. Optional for a hand-built test resolver.
+   */
+  refresh?(): void
   /**
    * The verdict for a chat that carries no folder (LLP 0625): `ignore` while
    * the folder ask is in force, the implicit `full` otherwise. Optional so a

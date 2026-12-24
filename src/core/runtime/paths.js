@@ -653,11 +653,12 @@ export function clientActionLocksDir(stateRoot) {
  * A machine-local usage-policy record, written by commands and read at boot
  * or by status.
  * @param {string} stateRoot
- * @param {'first-sync-hold' | 'first-sync-release' | 'folder-ask' | 'local-only' | 'client-sync'} kind
+ * @param {'first-sync-hold' | 'first-sync-release' | 'folder-ask' | 'local-only' | 'client-sync' | 'remembered-folders'} kind
  * @returns {string}
  */
 export function usagePolicyPath(stateRoot, kind) {
-  return path.join(stateRoot, 'usage-policy', `${kind}.json`)
+  // The memory of marked folders is appended to, one JSON line for each change.
+  return path.join(stateRoot, 'usage-policy', `${kind}.${kind === 'remembered-folders' ? 'jsonl' : 'json'}`)
 }
 
 /**

@@ -28,6 +28,10 @@
 > results returned into synced contexts, closing the transcript leak around
 > this seam.
 >
+> **Extended-by [LLP 0655](./0655-a-deleted-folder-keeps-its-class.decision.md):**
+> for a folder that is gone, the remembered class of its marker counts in the
+> verdict.
+>
 > @ref LLP 0051#local-only [implements]: realizes the deferred class.
 > @ref LLP 0069 [implements]: the export-seam half of the login directory picker.
 > @ref LLP 0050#shared-matcher-in-core [constrained-by]: one shared resolver, extended not duplicated.

@@ -44,9 +44,14 @@ import { isTty } from '../cli/stdio.js'
 import { defaultBackfillConsentPromptFactory, describeBackfillResult, resolveSingleSourceEnablement } from '../cli/walkthrough.js'
 import { resolveRetentionDays, runBackfillProvider, startFolderImport as defaultStartFolderImport } from './backfill.js'
 import {
+  askFolder,
   CLASS_RANK,
+  createFolderMemory,
   createUsagePolicyResolver,
   findRepoRoot,
+  folderMemoryPath,
+  forgetFolder,
+  goneFolderOf,
   governingListEntry,
   isUnanswered,
   localOnlyListPath,
@@ -64,7 +69,7 @@ import { escapeForDisplay } from '../util/json_util.js'
  * @import { ClientDescriptor, LoadedManifest, PluginCatalog } from '../../../src/core/types.js'
  * @import { classifyInactiveState } from '../../../src/core/cli/dispatch.js'
  * @import { PolicyHumanVocabulary } from '../../../src/core/commands/types.js'
- * @import { ResolveResult, UsageClass } from '../../../src/core/usage-policy/types.js'
+ * @import { FolderMemoryState, ResolveResult, UsageClass } from '../../../src/core/usage-policy/types.js'
  * @import { ClientEnableResult, ClientRecordingWriteResult, DetachFromDiskResult } from '../../../src/core/config/types.js'
  */
 
@@ -2469,6 +2474,7 @@ export async function runIgnore(argv, ctx) {
   // rather than a redundant nested file.
   const existing = createUsagePolicyResolver().resolve(base)
   if (existing.governedBy) {
+    rememberMarker(base, ctx)
     ctx.stdout.write(`already ignored (governed by ${existing.governedBy})\n`)
     return 0
   }
@@ -2502,6 +2508,7 @@ export async function runIgnore(argv, ctx) {
     if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
       const now = createUsagePolicyResolver().resolve(base)
       if (now.governedBy) {
+        rememberMarker(base, ctx)
         ctx.stdout.write(`already ignored (governed by ${now.governedBy})\n`)
         return 0
       }
@@ -2515,6 +2522,7 @@ export async function runIgnore(argv, ctx) {
     [Attr.OPERATION]: 'usage_policy.ignore_write',
     status: homeWide && !interactive ? 'warned' : 'ok',
   })
+  rememberMarker(targetDir, ctx)
   // @ref LLP 0652#no-tty [implements]: with no terminal to answer, the write goes ahead as before and the warning is printed, never waited on
   if (homeWide && !interactive) ctx.stderr.write(HOME_IGNORE_WARNING)
   // A running daemon holds its own usage-policy resolver, so this new file is
@@ -2604,9 +2612,10 @@ const INTERNAL_VOCABULARY = {
  *   asks about this directory again.
  *
  * Idempotent and non-destructive (LLP 0104 boundary: marking never touches
- * cached rows). A target already governed by a class at least as
- * restrictive (`ignore`/`local-only`), from either source, is a no-op
- * success naming the governor; a `full` mark is idempotent only against an
+ * cached rows). A target the store itself already governs by a class at least
+ * as restrictive (`ignore`/`local-only`) is a no-op success naming the
+ * governor. A `.hypignore` does not count for that: its class goes when the
+ * file goes, and a person who names a path means the path. A `full` mark is idempotent only against an
  * existing *explicit* machine-local `full` entry (the implicit default for
  * an unlisted directory is not "already answered", LLP 0103).
  *
@@ -2622,18 +2631,38 @@ export async function runMarkMachineLocal({ targetDir, ctx, targetClass, compone
   const listPath = localOnlyListPath(stateDir)
 
   const existing = createUsagePolicyResolver({ localOnlyListPath: listPath }).resolve(resolvedTarget)
+  const entries = await readLocalOnlyEntries({ stateDir })
+  const listed = governingListEntry(resolvedTarget, entries, { component })
   const alreadyMarked =
     targetClass === 'full'
       ? existing.governedBy === listPath && existing.class === 'full'
-      // @ref LLP 0622#still-unmarked [implements]: a folder waiting for an answer is uncollected, not marked, so a first marking is never "already ignore"
-      : !isUnanswered(existing) && CLASS_RANK[existing.class] >= CLASS_RANK[targetClass]
-  if (alreadyMarked) {
-    const governor = existing.governedBy ? vocabulary.governor(existing.governedBy, listPath) : '(implicit default)'
-    ctx.stdout.write(`already ${vocabulary.className(existing.class)} (governed by ${governor})\n`)
+      // The store's own word, and nothing else: a waiting folder is uncollected, not marked (LLP 0622), and a
+      // `.hypignore` or a remembered class ends with the file or with the folder.
+      // @ref LLP 0655#explicit [implements]: a class from a file never stands in for the one a person sets for the path
+      : listed !== null && CLASS_RANK[listed.class] >= CLASS_RANK[targetClass]
+  // A stricter class that is remembered of exactly this folder gives way to
+  // what a person sets, also when the entry was there before or an earlier try
+  // could not take it back. One of a folder above is that folder's, and a
+  // stricter entry of the list still makes this a no-op.
+  const remembered = goneFolderOf({ stateDir, dir: resolvedTarget })
+  const loosens = targetClass !== 'full' && remembered !== null && CLASS_RANK[remembered.class] > CLASS_RANK[targetClass] &&
+    sameDirectory(remembered.dir, resolvedTarget) && CLASS_RANK[listed?.class ?? 'full'] <= CLASS_RANK[targetClass]
+  // A word that opens a folder comes before the entry, so the store does not
+  // say sync for a deleted folder whose class could not be taken back.
+  // @ref LLP 0655#forget [implements]: an entry that opens is only written once the memory gave way
+  const opens = targetClass === 'full' ? forgetFolder({ stateDir, dir: resolvedTarget, word: true }) : null
+  if ((opens?.kept || opens?.failed) && opens.gone) return reportStillClosed(opens, resolvedTarget, ctx, vocabulary)
+  // While a line of the memory is damaged, a word on a folder that is gone
+  // also answers for everything that was in it.
+  // @ref LLP 0655#unreadable [implements]: the command says how far the word reaches
+  const inside = opens?.gone && opens.damage === 'line' ? ', with everything inside it except folders still known as marked' : ''
+  if (alreadyMarked && !loosens) {
+    const cls = listed?.class ?? existing.class
+    ctx.stdout.write(`already ${vocabulary.className(cls)} (governed by ${vocabulary.governor(listPath, listPath)})${inside}${besideMarking(existing, cls, vocabulary, listPath)}\n`)
+    if (opens?.kept || opens?.failed) warnStillRemembered(opens, resolvedTarget, ctx, vocabulary)
     return 0
   }
 
-  const entries = await readLocalOnlyEntries({ stateDir })
   // Upsert identity is "denotes the same directory", not "is the same string":
   // re-marking a directory through a different spelling must update its class,
   // not append a second entry that governs the same directory at a different
@@ -2642,6 +2671,12 @@ export async function runMarkMachineLocal({ targetDir, ctx, targetClass, compone
   // @ref LLP 0050#canonicalization [implements]: one stored entry per directory, whichever spelling declared it
   const withoutTarget = entries.filter((entry) => !sameDirectory(entry.dir, resolvedTarget))
   await writeLocalOnlyEntries({ stateDir, entries: [...withoutTarget, { dir: resolvedTarget, class: targetClass }] })
+  // One that only loosens takes the stricter remembered class back after it.
+  // @ref LLP 0655#forget [implements]: what a person sets for a folder that is gone replaces the remembered class
+  if (loosens) {
+    const freed = forgetFolder({ stateDir, dir: resolvedTarget })
+    if (freed.kept) return reportStillClosed(freed, resolvedTarget, ctx, vocabulary)
+  }
   getLogger('usage-policy').info('usage_policy.mark', {
     [Attr.COMPONENT]: component,
     [Attr.OPERATION]: 'usage_policy.mark',
@@ -2650,7 +2685,9 @@ export async function runMarkMachineLocal({ targetDir, ctx, targetClass, compone
   })
   // Same latency caveat as the dotfile write: a running daemon's resolver
   // picks this up within the matcher's cache TTL, not instantly.
-  ctx.stdout.write(`marked ${resolvedTarget} as ${vocabulary.className(targetClass)}${vocabulary.storeSuffix(listPath)}\n`)
+  const now = createUsagePolicyResolver({ localOnlyListPath: listPath }).resolve(resolvedTarget)
+  ctx.stdout.write(`marked ${resolvedTarget} as ${vocabulary.className(targetClass)}${vocabulary.storeSuffix(listPath)}${inside}${besideMarking(now, targetClass, vocabulary, listPath)}\n`)
+  if (opens?.kept || opens?.failed) warnStillRemembered(opens, resolvedTarget, ctx, vocabulary)
   if (targetClass === 'ignore') ctx.stdout.write(`${FOLDER_PURGE_NOTE}\n`)
   // The folder was waiting for an answer and the answer collects it: nothing
   // from it was collected until now, so its saved history is imported at
@@ -2677,11 +2714,97 @@ export async function runMarkMachineLocal({ targetDir, ctx, targetClass, compone
 }
 
 /**
+ * What else holds for a folder that was just marked: a `.hypignore` that gives
+ * the same class, or a stricter class that the entry does not change.
+ *
+ * @ref LLP 0655#forget [implements]: a remembered class belongs to the folder that held the marker, so an entry below it opens nothing, and the command names the one that does
+ * @param {ResolveResult} now
+ * @param {UsageClass} targetClass
+ * @param {PolicyHumanVocabulary} vocabulary
+ * @param {string} listPath
+ * @returns {string}
+ */
+function besideMarking(now, targetClass, vocabulary, listPath) {
+  if (!now.governedBy || now.governedBy === listPath || now.undetermined) return ''
+  const still = `, but it is still ${vocabulary.className(now.class)}: `
+  if (CLASS_RANK[now.class] === CLASS_RANK[targetClass]) return now.remembered ? '' : `, and ${now.governedBy} marks it too`
+  if (!now.remembered) return `${still}${now.governedBy} marks it`
+  const dir = path.dirname(now.governedBy)
+  return `${still}${dir} was marked. To ${targetClass === 'full' ? 'open' : 'change'} that, run: hyp privacy set ${dir} ${vocabulary.className(targetClass)}`
+}
+
+/**
+ * The governor as a person reads it. A remembered marker is named by the path
+ * it had, so it says that nobody will find the file there.
+ *
+ * @param {ResolveResult} result
+ * @param {PolicyHumanVocabulary} vocabulary
+ * @param {string} listPath
+ * @returns {string}
+ */
+function governorText(result, vocabulary, listPath) {
+  if (!result.governedBy) return '(implicit default)'
+  return `${vocabulary.governor(result.governedBy, listPath)}${result.undetermined ? ' (damaged)' : result.remembered ? ' (no longer there)' : ''}`
+}
+
+/**
+ * A folder that is gone and stays closed, because the memory of marked folders
+ * could not be written.
+ *
+ * @param {ReturnType<typeof forgetFolder>} result
+ * @param {string} dir
+ * @param {CommandRunContext} ctx
+ * @param {PolicyHumanVocabulary} vocabulary
+ * @returns {number} the exit code
+ */
+function reportStillClosed({ filePath, kept, damage }, dir, ctx, vocabulary) {
+  ctx.stderr.write(damage === 'unreadable'
+    ? unreadableMemoryText(filePath)
+    : `error: could not write ${filePath}, so ${dir} ${kept ? `is still ${vocabulary.className(kept)}` : 'may be held back again'}. Make the file writable, then run this command again.\n`)
+  return 1
+}
+
+/** @param {string} filePath */
+function unreadableMemoryText(filePath) {
+  return `error: HypAware cannot read all of ${filePath}, so every folder that no longer exists is held back, this one too. Run hyp status to see how to repair it, then run this command again.\n`
+}
+
+/**
+ * A folder that is there was opened, and the memory still has its class.
+ *
+ * @param {ReturnType<typeof forgetFolder>} result
+ * @param {string} dir
+ * @param {CommandRunContext} ctx
+ * @param {PolicyHumanVocabulary} vocabulary
+ */
+function warnStillRemembered({ filePath, kept }, dir, ctx, vocabulary) {
+  ctx.stderr.write(`warning: could not write ${filePath}. The folder is open now, but if you delete it, it ${kept ? `counts as ${vocabulary.className(kept)}` : 'may be held back'} again. Make the file writable, then run: hyp privacy set ${dir} sync\n`)
+}
+
+/**
+ * Remember a marker `hyp ignore` has just written or found. Rows stored
+ * before it may be the last the folder ever gets, so nothing else might
+ * resolve the folder again before it is deleted.
+ *
+ * @ref LLP 0655#remember [implements]: writing a marker remembers it, without waiting for the next chat
+ * @param {string} dir
+ * @param {CommandRunContext} ctx
+ */
+function rememberMarker(dir, ctx) {
+  try {
+    createUsagePolicyResolver({ localOnlyListPath: localOnlyListPath(readObservabilityEnv(ctx.env).stateDir) }).resolve(dir)
+  } catch {
+    // An unreadable list fails the verbs that depend on it, not `ignore`.
+  }
+}
+
+/**
  * `hyp unignore [path]`
  *
  * Removes the nearest governing `.hypignore`, re-enabling recording for the
  * subtree. Idempotent (LLP 0049 R5): unignoring a path that no `.hypignore`
- * governs succeeds as a no-op. Machine-local removal uses privacy unset.
+ * governs succeeds as a no-op. For a marked folder that is gone it takes the
+ * remembered class back (LLP 0655). Machine-local removal uses privacy unset.
  *
  * @ref LLP 0049#cli [implements]: the `hyp unignore` verb: remove the governing dotfile, idempotent
  * @param {string[]} argv
@@ -2697,9 +2820,14 @@ export async function runUnignore(argv, ctx) {
   // sibling verbs above), not the Node process cwd, so injected/remote/test
   // dispatch writes/removes/checks the tree the caller actually pointed at.
   const base = path.resolve(ctx.cwd ?? process.cwd(), parsed.path ?? '.')
-  const { governedBy } = createUsagePolicyResolver().resolve(base)
+  // Any marker the walk finds for a folder that is gone sits in a folder above
+  // it that is there, and nobody named that one.
+  // @ref LLP 0655#forget [implements]: for a folder that is gone the verb takes back what is remembered, and never removes a file
+  const stateDir = readObservabilityEnv(ctx.env).stateDir
+  if (askFolder(base) === 'gone') return await unignoreGoneFolder(base, stateDir, ctx)
+  const { class: usageClass, governedBy } = createUsagePolicyResolver().resolve(base)
   if (!governedBy) {
-    ctx.stdout.write(`not ignored (no .hypignore governs ${base})\n`)
+    ctx.stdout.write(`not ignored (no .hypignore governs ${base})\n${await ownEntryText(base, stateDir)}`)
     return 0
   }
   try {
@@ -2709,13 +2837,107 @@ export async function runUnignore(argv, ctx) {
     ctx.stderr.write(`error: could not remove ${governedBy}: ${message}\n`)
     return 1
   }
+  const forgotten = forgetFolder({ stateDir, dir: path.dirname(governedBy) })
   getLogger('usage-policy').info('usage_policy.unignore_remove', {
     [Attr.COMPONENT]: 'cmd-unignore',
     [Attr.OPERATION]: 'usage_policy.unignore_remove',
     status: 'ok',
   })
-  ctx.stdout.write(`removed ${governedBy}\n`)
+  ctx.stdout.write(`removed ${governedBy}\n${await ownEntryText(path.dirname(governedBy), stateDir)}`)
+  if (forgotten.kept || forgotten.failed) warnStillRemembered({ ...forgotten, kept: usageClass }, path.dirname(governedBy), ctx, INTERNAL_VOCABULARY)
   return 0
+}
+
+/**
+ * `hyp unignore` for a folder that is gone. Its marker went with it, so what
+ * can be taken back is the remembered class. Whatever else still marks the
+ * path is named, with the command for it.
+ *
+ * @param {string} base
+ * @param {string} stateDir
+ * @param {CommandRunContext} ctx
+ * @returns {Promise<number>}
+ */
+async function unignoreGoneFolder(base, stateDir, ctx) {
+  const gone = goneFolderOf({ stateDir, dir: base })
+  if (gone && !sameDirectory(gone.dir, base)) {
+    ctx.stdout.write(`${base} is still ${gone.class}: ${gone.dir} was marked, and is gone. To open that, run: hyp privacy unignore ${gone.dir}\n`)
+    return 0
+  }
+  if (gone) {
+    const forgotten = forgetFolder({ stateDir, dir: base })
+    if (forgotten.kept || forgotten.failed) return reportStillClosed(forgotten, base, ctx, INTERNAL_VOCABULARY)
+    ctx.stdout.write(`forgot the class of ${path.join(gone.dir, '.hypignore')} (${gone.class}). The file was already gone with the folder.\n`)
+  }
+  const { filePath, damage } = heldByDamage(base, stateDir)
+  if (damage) {
+    ctx.stderr.write(damage === 'unreadable'
+      ? unreadableMemoryText(filePath)
+      : `error: ${base} is still held back: HypAware cannot read all of ${filePath}, and a line it cannot read may be about this folder. To open it anyway, run: hyp privacy set ${base} sync. That opens it and everything inside it, except folders still known as marked.\n`)
+    return 1
+  }
+  // Nothing is remembered, but another process may still hold a class for it.
+  if (!gone) {
+    const ended = forgetFolder({ stateDir, dir: base })
+    if (ended.failed) return reportStillClosed(ended, base, ctx, INTERNAL_VOCABULARY)
+  }
+  const above = createUsagePolicyResolver().resolve(base)
+  if (above.governedBy) {
+    ctx.stdout.write(`${base} is still ${above.class}: ${above.governedBy} marks it. To open all of ${path.dirname(above.governedBy)}, run: hyp privacy unignore ${path.dirname(above.governedBy)}\n`)
+  } else if (!gone) {
+    ctx.stdout.write(`not ignored (no .hypignore governs ${base})\n`)
+  }
+  ctx.stdout.write(await ownEntryText(base, stateDir))
+  return 0
+}
+
+/**
+ * The line for a folder whose `.hypignore` no longer counts and that an entry
+ * of the machine-local list still marks: `unignore` leaves the list alone, so
+ * it says so and names the command that does not. `unset` also takes every
+ * entry above away, and would open the folders beside this one, so where an
+ * entry above counts the command is the one that answers for this path alone.
+ *
+ * @ref LLP 0655#explicit [implements]: an entry can stand beside the file, so taking the file away says what is left
+ * @param {string} dir
+ * @param {string} stateDir
+ * @returns {Promise<string>}
+ */
+async function ownEntryText(dir, stateDir) {
+  try {
+    const deps = { component: 'cmd-unignore' }
+    const entries = await readLocalOnlyEntries({ stateDir })
+    const entry = governingListEntry(dir, entries, deps)
+    if (!entry || entry.class === 'full') return ''
+    const above = entries.some((other) => scopeGoverns(dir, other.dir, deps) && !sameDirectory(other.dir, dir, deps))
+    return `${dir} is still ${entry.class}: 'hyp privacy set' marked ${entry.dir}. ` +
+      (above ? `To open only ${dir}, run: hyp privacy set ${dir} sync\n` : `To take that back, run: hyp privacy unset ${dir}\n`)
+  } catch {
+    // An unreadable list fails the verbs that depend on it, not `unignore`.
+    return ''
+  }
+}
+
+/**
+ * Whether a folder that is gone is held back because the memory of marked
+ * folders is damaged, and how. A file nobody can read counts also where a
+ * marker above gives the class: what was remembered of the folder itself is
+ * not known.
+ *
+ * @param {string} dir
+ * @param {string} stateDir
+ * @returns {{ filePath: string, damage: FolderMemoryState['damage'] }}
+ */
+function heldByDamage(dir, stateDir) {
+  const { filePath, read } = createFolderMemory({ filePath: folderMemoryPath(stateDir) })
+  const { damage } = read()
+  if (damage !== 'line') return { filePath, damage }
+  try {
+    return { filePath, damage: createUsagePolicyResolver({ localOnlyListPath: localOnlyListPath(stateDir) }).resolve(dir).undetermined ?? null }
+  } catch {
+    // An unreadable list fails the verbs that depend on it, not `unignore`.
+    return { filePath, damage }
+  }
 }
 
 /**
@@ -2789,7 +3011,7 @@ export async function runIgnoreCheck({ targetDir, ctx, json, vocabulary = INTERN
   // LLP 0103: name the governing source distinctly from the raw path, so a
   // machine-local mark and a committed dotfile read differently even though
   // both resolve through the same `resolve()` call.
-  const source = !result.governedBy ? 'none' : result.governedBy === listPath ? 'machine-local' : 'dotfile'
+  const source = !result.governedBy ? 'none' : result.undetermined ? 'unknown' : result.remembered ? 'remembered' : result.governedBy === listPath ? 'machine-local' : 'dotfile'
   // A folder waiting for an answer holds rows from before the ask was on;
   // they are not rows of an ignored folder, so nothing invites a purge.
   const waiting = isUnanswered(result)
@@ -2828,7 +3050,16 @@ export async function runIgnoreCheck({ targetDir, ctx, json, vocabulary = INTERN
   ctx.stdout.write(`ignored: ${waiting ? 'no, waiting for an answer (not collected until then)' : ignored ? 'yes' : 'no'}\n`)
   ctx.stdout.write(`class: ${vocabulary.className(result.class)}${implicitSuffix}\n`)
   ctx.stdout.write(`source: ${source}\n`)
-  ctx.stdout.write(`governed-by: ${result.governedBy ? vocabulary.governor(result.governedBy, listPath) : '(none)'}\n`)
+  ctx.stdout.write(`governed-by: ${result.governedBy ? governorText(result, vocabulary, listPath) : '(none)'}\n`)
+  // @ref LLP 0655#seen [implements]: `show` says why a folder that is gone is still held back, and what to run
+  if (result.undetermined) {
+    ctx.stdout.write('note: this folder is gone, and HypAware cannot read all of its record of marked folders. It is held back as local-only in case it was one. ' +
+      (result.undetermined === 'line'
+        ? `If you are sure it was not, run: hyp privacy set ${targetDir} sync. That opens it and everything inside it, except folders still known as marked.\n`
+        : 'Run hyp status to see how to repair the file.\n'))
+  } else if (result.remembered) {
+    ctx.stdout.write(`note: this folder is gone and keeps the class its .hypignore gave it. To sync it, run: hyp privacy set ${scopeDir} sync\n`)
+  }
   ctx.stdout.write(`residual-cached-rows: ${residual === null ? 'unknown' : residual}${purgeHint}\n`)
   return 0
 }
@@ -2853,7 +3084,7 @@ export async function runIgnoreCheck({ targetDir, ctx, json, vocabulary = INTERN
  * @returns {Promise<string>}
  */
 async function resolveCheckScopeDir({ result, base, stateDir, listPath }) {
-  if (!result.governedBy) return base
+  if (!result.governedBy || result.undetermined) return base
   if (result.governedBy !== listPath) return path.dirname(result.governedBy)
   const entries = await readLocalOnlyEntries({ stateDir })
   const governing = governingListEntry(base, entries, { component: 'cmd-ignore-check' })

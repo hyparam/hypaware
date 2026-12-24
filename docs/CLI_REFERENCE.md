@@ -1691,6 +1691,13 @@ hyp privacy show [path] [--json]
 Resolves the governing class and source for a path, which defaults to the
 current directory. It also reports a best-effort residual cache count.
 
+`source` says where the class comes from: `dotfile` (a `.hypignore`),
+`machine-local` (`hyp privacy set`) or `none`. For a folder that no longer
+exists it can also be `remembered`, the class its `.hypignore` gave it, or
+`unknown`: HypAware cannot read all of its record of marked folders and holds
+the folder back as `local-only`. `hyp status` names the file and says how to
+repair it.
+
 ```sh
 hyp privacy show . --json
 ```
@@ -1701,10 +1708,12 @@ hyp privacy show . --json
 hyp privacy set <path> sync|local-only|ignore
 ```
 
-Upserts an exact host-local path marking. It doesn't write a dotfile or
-delete rows. An `ignore` marking prints a line naming
-`hyp purge --ignored`, which deletes what was already recorded in
-every ignored folder.
+Upserts an exact host-local path marking, also when a `.hypignore` marks the
+path too. The path does not have to exist: `sync` also opens a deleted folder
+that kept its class, when you name the folder that held the file. It doesn't
+write a dotfile or delete rows. An `ignore` marking prints a line naming
+`hyp purge --ignored`, which deletes what was already recorded in every
+ignored folder.
 
 ```sh
 hyp privacy set ./private-research local-only
@@ -1730,7 +1739,8 @@ hyp privacy list [--json]
 ```
 
 Lists host-local path and client policy plus the new-folder prompt
-preference. It can't globally enumerate `.hypignore` files; use
+preference. It can't globally enumerate `.hypignore` files or folders that are
+gone; use
 `hyp privacy show PATH` for a specific path.
 
 ```sh
@@ -1757,7 +1767,7 @@ or redirected input it writes without asking and warns on standard error. To
 undo that write, run `hyp privacy unignore` from your home directory.
 
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
-and `hyp privacy show [path]` to report without writing. The receipt names
+and `hyp privacy show [path]` to report without marking anything. The receipt names
 `hyp purge --ignored` to delete what was already recorded in ignored
 folders.
 
@@ -1772,7 +1782,9 @@ hyp privacy unignore [path]
 ```
 
 Removes the nearest governing `.hypignore`. Use `hyp privacy unset <path>`
-to remove host-local markings. It does not remove cached rows.
+to remove host-local markings. It does not remove cached rows. For a deleted
+folder that kept its class, it takes that class back when you name the folder
+that held the file. It removes no file then.
 
 ```sh
 hyp privacy unignore ./customer-data
@@ -1845,6 +1857,11 @@ cleanup status API reports `completed` only until maintenance retires the
 finished cleanup, with no minimum window, and `unverified` after that.
 `unverified` means the completion can no longer be certified, not that cleanup
 failed or that the files remain.
+
+`--ignored` goes by the markings that are there. It leaves the rows of a
+deleted folder that only a `.hypignore` marked `ignore`, and names the folder.
+`hyp purge <path>` deletes them, with everything else recorded inside that
+folder.
 
 The `<path>`, `--ignored`, and `--all` targets purge locally only. They never
 contact a sink or HypAware Cloud and can't retract exported copies.

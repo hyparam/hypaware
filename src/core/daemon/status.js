@@ -31,6 +31,9 @@ import { clientAssetStateRoot, readClientAssetLedger } from '../runtime/client_a
 import { sanitizeLabel } from '../util/json_util.js'
 import {
   ClientSyncListUnreadableError,
+  createFolderMemory,
+  folderMemoryPath,
+  FOLDER_MEMORY_UNREADABLE_ERROR_KIND,
   localOnlyListPath,
   LocalOnlyListUnreadableError,
   optedOutClientSourceIds,
@@ -2026,6 +2029,31 @@ export async function collectHypAwareStatus(opts = {}) {
       kind: 'local_only_list_unreadable',
       message: `local-only exclusion list at '${filePath}' is unreadable or malformed - directory withholding count is unknown`,
       repair: ['inspect and fix or remove the file, then rerun hyp status'],
+    })
+  }
+
+  // @ref LLP 0655#unreadable [implements]: while the memory is damaged, rows of deleted folders are held back, so status says it and what to do
+  const folderMemory = createFolderMemory({ filePath: folderMemoryPath(stateRoot) })
+  const { damage } = folderMemory.read()
+  if (damage === 'unreadable') {
+    diagnostics.push({
+      severity: 'error',
+      kind: FOLDER_MEMORY_UNREADABLE_ERROR_KIND,
+      message: `HypAware cannot read '${folderMemory.filePath}', its record of marked folders. Until it can, syncing stops at the first chat from a folder that no longer exists`,
+      repair: [
+        'make the file readable for your user, then rerun hyp status. Never delete it: it can be the only record that a deleted folder was private',
+        'nothing is lost: syncing goes on from the same chat once the file can be read',
+      ],
+    })
+  } else if (damage === 'line') {
+    diagnostics.push({
+      severity: 'warning',
+      kind: FOLDER_MEMORY_UNREADABLE_ERROR_KIND,
+      message: `HypAware cannot read all of '${folderMemory.filePath}', its record of marked folders. Until that is repaired, nothing from a folder that no longer exists is synced, unless you opened it since with 'hyp privacy set <folder> sync'`,
+      repair: [
+        "open the file. If a broken line names a folder, first run 'hyp privacy set <folder> local-only' (or ignore, if the line says ignore), then remove that line. If it names no folder, leave it, and run 'hyp privacy set <folder> sync' for each deleted folder you are sure was not private. That opens everything inside it too, except folders still known as marked. Never delete the file",
+        "chats held back until then are not sent later by themselves: 'hyp sync --history all' sends them",
+      ],
     })
   }
 
