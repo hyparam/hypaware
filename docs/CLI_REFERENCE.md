@@ -1747,11 +1747,14 @@ Writes a shareable `.hypignore` file in an existing directory at the explicit
 path. With no path, uses
 the repository root, or the current directory when outside a repository.
 
-A `.hypignore` in your home directory stops recording and history imports for
-the projects under it. So when the target is your home directory, the command
-asks first on a terminal, and only an explicit yes writes the file. With no
-terminal it writes the file and prints a warning. To undo it, run
-`hyp privacy unignore` from your home directory.
+The `.hypignore` this command writes at home stops recording and history
+imports for projects it governs. A closer `.hypignore` takes precedence. Check
+a project with `hyp privacy show <path>`.
+
+Before creating the file at home, even through a symlink, the command asks
+`[y/N]` if standard input is a terminal. Only `y` or `yes` confirms. With piped
+or redirected input it writes without asking and warns on standard error. To
+undo that write, run `hyp privacy unignore` from your home directory.
 
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
 and `hyp privacy show [path]` to report without writing. The receipt names
