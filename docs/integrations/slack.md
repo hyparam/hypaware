@@ -11,18 +11,20 @@ sees them where it already talks, without everyone needing the email.
 
 - **New reports.** One post for each report published to the organization,
   including its first. A report kept private to the member who made it is
-  never posted.
+  never posted. After the first report, the post also lists the titles of the
+  report's high-priority recommendations, or of one recommendation if none is
+  marked high priority. A possible security finding is only counted, not named.
 - **New recommendations.** One post for each recommendation published to the
   organization on its own, outside a report. A recommendation inside a report
-  is counted in that report's post instead.
+  gets no post of its own.
 - **Recommendation applied.** One post when someone marks a recommendation
   applied. The post's title carries the recommendation's ID, such as
   `Recommendation hyprec-w9bc1wsqg5 marked applied in acme`. It doesn't say
   who marked it. This one is Slack only: there's no email for it.
 
 Each post carries your organization's name, the report or recommendation
-title, one line, and a link to the dashboard. Posts never include session
-content, prompts, responses, or report or recommendation text. Once posted,
+title, a line or a short list, and a link to the dashboard. Posts never include
+session content, prompts, responses, or report or recommendation text. Once posted,
 a message is held by Slack under your organization's agreement with Slack.
 
 ## Connect a channel
