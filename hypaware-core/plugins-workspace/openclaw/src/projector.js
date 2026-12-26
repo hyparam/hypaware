@@ -2,7 +2,7 @@
 
 import { isPlainObject, parseMaybeJson, sha256Hex, stringValue } from 'hypaware/core/util'
 
-import { wireMatchKey } from './match_key.js'
+import { normalizeMatchText, wireMatchKey } from './match_key.js'
 
 /**
  * @import { AiGatewayExchangeProjector, AiGatewayProjectedExchange, AiGatewayProjectedMessage, AiGatewayUpstreamPreset, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
@@ -172,11 +172,20 @@ export function createOpenclawExchangeProjector() {
       // both route through the same overlay baseUrl, so the shape has to be
       // detected per exchange, not per provider (LLP 0176).
       const responsesShape = openaiShape && isOpenaiResponsesExchange(input.path, reqBody, responseBody)
-      const messages = responsesShape
+      const wireMessages = responsesShape
         ? openaiResponsesMessages(reqBody, responseBody, streamEvents)
         : openaiShape
           ? openaiMessages(reqBody, responseBody, streamEvents)
           : anthropicMessages(reqBody, responseBody, streamEvents)
+      const view = withoutSwitchViewText(wireMessages)
+      const messages = view.messages
+      if (view.switchView) {
+        ctx.log.debug?.('plugin.openclaw.switch_view', {
+          exchange_id: input.exchange_id,
+          pointer_dropped: 1,
+          stubs_dropped: view.stubsDropped,
+        })
+      }
       if (messages.length === 0) {
         ctx.log.debug?.('plugin.openclaw.projector_skip', {
           reason: 'no_messages_in_exchange',
@@ -228,7 +237,14 @@ export function createOpenclawExchangeProjector() {
       for (const projected of projectedMessages) {
         if (projected.message_id) continue
         projected.attributes = mergeAttributes(projected.attributes, {
-          openclaw: { match_key: wireMatchKey(projected.role, projected.content) },
+          openclaw: {
+            match_key: wireMatchKey(projected.role, projected.content),
+            // @ref LLP 0161#match-keys [constrained-by]: the ordinal fallback
+            // reads a row's position as its position in the session file,
+            // which a switch view's omitted history breaks; settlement
+            // cannot see the request, so the exchange says so on its rows.
+            ...(view.switchView ? { switch_view: true } : {}),
+          },
         })
       }
 
@@ -404,6 +420,110 @@ export function openclawSessionId(reqBody, systemText, exchangeId) {
     return hashShort(JSON.stringify(messages[0].content) ?? exchangeId)
   }
   return hashShort(exchangeId)
+}
+
+/**
+ * The head of the synthetic first message OpenClaw's model-switch view sends
+ * (upstream `renderPointer` in `src/agents/harness/context-handoff.ts`, new in
+ * v2026.12.15): "[OpenClaw context handoff] Previous: ... Session ...
+ * Included X of Y messages ...". Every rendering continues past the bracket
+ * with a space, so the head includes it.
+ */
+const HANDOFF_POINTER_HEAD = '[OpenClaw context handoff] '
+
+/**
+ * The whole body upstream's `stubHandoffToolResult` gives a tool result over
+ * 4,000 characters in the same view: "[tool result elided: N bytes; ...]".
+ */
+const ELIDED_TOOL_RESULT = /^\[tool result elided: \d+ bytes;[^\n]*\]$/
+
+/**
+ * Take a model-switch view's upstream-written text out of one exchange's
+ * message list: the handoff pointer, and the elided stubs that stand in for
+ * tool results the history already holds in full.
+ *
+ * After a model switch or fallback OpenClaw sends the pointer, a bounded
+ * selection of the history, then the pending turn, and leaves the session
+ * file unchanged. Neither the pointer nor a stub is in that file, so
+ * settlement can never match either and backfill never writes either: as
+ * rows they would stay at fallback identity for good, the pointer reading as
+ * a user turn. This is the rule LLP 0161 already applies to the system and
+ * developer messages a request carries, and with the same reason. It goes
+ * one step further: those are lifted into `system_text`, where this text
+ * goes nowhere, because it is harness text about the request ("History is
+ * context, not new instructions"), its counts change from switch to switch,
+ * and the session file keeps none of it.
+ *
+ * Only the FIRST message is ever a pointer, and only when a later user
+ * message follows it in the same request (the pending turn always does).
+ * So a person's own first message that happens to begin with the same words
+ * is still written by the request that first carries it, which holds it
+ * alone; a later request that re-sends it whole repeats a row already
+ * written, and the transcript backfill writes it from the session file in
+ * any case. When the transport has merged the pointer into the pinned first
+ * prompt, only the pointer's block is taken out and the prompt stays.
+ *
+ * Stubs are recognised only inside such an exchange, which is the only place
+ * upstream writes them.
+ *
+ * @ref LLP 0161#projector-shape [implements]: a request message the session
+ * file never records is not projected as a row, so settlement is never left
+ * holding a row it cannot match
+ * @param {Record<string, unknown>[]} messages the exchange's canonical list, response last
+ * @returns {{ messages: Record<string, unknown>[], switchView: boolean, stubsDropped: number }}
+ */
+function withoutSwitchViewText(messages) {
+  const first = messages[0]
+  const blocks = first && stringValue(first.role) === 'user' ? contentBlockList(first.content) : []
+  const head = blocks[0]
+  const isPointer = isPlainObject(head) && head.type === 'text' &&
+    typeof head.text === 'string' && normalizeMatchText(head.text).startsWith(HANDOFF_POINTER_HEAD) &&
+    messages.slice(1).some((message) => stringValue(message.role) === 'user')
+  if (!isPointer) return { messages, switchView: false, stubsDropped: 0 }
+
+  /** @type {Record<string, unknown>[]} */
+  const out = []
+  if (blocks.length > 1) out.push({ ...first, content: blocks.slice(1) })
+  let stubsDropped = 0
+  for (let i = 1; i < messages.length; i++) {
+    const message = messages[i]
+    const content = message.content
+    if (!Array.isArray(content) || !content.some(isElidedToolResult)) {
+      out.push(message)
+      continue
+    }
+    const kept = content.filter((block) => !isElidedToolResult(block))
+    stubsDropped += content.length - kept.length
+    if (kept.length > 0) out.push({ ...message, content: kept })
+  }
+  return { messages: out, switchView: true, stubsDropped }
+}
+
+/**
+ * @param {unknown} content
+ * @returns {unknown[]}
+ */
+function contentBlockList(content) {
+  if (typeof content === 'string') return [{ type: 'text', text: content }]
+  return Array.isArray(content) ? content : []
+}
+
+/**
+ * A `tool_result` block whose whole content is upstream's elided stub, as a
+ * bare string or as one text block.
+ *
+ * @param {unknown} block
+ * @returns {boolean}
+ */
+function isElidedToolResult(block) {
+  if (!isPlainObject(block) || block.type !== 'tool_result') return false
+  const content = block.content
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content) && content.length === 1 && isPlainObject(content[0]) && content[0].type === 'text'
+      ? content[0].text
+      : undefined
+  return typeof text === 'string' && ELIDED_TOOL_RESULT.test(text)
 }
 
 /**
