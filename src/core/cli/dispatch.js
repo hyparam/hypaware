@@ -33,6 +33,8 @@ import { registerCoreCommands } from './core_commands.js'
 import { isHelpFlag, listGroupChildren, renderCommandHelp, renderGroupHelp, synthesizeGroupSummary } from './group_help.js'
 import { colorizeStderr } from './style.js'
 import { createCommandLog, isClientHookCommand } from './command_log.js'
+import { logHookUnavailable } from '../observability/cli_log.js'
+import { recordFailedPlugins } from '../daemon/boot_failure.js'
 import { compareStrings } from '../util/compare_strings.js'
 import { setupUnsupportedNote } from '../daemon/platform.js'
 import { booleanFlagValue } from './verb_codec.js'
@@ -41,10 +43,10 @@ import { noteCommandTransition, noteInvocation, productAdapters, startInvocation
 
 /**
  * @import { ActivePlugin, BlobSinkConfigInstance, CommandActivationOutcome, CommandRunContext, HypAwareV2Config, JsonObject, PluginManifest, PluginName, RequestSinkConfigInstance } from '../../../hypaware-plugin-kernel-types.js'
- * @import { BootProfile } from '../../../src/core/runtime/types.js'
+ * @import { ActivationResult, BootProfile } from '../../../src/core/runtime/types.js'
  * @import { DispatchOptions } from '../../../src/core/cli/types.js'
  * @import { MaterializeError } from '../../../src/core/sinks/types.js'
- * @import { LoadedManifest } from '../../../src/core/types.js'
+ * @import { LoadedManifest, UnsatisfiedRequirement } from '../../../src/core/types.js'
  */
 
 const HELP_FLAGS = new Set(['--help', '-h', 'help'])
@@ -334,6 +336,11 @@ async function dispatchInternal(argv, opts, commandLog) {
    */
   let failedPlugins = []
   /**
+   * What the boot knows about why, kept for the log line a failed hook leaves.
+   * @type {{ activations: ActivationResult[], unsatisfied?: UnsatisfiedRequirement[] }}
+   */
+  let bootFailures = { activations: [] }
+  /**
    * Per-plugin activation outcomes, message withheld. Left undefined when the
    * caller pre-built the kernel, so a reader sees "unknown" rather than an
    * empty list it would read as "nothing failed" (issue #596).
@@ -375,6 +382,7 @@ async function dispatchInternal(argv, opts, commandLog) {
     // short never put a plugin there at all
     // (LLP 0219 #incomplete-activation-prunes-nothing).
     failedPlugins = boot.unavailablePlugins
+    bootFailures = { activations: boot.activations, unsatisfied: boot.unsatisfiedRequirements }
     activations = boot.activations.map((r) =>
       r.ok ? { ok: true, plugin: r.plugin } : { ok: false, plugin: r.plugin, errorKind: loaderActivationKind(r.errorKind) }
     )
@@ -481,6 +489,24 @@ async function dispatchInternal(argv, opts, commandLog) {
         // whose name central already declares (collides_with_central).
         // @ref LLP 0154#decision [implements]: repair wording branches on absent vs disabled-local vs disabled-central
         renderInactivePluginError({ stderr, inactive, discovery: helpDiscovery, env })
+        // Clients read exit 2 from a hook as "block this action". An unavailable
+        // plugin must not stop the client, so a hook reports it and exits 0.
+        if (isClientHookCommand(argv)) {
+          logHookUnavailable({
+            stateRoot: obsEnv.stateDir,
+            command: argv[0],
+            attributes: {
+              [Attr.COMPONENT]: 'cmd-dispatch',
+              [Attr.PLUGIN]: inactive.plugin,
+              hook: inactive.token,
+              plugin_state: inactive.state,
+              // Every failed plugin, since the hook's own is often down only
+              // because one it requires is.
+              plugin_failures: recordFailedPlugins({ ...bootFailures, log: { error() {} } }),
+            },
+          })
+          return 0
+        }
       } else if (group) {
         noteInvocation({ command: 'help', kind: 'unknown' })
         stderr.write(`hyp ${group.prefix}: unknown subcommand '${group.unknownSub}'\n`)

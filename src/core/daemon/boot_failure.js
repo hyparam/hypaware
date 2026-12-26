@@ -189,7 +189,7 @@ export function requiredPluginFromMessage(message) {
  * @param {ActivationResult[]} args.activations `bootKernel`'s per-plugin results.
  * @param {UnsatisfiedRequirement[]} [args.unsatisfied] `bootKernel`'s
  *   `unsatisfiedRequirements`: what the dependency resolver rejected.
- * @param {DaemonLogger} args.log The process's own file log.
+ * @param {Pick<DaemonLogger, 'error'>} args.log The process's own file log.
  * @returns {FailedPluginSnapshot[]} Empty when every plugin activated.
  */
 export function recordFailedPlugins({ activations, unsatisfied = [], log }) {

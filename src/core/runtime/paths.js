@@ -783,7 +783,7 @@ export function daemonLogPath(stateRoot) {
 
 /**
  * The CLI's own log: every command's logs and spans except the daemon's and
- * the client hooks', beside the daemon's log (LLP 0638).
+ * the client hooks' (bar a hook that cannot run), beside the daemon's log (LLP 0638).
  * @param {string} stateRoot
  * @returns {string}
  */
