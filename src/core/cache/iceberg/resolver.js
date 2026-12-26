@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { fsyncDirectorySync } from '../../util/fs_atomic.js'
+
 /**
  * @import { Writer } from 'hyparquet-writer/src/types.js'
  * @import { Lister, Resolver, WriterOptions } from 'icebird/src/types.js'
@@ -156,6 +158,11 @@ function localWriter(ByteWriter, filePath, options) {
   let fd = null
   /** @type {string | null} */
   let tmp = null
+  // `version-hint.text` is advisory, so it is published without either sync.
+  // Readers list `metadata/` and take the highest `v<N>.metadata.json`
+  // (icebird's `loadLatestFileCatalogMetadata`), and the only client check of
+  // the hint is that it exists. A hint torn by a crash costs nothing.
+  const durable = path.basename(filePath) !== 'version-hint.text'
 
   const openTmp = () => {
     if (fd !== null) return
@@ -205,7 +212,14 @@ function localWriter(ByteWriter, filePath, options) {
   writer.flush = function () {
     if (!writer.index) return
     openTmp()
-    fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+    try {
+      writeAll(/** @type {number} */ (fd), writer.getBytes())
+    } catch (err) {
+      // A failed flush ends this file: no `finish()` is coming to close the
+      // descriptor or remove the staged name, so do both here (#3243).
+      writer.abort?.()
+      throw err
+    }
     writer.index = 0
     return new Promise((resolve) => setImmediate(resolve))
   }
@@ -234,7 +248,19 @@ function localWriter(ByteWriter, filePath, options) {
   // @ref LLP 0316#link-is-the-commit-point [implements]: the create-only publish is one `link`, and that call is the whole of the cache's concurrency control.
   writer.finish = async function () {
     openTmp()
-    if (writer.index) fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+    try {
+      if (writer.index) writeAll(/** @type {number} */ (fd), writer.getBytes())
+      // Sync before publishing (#3243). A write that fits the page cache
+      // succeeds even when the disk is full; the failure arrives at
+      // writeback, and only `fsync` reports it: `close` does not. Without
+      // this, the name below is published over bytes that never reach the
+      // disk, and a zero-byte `v<N>.metadata.json` under the hint leaves the
+      // table unreadable with no error at commit time.
+      if (durable) fs.fsyncSync(/** @type {number} */ (fd))
+    } catch (err) {
+      writer.abort?.()
+      throw err
+    }
     fs.closeSync(/** @type {number} */ (fd))
     fd = null
     writer.index = 0
@@ -242,6 +268,10 @@ function localWriter(ByteWriter, filePath, options) {
     if (options?.ifNoneMatch !== '*') {
       fs.renameSync(staged, filePath)
       tmp = null
+      // The rename is durable only once its directory entry is: a data file
+      // or manifest the next metadata version names has to survive a crash
+      // as surely as that metadata does.
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
       return
     }
     // `ifNoneMatch: '*'` is a create-only precondition, so the publish
@@ -320,6 +350,35 @@ function localWriter(ByteWriter, filePath, options) {
       // Already published; the temp name is the only thing left behind.
     }
     tmp = null
+    // Same reasoning as the rm above: the commit has landed, so a failed
+    // directory sync is not reported as a failed commit.
+    try {
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
+    } catch {
+      // The link is visible; only its durability across a crash is unproven.
+    }
   }
   return writer
+}
+
+/**
+ * Write every byte, or throw (#3243). `writeSync` may write fewer bytes than
+ * asked and still succeed: under a file-size limit or on a nearly full disk
+ * the kernel takes a prefix. Synced and published, that prefix is a
+ * truncated file under a committed name. The loop retries the rest, which
+ * either completes or fails with the real error (EFBIG, ENOSPC); a call that
+ * writes nothing throws rather than spinning.
+ *
+ * @param {number} fd
+ * @param {Uint8Array} bytes
+ */
+function writeAll(fd, bytes) {
+  let offset = 0
+  while (offset < bytes.byteLength) {
+    const written = fs.writeSync(fd, bytes, offset, bytes.byteLength - offset)
+    if (written === 0) {
+      throw new Error(`local iceberg write made no progress after ${offset} of ${bytes.byteLength} bytes`)
+    }
+    offset += written
+  }
 }
