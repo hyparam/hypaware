@@ -180,6 +180,26 @@ restrictive result across those sources: `ignore`, then `local-only`, then
 `local-only` rows stay fully queryable on your own host; they are
 withheld at the export seam, so no sink or remote query can see them.
 
+**A deleted folder keeps its class.** When a folder with a `.hypignore` is
+gone, HypAware goes on using the class that file gave it, for the folder and
+everything in it. Chats from a deleted `local-only` folder still do not sync.
+For this, HypAware must have met the file while it was there: during a chat or
+an import, or when you ran `hyp privacy ignore` or `hyp privacy show`.
+
+- `hyp privacy show <path>` then says `source: remembered` and prints the
+  command that opens the folder again.
+- To be sure, run `hyp privacy show <path>` before you delete the folder. For a
+  folder that is already gone, `hyp privacy set <path> local-only`, or
+  `ignore`, marks the path.
+- If you make the folder again without a marker, it counts as unmarked, and so
+  do the older chats from that path. A marking by `hyp privacy set` still
+  counts.
+- While the folder is there, a `.hypignore` protects only as long as the file
+  is in it, on every branch and in every clone. `hyp privacy set <path>
+  local-only`, or `ignore`, marks the path itself, whichever branch is checked
+  out. A clone in another place needs its own marking.
+- The paths are kept in a file on this host and are not sent.
+
 ## Marking directories
 
 There are two authoring surfaces for the same classes:
@@ -418,7 +438,7 @@ to delete previously captured rows.
 ```sh
 hyp purge <path>          # rows whose cwd is at or under the path
 hyp purge --session <id>  # one session's rows, here and on your servers
-hyp purge --ignored       # every row whose directory now resolves to ignore
+hyp purge --ignored       # every row of a folder that is marked ignore now
 hyp purge --all           # everything, wholesale
 ```
 

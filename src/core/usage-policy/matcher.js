@@ -10,11 +10,14 @@ import { getLogger } from '../observability/logger.js'
 import { canonicalSpellings } from './canonical.js'
 import { createVolumeCaseProbe, foldPath, hashPath, sameDirectoryOnDisk } from './fold.js'
 import { folderAskEnforcedFromRaw, folderAskPathBeside } from './folder_ask.js'
-import { parseHypignore } from './format.js'
+import { askFolder, createFolderMemory, folderMemoryPathBeside } from './folder_memory.js'
+import { CLASS_RANK, parseHypignore } from './format.js'
 import { LocalOnlyListUnreadableError } from './local_only.js'
 
+export { CLASS_RANK } from './format.js'
+
 /**
- * @import { ListScope, LocalOnlyEntry, ResolveResult, UsageClass, UsagePolicyResolver } from '../../../src/core/usage-policy/types.js'
+ * @import { FolderMemory, FolderMemoryFs, FolderMemorySnapshot, ListScope, LocalOnlyEntry, ResolveResult, UsageClass, UsagePolicyResolver } from '../../../src/core/usage-policy/types.js'
  */
 
 const HYPIGNORE_FILENAME = '.hypignore'
@@ -26,17 +29,6 @@ const HYPIGNORE_FILENAME = '.hypignore'
 // within this window instead of never, until restart (R1). The value is the
 // interim leak bound; a future CLI-to-daemon signal would drive it to zero.
 const CACHE_TTL_MS = 5_000
-
-// Class precedence for merging the two usage-policy sources: `ignore` (never
-// recorded, moot at the export seam, but total for completeness) beats
-// `local-only` (recorded, withheld from forwarding) beats `full` (the
-// default). Exported so CLI callers (LLP 0103 #cli marking verbs) compare
-// classes without a second copy of the ranking (R8's "one shared thing"),
-// and so the query-seam visibility filter (LLP 0105) compares a caller's
-// class against each row's class on this same restrictiveness lattice --
-// there is exactly one ordering in the codebase.
-// @ref LLP 0070#resolver [implements]: most-restrictive-wins ordering
-export const CLASS_RANK = { ignore: 2, 'local-only': 1, full: 0 }
 
 /**
  * What a folder nothing governs resolves to while the folder-ask mode is
@@ -147,6 +139,10 @@ const LOCAL_ONLY_LIST_VERSION_V2 = 2
  *   syscall) off darwin and win32. Injected so the folding logic can be exercised for a
  *   case-insensitive volume on a host that has none
  * @param {(name: string, fields?: Record<string, unknown>) => void} [deps.logEvent]
+ * @param {FolderMemoryFs} [deps.memoryFs] file calls of the memory of marked
+ *   folders (LLP 0655), which sits beside the list; defaults to `node:fs`
+ * @param {FolderMemory} [deps.folderMemory] a memory to use instead of an own
+ *   one, for the pass that writes everything at its end
  * @returns {UsagePolicyResolver}
  */
 export function createUsagePolicyResolver({
@@ -158,6 +154,8 @@ export function createUsagePolicyResolver({
   localOnlyListPath,
   caseInsensitiveVolume,
   logEvent,
+  memoryFs = nodeFs,
+  folderMemory,
 } = {}) {
   /** @type {Map<string, { result: ResolveResult, expiresAt: number }>} */
   const cache = new Map()
@@ -174,7 +172,14 @@ export function createUsagePolicyResolver({
   let askCache = null
   /** @type {boolean | null} */
   let askSeen = null
+  // The state of the memory the live answers above were derived from.
+  let memorySeen = 0
   const emit = logEvent ?? emitDebug
+  // The memory of marked folders beside the list (LLP 0655). No list
+  // configured means no machine-local state at all, so no memory either.
+  const memory = folderMemory ?? (localOnlyListPath
+    ? createFolderMemory({ filePath: folderMemoryPathBeside(localOnlyListPath), fs: memoryFs, now, onWriteFailed: warnMemoryWrite })
+    : null)
   const probeVolume = caseInsensitiveVolume ?? createVolumeCaseProbe({ logSkip: emit })
 
   /**
@@ -201,17 +206,108 @@ export function createUsagePolicyResolver({
     const ask = askOn(at)
     /** @type {ResolveResult | null} */
     let result = null
+    /** @type {UsageClass | null} */
+    let ownClass = null
+    /** @type {FolderMemorySnapshot['damage']} */
+    let damage = null
     for (const spelling of canonicalSpellings(key, { realpathSync })) {
-      const dotfileResult = walk(spelling)
-      const listResult = localOnlyListPath ? matchList(spelling, at) : null
-      const merged = mostRestrictive(dotfileResult, listResult)
+      const { read, ...dotfileResult } = walk(spelling)
+      // Read after the walk, for each folder and not once for a window: a
+      // folder that was remembered and deleted a moment ago, by any process,
+      // is known here. One `stat` while the file is the same.
+      if (memory) damage = readMemory(memory).damage
+      if (memory && !read && dotfileResult.governedBy !== null) memory.unread = true
+      if (memory && read) {
+        memory.set(path.dirname(/** @type {string} */ (dotfileResult.governedBy)), dotfileResult.class)
+        // A link into a marked tree: once the tree is gone the link leads
+        // nowhere, so the class is kept under the link's own spelling too.
+        if (ownClass !== null && CLASS_RANK[dotfileResult.class] > CLASS_RANK[ownClass]) memory.set(key, dotfileResult.class, { link: true })
+      }
+      ownClass ??= dotfileResult.class
+      const merged = mostRestrictive(
+        mostRestrictive(dotfileResult, memory ? recall(spelling, memory) : null),
+        localOnlyListPath ? matchList(spelling, at) : null
+      )
       result = result === null ? merged : mostRestrictive(result, merged)
     }
     // @ref LLP 0622#rule [implements]: with the ask on, a folder nothing governs is not collected
     // @ref LLP 0622#still-unmarked [implements]: it still names no governor, so the hook asks and purge leaves it alone
     if (/** @type {ResolveResult} */ (result).governedBy === null && ask) result = UNANSWERED
+    // @ref LLP 0655#unreadable [implements]: a folder that is not there may have been a marked one, so its rows are held back
+    else if (memory && damage && !saidOf(key, memory) && askFolder(key, { statSync: memoryFs.statSync, now }) === 'gone') {
+      result = mostRestrictive(/** @type {ResolveResult} */ (result), {
+        class: 'local-only', governedBy: memory.filePath, declared: null, undetermined: damage,
+      })
+    }
     cache.set(key, { result: /** @type {ResolveResult} */ (result), expiresAt: at + ttlMs })
     return /** @type {ResolveResult} */ (result)
+  }
+
+  /**
+   * Read the memory, dropping the per-folder answers when it changed since
+   * they were made: the rule {@link noteListBytes} applies to the list.
+   *
+   * @ref LLP 0655#file [implements]: a class another process wrote counts from the next lookup, also for a folder answered before
+   * @param {FolderMemory} memory
+   * @returns {FolderMemorySnapshot}
+   */
+  function readMemory(memory) {
+    const snapshot = memory.read()
+    if (snapshot.version !== memorySeen) cache.clear()
+    memorySeen = snapshot.version
+    return snapshot
+  }
+
+  /**
+   * Whether a person set `cwd` to sync by name after the memory was damaged.
+   * That word is certain whatever the damaged line said. A word on a folder
+   * above it counts only if that folder was gone when it was given: it was
+   * about everything that had been in it. One on a folder that was there says
+   * nothing of what was deleted inside.
+   *
+   * @ref LLP 0655#unreadable [implements]: opening a folder that is there does not open what is gone from it
+   * @param {string} cwd
+   * @param {FolderMemory} memory
+   * @returns {boolean}
+   */
+  function saidOf(cwd, memory) {
+    const { said } = memory.read()
+    if (said.size === 0) return false
+    if (said.has(cwd)) return true
+    for (let dir = cwd; path.dirname(dir) !== dir; dir = path.dirname(dir)) {
+      if (said.get(path.dirname(dir))) return true
+    }
+    return false
+  }
+
+  /**
+   * The class of the nearest remembered folder at or above `cwd` that cannot
+   * answer for itself any more, or `null`. A folder that is there answers with
+   * its own marker, or with having none.
+   *
+   * Exact spellings are enough: a folder is remembered under every spelling
+   * it was resolved by, and stored rows carry those same spellings. So this is
+   * one map lookup for each level, and the disk is asked only about a folder
+   * the memory names.
+   *
+   * @ref LLP 0655#rule [implements]: a folder that is gone keeps the class its marker gave it, and everything under it does
+   * @param {string} cwd absolute, already `path.resolve`d
+   * @param {FolderMemory} memory
+   * @returns {ResolveResult | null}
+   */
+  function recall(cwd, memory) {
+    for (let dir = cwd; ; dir = path.dirname(dir)) {
+      const entry = memory.get(dir)
+      if (entry && entry.class !== 'full') {
+        const answer = askFolder(dir, { statSync: memoryFs.statSync, now })
+        if (answer === 'gone') return { class: entry.class, governedBy: path.join(dir, HYPIGNORE_FILENAME), declared: null, remembered: true }
+        // The folder is there without its marker. A link never held one, so
+        // there the tree it leads into is asked.
+        // @ref LLP 0655#forget [implements]: a marker taken out of a folder that stays is forgotten, once no delete can be under way
+        if (answer === 'unmarked' && !entry.link) memory.set(dir, 'full')
+      }
+      if (path.dirname(dir) === dir) return null
+    }
   }
 
   /**
@@ -258,15 +354,20 @@ export function createUsagePolicyResolver({
   }
 
   /**
+   * `read` tells a marker whose bytes were read from one that could not be:
+   * the fail-safe `ignore` of the second is an answer for now, not a class to
+   * remember.
+   *
    * @param {string} startDir
-   * @returns {ResolveResult}
+   * @returns {ResolveResult & { read: boolean }}
    */
   function walk(startDir) {
     let dir = startDir
     while (true) {
       const candidate = path.join(dir, HYPIGNORE_FILENAME)
       if (existsSync(candidate)) {
-        const parsed = parseHypignore(safeRead(candidate))
+        const body = safeRead(candidate)
+        const parsed = parseHypignore(body ?? '')
         // Carry `warn` only on a fail-safe clamp, so a plain `ignore` result
         // stays `{ class, governedBy, declared }` with no `warn` key.
         return {
@@ -274,6 +375,7 @@ export function createUsagePolicyResolver({
           governedBy: candidate,
           declared: parsed.declared,
           ...(parsed.warn ? { warn: parsed.warn } : {}),
+          read: body !== null,
         }
       }
       const parent = path.dirname(dir)
@@ -281,22 +383,22 @@ export function createUsagePolicyResolver({
       dir = parent
     }
     // Nothing governs: the implicit `full` default (LLP 0049 #classes).
-    return { class: 'full', governedBy: null, declared: null }
+    return { class: 'full', governedBy: null, declared: null, read: false }
   }
 
   /**
-   * Read a governing `.hypignore`, failing safe to an empty body (which the
-   * format parses as `ignore`) when the file exists but cannot be read: an
-   * uninterpretable privacy signal must suppress, never record.
+   * Read a governing `.hypignore`. `null` when the file exists but cannot be
+   * read, which the walk fails safe to an empty body (the format parses it as
+   * `ignore`): an uninterpretable privacy signal must suppress, never record.
    *
    * @param {string} file
-   * @returns {string}
+   * @returns {string | null}
    */
   function safeRead(file) {
     try {
       return String(readFileSync(file, 'utf8'))
     } catch {
-      return ''
+      return null
     }
   }
 
@@ -538,7 +640,18 @@ export function createUsagePolicyResolver({
     return askOn(now()) ? UNANSWERED : IMPLICIT_FULL
   }
 
-  return { resolve, isIgnored, fingerprint, resolveNoFolder }
+  /**
+   * Look at the memory once, so that a folder answered a moment ago is asked
+   * again when a class was remembered since. For a reader that hands rows out
+   * and cannot take them back: one `stat` for a read, none for a row.
+   *
+   * @ref LLP 0655#file [implements]: an export starts from the memory as it is, not from an answer still in its window
+   */
+  function refresh() {
+    if (memory) readMemory(memory)
+  }
+
+  return { resolve, isIgnored, fingerprint, refresh, resolveNoFolder }
 }
 
 /**
@@ -564,6 +677,23 @@ function listDigest(raw) {
  */
 function emitDebug(name, fields) {
   getLogger('usage-policy').debug(name, fields)
+}
+
+/**
+ * The memory of marked folders could not be written. Said once for each
+ * resolver; the entry is kept in this process and tried again.
+ *
+ * @param {string} code
+ * @returns {void}
+ */
+function warnMemoryWrite(code) {
+  getLogger('usage-policy').warn('usage_policy.folder_memory_write_failed', {
+    [Attr.COMPONENT]: 'usage-policy',
+    [Attr.OPERATION]: 'usage_policy.folder_memory_write',
+    [Attr.ERROR_KIND]: 'folder_memory_write_failed',
+    errno: code,
+    status: 'failed',
+  })
 }
 
 /**
@@ -1009,6 +1139,11 @@ function mostRestrictive(preferred, other) {
   if (!other) return preferred
   if (CLASS_RANK[other.class] > CLASS_RANK[preferred.class]) return other
   if (CLASS_RANK[other.class] < CLASS_RANK[preferred.class]) return preferred
+  // A marking that is there, or that a person set for the path, beats a
+  // remembered one: a purge deletes by the first and not by the second. A guess
+  // is neither.
+  // @ref LLP 0655#purge [implements]: a remembered class never hides one that counts for a purge
+  if (preferred.remembered && other.governedBy !== null && !other.remembered && !other.undetermined) return other
   // Tie (e.g. both `full`, or both `local-only`): `preferred` wins as the more
   // specific, already-computed answer - UNLESS it's the unrecorded implicit
   // default (`governedBy: null`) tying against a result that actually recorded

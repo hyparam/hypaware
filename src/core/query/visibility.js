@@ -100,7 +100,8 @@ export function resolveCallerClass(resolver, callerCwd) {
   // (LLP 0624), and whatever the session read comes along. So it sees what a
   // caller with no known folder sees, and no more.
   // @ref LLP 0622#waiting-caller [implements]: a waiting folder queries as an unknown context, so local-only rows stay withheld from it
-  if (isUnanswered(verdict)) return { callerClass: 'unknown', callerRank: CLASS_RANK.full }
+  // A caller whose class is only a fail-safe guess (LLP 0655) sees no more either.
+  if (isUnanswered(verdict) || verdict.undetermined) return { callerClass: 'unknown', callerRank: CLASS_RANK.full }
   return { callerClass: verdict.class, callerRank: CLASS_RANK[verdict.class] }
 }
 

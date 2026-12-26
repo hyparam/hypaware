@@ -99,6 +99,9 @@ machine-local list (private, per-machine, no repo dotfile), and an explicit
 `full` ("asked; syncs") entry becomes representable there. The `.hypignore`
 dotfile semantics in this spec are unchanged.
 
+**Extended-by: [LLP 0655](./0655-a-deleted-folder-keeps-its-class.decision.md)** -
+a folder that is gone keeps the class its `.hypignore` gave it.
+
 ## File format {#file-format}
 
 A `.hypignore` is a small text file:

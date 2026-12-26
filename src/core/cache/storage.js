@@ -28,6 +28,7 @@ import { INGEST_SEQ_COLUMN, INTERNAL_FIELDS } from './streaming-reader.js'
 import { createSessionPurgeStore, filterPurgedSessions } from './session-purges.js'
 import { createExportRedactor, createRecordRedactor, isExportIdentityColumn } from '../sinks/redaction.js'
 import { SECRET_MASK } from '../secret_rules.js'
+import { FolderMemoryUnreadableError } from '../usage-policy/folder_memory.js'
 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -594,7 +595,12 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
     // @ref LLP 0070#enforce [implements]: per-row export filter, derived from the row's own `cwd` at export time (no cache-schema marker, retroactive over already-cached rows); `cwd` is forced into the scan by `readRowsSince` so a caller's `columns` projection can't bypass this filter
     // @ref LLP 0069#enforce [implements]: the export-seam half of the local-only directory withholding
     const cwd = row.cwd
-    if (usagePolicyResolver && typeof cwd === 'string' && cwd !== '' && usagePolicyResolver.resolve(cwd).class !== 'full') return 'cwd'
+    if (usagePolicyResolver && typeof cwd === 'string' && cwd !== '') {
+      const verdict = usagePolicyResolver.resolve(cwd)
+      // @ref LLP 0655#unreadable [implements]: a drop advances the watermark for good, so a guess that may be over in a minute stops the export instead
+      if (verdict.undetermined === 'unreadable') throw new FolderMemoryUnreadableError(String(verdict.governedBy))
+      if (verdict.class !== 'full') return 'cwd'
+    }
     // @ref LLP 0188#opt-out [implements]: a row attributed to an
     // opted-out picker source on a machine with a central layer is
     // withheld from the payload, and `readRowsSince` drops it with the same
@@ -733,6 +739,7 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
     // one-time migration never re-exports on every tick (LLP 0040 §6 risk #1).
     async *readRowsSince(tablePath, opts = {}) {
       sessionPurges.refresh()
+      usagePolicyResolver?.refresh?.()
       const since = continuationToSeq(opts.since)
       const dataset = datasetForTablePath(cacheRoot, tablePath) ?? 'unknown'
       const projected = opts.columns?.filter((c) => !INTERNAL_FIELDS.includes(c))
@@ -869,6 +876,7 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
     // per directory inside the resolver's TTL.
     exportWithheld(tablePath, rows) {
       sessionPurges.refresh()
+      usagePolicyResolver?.refresh?.()
       const dataset = datasetForTablePath(cacheRoot, tablePath) ?? 'unknown'
       if (sourceWithholdResolver?.shouldWithholdDataset?.(dataset) === true) return rows.length
       const attributionColumn = sourceWithholdResolver?.attributionColumnFor(dataset)

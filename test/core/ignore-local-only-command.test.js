@@ -180,18 +180,18 @@ test('hyp privacy set <path> local-only on a directory under an already-listed a
   })
 })
 
-test('hyp privacy set <path> local-only on a path already governed by a stricter .hypignore is a no-op naming the dotfile', async () => {
+test('hyp privacy set <path> local-only under a stricter .hypignore stores its entry and says that the dotfile still decides', async () => {
   await withSandbox(async ({ root, hypHome }) => {
     mkdirSync(path.join(root, '.git'))
     writeFileSync(path.join(root, '.hypignore'), 'ignore\n')
 
     const res = await run('privacy set', [root, 'local-only'], { cwd: root, hypHome })
     assert.equal(res.code, 0)
-    assert.match(res.stdout, /already ignore/)
+    assert.match(res.stdout, /^marked .* as local-only .* but it is still ignore: /)
     assert.match(res.stdout, new RegExp(path.join(root, '.hypignore').replace(/[.\\]/g, '\\$&')))
 
     const dirs = await readLocalOnlyDirs({ stateDir: stateDirOf(hypHome) })
-    assert.deepEqual(dirs, [], 'the dotfile already suppresses recording; nothing is added to the list')
+    assert.deepEqual(dirs, [root], 'the entry holds by the path, also once the dotfile is gone')
   })
 })
 

@@ -74,7 +74,9 @@ export async function purgeCache({ cacheRoot, target, deps, onCleanupQueued }) {
   const visitedCwds = new Set()
   /** @type {{ rows: number, cwds: Set<string> }} */
   const retainedAliases = { rows: 0, cwds: new Set() }
-  const { predicate, columns } = buildPredicate(target, visitedCwds, retainedAliases, deps)
+  /** @type {Set<string>} */
+  const leftFolders = new Set()
+  const { predicate, columns } = buildPredicate(target, visitedCwds, retainedAliases, deps, leftFolders)
 
   const partitions = await discoverCachePartitions(cacheRoot)
   let rowsDeleted = 0
@@ -177,6 +179,7 @@ export async function purgeCache({ cacheRoot, target, deps, onCleanupQueued }) {
     purgedCwds: [...purgedCwds],
     retainedAliasRows: retainedAliases.rows,
     retainedAliasCwds: [...retainedAliases.cwds],
+    ...(leftFolders.size > 0 ? { leftFolders: [...leftFolders] } : {}),
     partitionsSkipped,
   }
 }
@@ -240,9 +243,10 @@ export function purgeObservationsFrom(error) {
  *   because a spelling is no longer on disk, or because the `stat` could not be
  *   taken at all (any errno, not only `ENOENT`)
  * @param {{ realpathSync?: (p: string) => string, statSync?: (p: string) => { dev: number, ino: number } }} [deps]
+ * @param {Set<string>} [leftFolders] sink for the deleted folders an `ignored` target leaves alone
  * @returns {{ predicate: (row: Record<string, unknown>) => boolean, columns: string[] }}
  */
-function buildPredicate(target, purgedCwds, retainedAliases, deps) {
+function buildPredicate(target, purgedCwds, retainedAliases, deps, leftFolders) {
   /** @param {Record<string, unknown>} row */
   const noteCwd = (row) => {
     if (typeof row.cwd === 'string' && row.cwd !== '') purgedCwds.add(path.resolve(row.cwd))
@@ -312,6 +316,11 @@ function buildPredicate(target, purgedCwds, retainedAliases, deps) {
           const verdict = resolver.resolve(row.cwd)
           // @ref LLP 0622#still-unmarked [implements]: only a folder someone marked ignore is purged, never one still waiting for an answer
           if (verdict.class !== 'ignore' || isUnanswered(verdict)) return false
+          // @ref LLP 0655#purge [implements]: only a marker that is there, or a person's own marking, is a reason to delete
+          if (verdict.remembered) {
+            leftFolders?.add(path.dirname(/** @type {string} */ (verdict.governedBy)))
+            return false
+          }
           noteCwd(row)
           return true
         },

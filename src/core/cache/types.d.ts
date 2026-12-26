@@ -73,6 +73,10 @@ export interface CachePurgeCleanupJob {
 // must not claim the filesystem adjudicated, and must not claim the spelling is
 // absent either: only the first reason is a verdict, and only the second is a
 // statement that the directory is gone.
+//
+// `leftFolders` is only ever there for an `ignored` target: deleted folders
+// that only their own `.hypignore` marked (LLP 0655 #purge). Their rows were
+// left in place.
 export interface PurgeSummary {
   cacheCleanup?: string[]
   rowsDeleted: number
@@ -87,6 +91,7 @@ export interface PurgeSummary {
   purgedCwds: string[]
   retainedAliasRows: number
   retainedAliasCwds: string[]
+  leftFolders?: string[]
 }
 
 export interface CachePartitionMeta {

@@ -297,6 +297,7 @@ export type StatusDiagnosticKind =
   | 'sink_materialize_failed'
   | 'remote_config_rolled_back'
   | 'local_only_list_unreadable'
+  | 'folder_memory_unreadable'
   | 'client_sync_list_unreadable'
   | 'maintenance_partitions_skipped'
   | 'capture_gap'

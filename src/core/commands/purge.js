@@ -323,6 +323,17 @@ export async function runPurge(argv, ctx) {
     ctx.stderr.write('tip: purge that exact spelling too if you meant it as well\n')
   }
 
+  // @ref LLP 0655#purge [implements]: what was left alone is said, with the command that deletes it
+  const left = [...summary.leftFolders ?? []].sort()
+  if (left.length > 0) {
+    ctx.stderr.write(
+      `note: the rows of ${left.length} deleted folder${left.length === 1 ? '' : 's'} were left in place. ` +
+      `${left.length === 1 ? 'Only its .hypignore marked it ignore, and that file is gone too' : 'Only their .hypignore files marked them ignore, and those files are gone too'}:\n`
+    )
+    for (const dir of left) ctx.stderr.write(`  ${dir}\n`)
+    ctx.stderr.write(`tip: to delete these rows, run 'hyp purge <path>'${left.length === 1 ? '' : ' for each'}. It deletes everything recorded in that folder and in every folder inside it\n`)
+  }
+
   if (resurrectable.length > 0) {
     ctx.stderr.write(
       `warning: ${resurrectable.length} purged director${resurrectable.length === 1 ? 'y' : 'ies'} ` +

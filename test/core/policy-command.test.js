@@ -142,17 +142,17 @@ test('hyp policy set <path> ignore upgrades an existing local-only entry to igno
   })
 })
 
-test('hyp policy set <path> ignore on a path already governed by a stricter .hypignore is a no-op naming the dotfile', async () => {
+test('hyp policy set <path> ignore on a path a .hypignore marks too stores its entry and names the dotfile', async () => {
   await withSandbox(async ({ root, hypHome }) => {
     writeFileSync(path.join(root, '.hypignore'), 'ignore\n')
 
     const res = await run('policy set', [root, 'ignore'], { cwd: root, hypHome })
     assert.equal(res.code, 0)
-    assert.match(res.stdout, /already ignore/)
+    assert.match(res.stdout, /^marked .* as ignore .* marks it too$/m)
     assert.match(res.stdout, new RegExp(path.join(root, '.hypignore').replace(/[.\\]/g, '\\$&')))
 
     const entries = await readLocalOnlyEntries({ stateDir: stateDirOf(hypHome) })
-    assert.deepEqual(entries, [], 'the dotfile already suppresses recording; nothing is added to the store')
+    assert.deepEqual(entries, [{ dir: root, class: 'ignore' }], 'the entry holds by the path, also once the dotfile is gone')
   })
 })
 

@@ -46,6 +46,7 @@ import { DAEMON_STOP_TIMEOUT_MS } from './service_ops.js'
 import { openDaemonLog } from './logs.js'
 import { listRecordedFolders } from '../query/recorded_folders.js'
 import { adoptLegacyFolderAsk } from '../usage-policy/classification.js'
+import { createUsagePolicyResolver, localOnlyListPath, rememberRecordedFolders } from '../usage-policy/index.js'
 import { readSourceIdentity, readStatusFile, sourceHealth, summarizeMaintenanceSkips, writeStatusFile } from './status.js'
 import { sharedListenerDiagnostic } from './status/sinks.js'
 import { pidFilePath, processingStateRoot, settleStateLayout, sinkOutboxDir, stateRootOf, statusFilePath } from '../runtime/paths.js'
@@ -865,6 +866,22 @@ export async function runDaemon(opts = {}) {
       sinks: status.sinks.map((s) => s.instance),
     })
   }
+
+  // ----- Marked folders nobody visits any more -----
+  // Resolving the folders in the cache once remembers the marked ones. One scan
+  // of one column, beside the running daemon so a large cache does not delay
+  // the start.
+  // @ref LLP 0655#once [implements]: a failure is logged and the next start tries again
+  void rememberRecordedFolders({
+    stateDir: stateRoot,
+    recordedFolders: () => listRecordedFolders({ query: boot.runtime.query, storage: boot.runtime.storage, config: boot.config ?? undefined }),
+    stopped: () => shutdownInFlight,
+    createResolver: (folderMemory) => createUsagePolicyResolver({ localOnlyListPath: localOnlyListPath(stateRoot), folderMemory }),
+  }).then((count) => {
+    if (count !== null && !shutdownInFlight) fileLog.info('daemon.marked_folders_remembered', { folder_count: count })
+  }, () => {
+    if (!shutdownInFlight) fileLog.warn('daemon.marked_folders_remember_failed', { error_kind: 'marked_folders_remember' })
+  })
 
   // ----- Tick loop -----
   /**
