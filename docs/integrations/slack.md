@@ -13,7 +13,7 @@ sees them where it already talks, without everyone needing the email.
   including its first. A report kept private to the member who made it is
   never posted. After the first report, the post also lists the titles of the
   report's high-priority recommendations, or of one recommendation if none is
-  marked high priority. A possible security finding is only counted, not named.
+  marked high priority.
 - **New recommendations.** One post for each recommendation published to the
   organization on its own, outside a report. A recommendation inside a report
   gets no post of its own.
