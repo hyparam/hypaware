@@ -23,18 +23,20 @@ reuses code it never calls. That helper has since been renamed
 
 The automatic update and `hyp update` both install through
 `applySelfUpdate` in `src/core/update/self_update.js`. It spawns npm through
-that module's own command runner: `npm config get prefix` to confirm the
-running package root is the npm global install, then
-`npm install -g <name>@<version>`, then the installed-version check and the
+that module's own command runner: a global prefix lookup through
+`npm exec` to confirm the running package root is the npm global install,
+then `npm install -g <name>@<version>`, then the installed-version check and the
 preflight of [LLP 0365](./0365-self-update-cannot-strand-the-daemon.decision.md).
 The staged restart that follows is the one 0309 and 0365 describe.
 
-`self_update.js` imports one supporting helper from `global_install.js`,
-`isEphemeralBinPath`, to classify the running package root. It does not
-update through `ensureDurableBin`, the durable-bin installer. That helper's
-callers are the daemon installer (`src/core/daemon/install.js`) and the setup
-wizard (`src/core/cli/wizard/index.js`), which use it to create the durable
-global binary in the first place.
+`self_update.js` imports three supporting helpers from `global_install.js`:
+`isEphemeralBinPath`, to classify the running package root, and
+`npmGlobalPrefixArgs` and `parseNpmGlobalPrefix`, to read npm's global prefix
+the same way setup does. It does not update through `ensureDurableBin`, the
+durable-bin installer. That helper's callers are the daemon installer
+(`src/core/daemon/install.js`) and the setup wizard
+(`src/core/cli/wizard/index.js`), which use it to create the durable global
+binary in the first place.
 
 What 0309 settled still holds: the update is `npm install -g` of the global
 package the service unit points at, with no self-managed install root, and a

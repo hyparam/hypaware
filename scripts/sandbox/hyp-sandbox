@@ -127,9 +127,9 @@ EOF
   done
 
   # Redirect the npm global prefix through the sandbox HOME's .npmrc rather
-  # than npm_config_* env vars: npm marks prefix and cache "protected" when
-  # they come from the environment, and `npm config get prefix` then fails -
-  # which is exactly the call `hyp`'s own global-install path makes.
+  # than npm_config_* env vars: `npm config get prefix` can refuse a prefix
+  # set from the environment (issue #3097). `hyp` now reads the prefix
+  # through `npm exec`, which answers either way; the .npmrc keeps it simple.
   if [[ ! -f "$SANDBOX_HOME/.npmrc" ]]; then
     cat > "$SANDBOX_HOME/.npmrc" <<EOF
 prefix=$NPM_PREFIX
