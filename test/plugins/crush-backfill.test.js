@@ -14,7 +14,7 @@ import { runBackfillProvider } from '../../src/core/commands/backfill.js'
 import { withLogRecords } from '../helpers/log_records.js'
 import { createBackfillMaterializerRegistry, createBackfillRegistry } from '../../src/core/registry/backfills.js'
 import { aiGatewayBackfillMaterializer } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
-import { insertMessage, insertSession, openWriter } from '../helpers/crush_db_fixture.js'
+import { insertMessage, insertSession, openWriter, SESSION_TIME_TRIGGERS } from '../helpers/crush_db_fixture.js'
 import { createCrushHarness } from '../helpers/crush_source_fixture.js'
 
 /**
@@ -30,6 +30,9 @@ import { createCrushHarness } from '../helpers/crush_source_fixture.js'
  *   an unreadable exclusions store fails closed, a usage-policy ignore
  *   reconciles the project's sessions to no rows without opening the
  *   database, and an unreadable database is reported by kind with no path.
+ * @ref LLP 0556#updates [tests]: a rename that leaves the session's time alone
+ *   gets one newer title time, whichever import meets it, how often, and also
+ *   when the store cannot be read.
  *
  * The databases carry the Crush v0.99.0 schema, synthetic rows only.
  */
@@ -474,4 +477,230 @@ test('crush backfill: no Crush store is a no-op', async () => {
   const result = await h.run({ sweep: true })
   assert.equal(result.ok, true)
   assert.equal(result.scanned, 0)
+})
+
+// ---------------------------------------------------------------------------
+// A rename (#3265)
+// ---------------------------------------------------------------------------
+
+const LAST_WRITE = 1793738795
+
+/**
+ * One session named Zebra, last written at `LAST_WRITE`, with the trigger of
+ * one Crush release.
+ *
+ * @param {string} dbPath
+ * @param {keyof typeof SESSION_TIME_TRIGGERS} release
+ */
+function seedNamed(dbPath, release) {
+  const w = openWriter(dbPath)
+  insertSession(w, { id: 's1', title: 'Zebra' })
+  addTurn(w, 's1', 'first')
+  w.exec('DROP TRIGGER update_sessions_updated_at')
+  w.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(LAST_WRITE, 's1')
+  w.exec(SESSION_TIME_TRIGGERS[release])
+  w.close()
+}
+
+/** @param {string} dbPath @param {string} title */
+function rename(dbPath, title) {
+  const w = openWriter(dbPath)
+  w.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(title, 's1')
+  w.close()
+}
+
+/**
+ * The one title row of the session: its name, its time and its identity.
+ *
+ * @param {Record<string, any>[]} committed
+ */
+function titleRow(committed) {
+  const rows = committed.filter(row => row.part_type === 'session_metadata')
+  assert.equal(rows.length, 1, 'one title row')
+  const attributes = typeof rows[0].attributes === 'string' ? JSON.parse(rows[0].attributes) : rows[0].attributes
+  return { title: attributes.session.title, at: Date.parse(attributes.session.title_updated_at), id: rows[0].message_id }
+}
+
+for (const release of /** @type {const} */ (['v1.1.0', 'v1.2.0'])) {
+  test(`crush backfill: a rename gives the new title a newer time, Crush ${release}`, async () => {
+    const h = await stage()
+    seedNamed(h.dbPaths[0], release)
+    await h.run({ sweep: true })
+    assert.deepEqual([titleRow(h.committed).title, titleRow(h.committed).at], ['Zebra', LAST_WRITE * 1000])
+    rename(h.dbPaths[0], 'Apple')
+    await h.run({ sweep: true })
+    const renamed = titleRow(h.committed)
+    assert.equal(renamed.title, 'Apple')
+    assert.ok(renamed.at > LAST_WRITE * 1000, 'the old name cannot tie with the new one')
+    const claimed = h.committed.length
+    assert.equal((await h.run({ sweep: true })).rowsWritten, 0, 'the next sweep writes nothing')
+    assert.equal(h.committed.length, claimed)
+    assert.deepEqual(titleRow(h.committed), renamed)
+  })
+}
+
+test('crush backfill: every import that meets one rename gives it one time', async () => {
+  const h = await stage()
+  seedNamed(h.dbPaths[0], 'v1.2.0')
+  await h.run({ sweep: true })
+  rename(h.dbPaths[0], 'Apple')
+  await h.run()
+  const first = titleRow(h.committed)
+  assert.ok(first.at > LAST_WRITE * 1000)
+  // The manual import settles no watermark, so the sweep meets the rename again.
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await h.run({ sweep: true })
+  assert.deepEqual(titleRow(h.committed), first, 'the sweep')
+  await h.run()
+  assert.deepEqual(titleRow(h.committed), first, 'a manual import after it')
+})
+
+test('crush backfill: two renames without a sweep between them get two times, in order', async () => {
+  const h = await stage()
+  seedNamed(h.dbPaths[0], 'v1.2.0')
+  await h.run()
+  const times = [titleRow(h.committed).at]
+  for (const title of ['Mango', 'Apple']) {
+    rename(h.dbPaths[0], title)
+    await h.run()
+    assert.equal(titleRow(h.committed).title, title)
+    times.push(titleRow(h.committed).at)
+  }
+  assert.ok(times[0] < times[1] && times[1] < times[2], times.join(' '))
+})
+
+test('crush backfill: a rename the poll meets keeps its time in the sweep', async () => {
+  /** @type {{ runner?: any }} */
+  const holder = {}
+  const h = await stage({ holder })
+  seedNamed(h.dbPaths[0], 'v1.2.0')
+  const runner = createCrushPollRunner(h.ctx)
+  holder.runner = runner
+  await runCrushPollTick(runner, h.ctx)
+  await h.run({ sweep: true })
+  rename(h.dbPaths[0], 'Apple')
+  await runCrushPollTick(runner, h.ctx)
+  assert.equal(titleRow(h.committed).title, 'Zebra', 'a settled session waits for the sweep')
+  // Recorded in the second of its last write, so the poll looks again.
+  runner.unsettled = new Set(['s1'])
+  rename(h.dbPaths[0], 'Banana')
+  await runCrushPollTick(runner, h.ctx)
+  const polled = titleRow(h.committed)
+  assert.equal(polled.title, 'Banana')
+  assert.ok(polled.at > LAST_WRITE * 1000)
+  await h.run()
+  assert.deepEqual(titleRow(h.committed), polled)
+})
+
+test('crush backfill: a rename the poll meets with a message in an earlier second is still newer', async () => {
+  /** @type {{ runner?: any }} */
+  const holder = {}
+  const h = await stage({ holder })
+  seedNamed(h.dbPaths[0], 'v1.2.0')
+  const runner = createCrushPollRunner(h.ctx)
+  holder.runner = runner
+  await runCrushPollTick(runner, h.ctx)
+  await h.run({ sweep: true })
+  rename(h.dbPaths[0], 'Mango')
+  await h.run({ sweep: true })
+  const mango = titleRow(h.committed)
+  assert.ok(mango.at > LAST_WRITE * 1000)
+  rename(h.dbPaths[0], 'Apple')
+  const w = openWriter(h.dbPaths[0])
+  addTurn(w, 's1', 'second')
+  w.exec('DROP TRIGGER update_sessions_updated_at')
+  w.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(Math.floor(mango.at / 1000) - 60, 's1')
+  w.close()
+  await runCrushPollTick(runner, h.ctx)
+  const apple = titleRow(h.committed)
+  assert.equal(apple.title, 'Apple')
+  assert.ok(apple.at > mango.at, `${apple.at} ${mango.at}`)
+})
+
+test('crush backfill: a session renamed after a manual import, before the poll knows it', async () => {
+  const h = await stage()
+  const runner = createCrushPollRunner(h.ctx)
+  await runCrushPollTick(runner, h.ctx)
+  const w = openWriter(h.dbPaths[0])
+  insertSession(w, { id: 's1', title: 'Zebra' })
+  addTurn(w, 's1', 'first')
+  w.exec('DROP TRIGGER update_sessions_updated_at')
+  w.exec(SESSION_TIME_TRIGGERS['v1.2.0'])
+  w.close()
+  await h.run()
+  const zebra = titleRow(h.committed)
+  rename(h.dbPaths[0], 'Apple')
+  await runCrushPollTick(runner, h.ctx)
+  const apple = titleRow(h.committed)
+  assert.equal(apple.title, 'Apple')
+  assert.ok(apple.at > zebra.at)
+})
+
+for (const projects of [['p1'], ['p1', 'p2']]) {
+  test(`crush backfill: another import stores a session first and it is renamed during this one, databases: ${projects.length}`, async () => {
+    const h = await stage({ projects })
+    for (const id of ['s1', 's2']) {
+      const w = openWriter(h.dbPaths[id === 's1' ? 0 : projects.length - 1])
+      insertSession(w, { id, title: 'Zebra' })
+      addTurn(w, id, id)
+      w.exec('DROP TRIGGER update_sessions_updated_at')
+      w.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(LAST_WRITE, id)
+      if (id === 's1' && projects.length === 1) w.exec(SESSION_TIME_TRIGGERS['v1.1.0'])
+      w.close()
+    }
+    // This import has read the stored titles, none, when it yields its first
+    // session. Then the other one runs, and the second session is renamed.
+    const items = h.provider.run(/** @type {any} */ ({ env: h.ctx.env, storage: h.storage, cacheRoot: h.storage.cacheRoot, dryRun: false, itemsFailed: 0, log: h.ctx.log }))[Symbol.asyncIterator]()
+    const first = /** @type {any} */ ((await items.next()).value).value.session_id
+    await h.run()
+    const other = first === 'crush-s1' ? 's2' : 's1'
+    const old = h.committed.filter(row => row.part_type === 'session_metadata' && row.session_id === `crush-${other}`)
+    assert.equal(titleRow(old).at, LAST_WRITE * 1000)
+    for (const dbPath of h.dbPaths) {
+      const w = openWriter(dbPath)
+      w.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('Apple', other)
+      w.close()
+    }
+    const second = /** @type {any} */ ((await items.next()).value).value
+    await items.return?.(undefined)
+    assert.equal(second.session_id, `crush-${other}`)
+    const { session } = second.messages.at(-1).attributes
+    assert.equal(session.title, 'Apple')
+    assert.ok(Date.parse(session.title_updated_at) > LAST_WRITE * 1000)
+  })
+}
+
+test('crush backfill: a new message moves the title to the session\'s own time again', async () => {
+  const h = await stage()
+  seedNamed(h.dbPaths[0], 'v1.2.0')
+  await h.run({ sweep: true })
+  rename(h.dbPaths[0], 'Apple')
+  await h.run({ sweep: true })
+  const renamed = titleRow(h.committed)
+  const w = openWriter(h.dbPaths[0])
+  addTurn(w, 's1', 'second')
+  const later = Math.floor(renamed.at / 1000) + 60
+  w.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(later, 's1')
+  w.close()
+  await h.run({ sweep: true })
+  assert.deepEqual(titleRow(h.committed), { ...renamed, at: later * 1000 })
+})
+
+test('crush backfill: the stored titles are read once for a run, and an unreadable store stops nothing', async () => {
+  const h = await stage()
+  for (const id of ['s1', 's2', 's3']) seedSession(h.dbPaths[0], id)
+  let reads = 0
+  const readRows = h.storage.readRows
+  h.storage.readRows = (/** @type {any[]} */ ...args) => { reads += 1; return readRows(...args) }
+  await h.run()
+  await h.run()
+  assert.equal(reads, 1, 'nothing is stored for the first run, one read for the second')
+  await h.run({ dryRun: true })
+  assert.equal(reads, 1, 'a dry run stores no title, so it asks for none')
+  h.storage.readRows = () => { throw new Error('unreadable') }
+  const w = openWriter(h.dbPaths[0])
+  addTurn(w, 's1', 'later')
+  w.close()
+  await h.run()
+  assert.deepEqual(texts(h.committed, 's1'), ['history prompt', 'history reply', 'later prompt', 'later reply'])
 })

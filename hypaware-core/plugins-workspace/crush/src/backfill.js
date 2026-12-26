@@ -17,7 +17,7 @@
  *
  * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
- * @import { CrushBackfillOptions, CrushDatabase, CrushSessionRow, CrushWatermarkState } from './types.js'
+ * @import { CrushBackfillOptions, CrushDatabase, CrushSessionRow, CrushStoredTitle, CrushWatermarkState } from './types.js'
  * @import { CrushDb } from './crush_db.js'
  */
 
@@ -37,6 +37,7 @@ import { CrushDbError } from './errors.js'
 import { deriveRepoFromCwd } from './git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { isExcluded } from './source.js'
+import { projectedTitle, readStoredTitles, settleTitleTime } from './title_time.js'
 import {
   capCrushWatermarkSessions,
   dropCrushWatermarkSession,
@@ -232,6 +233,8 @@ async function* runCrushBackfill(ctx, opts, resolver) {
       handle = openCrushDb(db.dbPath)
       const sessions = await handle.listSessions()
       sessionsSeen += sessions.length
+      /** @type {Map<string, CrushStoredTitle> | undefined} read once for a database, after its sessions were listed */
+      let storedTitles
       /** @type {Array<{ session: CrushSessionRow, timestampMs?: number }>} */
       const keyed = sessions.map(session => ({ session, timestampMs: session.updated_at * 1000 }))
       const windowed = filterByWindow(keyed, window)
@@ -294,6 +297,14 @@ async function* runCrushBackfill(ctx, opts, resolver) {
             log,
           })
           if (item) {
+            if (!ctx.dryRun && projectedTitle(item)) {
+              storedTitles ??= await readStoredTitles(ctx.storage)
+              const was = storedTitles.get(crushScopeId(id))
+              // A session without a stored title needs no read of its own,
+              // unless it was renamed since the list: then another import can
+              // have stored the name it had.
+              if (was || listed.title !== snapshot.session.title) await settleTitleTime(ctx.storage, item, was)
+            }
             sessionsProjected += 1
             log.debug('crush.backfill.session_projected', {
               component: COMPONENT,

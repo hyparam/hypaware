@@ -172,6 +172,14 @@ export interface CrushSessionWatermark {
   digest?: string
 }
 
+/** One session's title, as the cache has it or gets it with the next commit. */
+export interface CrushStoredTitle {
+  /** Names the title and its content day, so a rename gives another one. */
+  message_id: string
+  /** Its `title_updated_at`, epoch milliseconds. */
+  at: number
+}
+
 export interface CrushWatermarkState {
   /** Keyed by database path. */
   dbs: Record<string, CrushDbWatermark>
@@ -191,6 +199,8 @@ export interface CrushBatchEntry {
     scope: { where: Record<string, string>, key: string }
     columns: ColumnSpec[]
   }
+  /** The title in that snapshot, remembered once committed. */
+  title?: CrushStoredTitle
 }
 
 /** The poll's state between ticks. */
@@ -214,6 +224,11 @@ export interface CrushPollRunner {
    * only: after a restart the sweep catches a same-second write.
    */
   unsettled?: Set<string>
+  /**
+   * The title of each tracked session as the poll last committed it, by Crush
+   * session id. In memory only: what is not here is read from the store.
+   */
+  titles?: Map<string, CrushStoredTitle>
   rowsWritten: number
   sessionsTracked: number
   sessionsPending: number
