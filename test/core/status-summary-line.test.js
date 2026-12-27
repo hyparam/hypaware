@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf as buffer } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -39,11 +40,6 @@ async function report(t, { live, line = LINE }) {
     sinks: [],
   }))
   return collectHypAwareStatus({ env: { ...process.env, HYP_HOME: hypHome, HYP_CONFIG: '' }, platform: 'darwin', isLaunchAgentInstalled: () => false })
-}
-
-function buffer() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
 }
 
 test('a running source\'s summary line prints in the compact, verbose and JSON views while healthy', async (t) => {

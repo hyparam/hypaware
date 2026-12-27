@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -70,20 +71,6 @@ function writeCentralLayer(home, opts) {
       },
     ],
   }, null, 2) + '\n')
-}
-
-/** @returns {{ write(chunk: string): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 test('a proxy-mode local config waits for the CA and reports ready', async () => {

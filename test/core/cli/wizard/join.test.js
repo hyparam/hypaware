@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -23,15 +24,6 @@ import { TracerProvider } from '../../../../src/core/observability/runtime.js'
 // the central layer owns.
 // @ref LLP 0134#login-lane [tests]:
 // @ref LLP 0129#failed-join-returns-to-fork [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * Build a catalog stub with the two descriptor maps the classifier reads

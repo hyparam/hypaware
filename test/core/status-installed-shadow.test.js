@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -11,11 +12,6 @@ import { renderStatusText } from '../../src/core/commands/status.js'
 import { defaultConfigPath } from '../../src/core/config/schema.js'
 import { writeLock } from '../../src/core/plugin_install/lock.js'
 import { dispatch } from '../../src/core/cli/dispatch.js'
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
-}
 
 /**
  * Stage an installed copy of a bundled name, the shape a pre-bundling

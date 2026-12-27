@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,20 +21,6 @@ import { probeClientAttachFromDescriptor } from '../../src/core/daemon/status.js
  *
  * @import { CommandRunContext } from '../../hypaware-plugin-kernel-types.js'
  */
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * Build a CommandRunContext whose gateway capability is live but unbound

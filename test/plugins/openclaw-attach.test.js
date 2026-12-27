@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -33,20 +34,6 @@ import { createActionReconciler } from '../../src/core/config/action_reconciler.
  */
 
 const ENDPOINT = 'http://127.0.0.1:18521'
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * Stage an OpenClaw config home with `openclaw.json` holding `config`.

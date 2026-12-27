@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -1252,19 +1253,6 @@ test('ctx.commands.run does not activate a plugin the effective config leaves ou
   assert.equal(code, 2)
   assert.match(stderr.text(), /'vector status' is provided by @hypaware\/vector-search, which is not in the active config/)
 })
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * @param {unknown} value

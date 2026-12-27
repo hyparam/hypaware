@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -34,20 +35,6 @@ import { installFakeDaemonService } from '../helpers/daemon_service_fixture.js'
 // @ref LLP 0174#prompt [tests]: "each step reports its own failure" means one
 // report, so the pre-write guided error is not printed under a step report
 // that already described the state the write left behind
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * A stdin fixture that reports as a TTY and already carries the answer line,

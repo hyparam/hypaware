@@ -9,6 +9,7 @@
  * one, and still exits non-zero. `spool.flushAll` shares the shape.
  */
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -36,15 +37,6 @@ const BEL = String.fromCharCode(0x07)
 const ZWSP = String.fromCharCode(0x200b)
 const RLO = String.fromCharCode(0x202e)
 const UNSAFE = new RegExp('[\\u0000-\\u001F\\u007F-\\u009F\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069]')
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * A refresh ctx over the named datasets, where each named table's forced
