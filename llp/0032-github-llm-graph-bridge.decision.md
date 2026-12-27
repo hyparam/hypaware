@@ -15,6 +15,7 @@ remain; the GitHub source now ships in this repository);
 [LLP 0629](./0629-local-bitbucket-collector.spec.md) (#github-only-v1's
 reserved host-qualified keys are taken up for bitbucket.org; GitHub keys stay
 bare)
+[LLP 0656](./0656-shared-repository-discovery.rfc.md) (shared Git probes for bundled adapters)
 
 > The context graph is a shared substrate for many sources (LLP 0023). When two
 > sources describe the **same real-world entity**, they should land on **one

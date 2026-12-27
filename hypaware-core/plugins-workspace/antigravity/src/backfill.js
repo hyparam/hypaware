@@ -13,7 +13,7 @@ import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { createUsagePolicyResolver } from '../../../../src/core/usage-policy/matcher.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/local_only.js'
 import { DEFAULT_ANTIGRAVITY_CLI_SUBDIR, resolveAntigravityAppDataDir } from './config.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { projectAntigravityConversation } from './projector.js'
 import { listAntigravityConversations, statConversationTranscript } from './summaries_db.js'
 
@@ -73,7 +73,6 @@ const DEFAULT_VARIANT = /** @type {AntigravityVariantOptions} */ ({
  */
 export function createAntigravityBackfillProvider(opts = {}) {
   const variant = { ...DEFAULT_VARIANT, ...(opts.variant ?? {}) }
-  const deriveRepo = opts.deriveRepo ?? deriveRepoFromCwd
   /** @type {Map<string, Map<string, AntigravityTranscriptFingerprint>>} */
   const sweepFingerprintsByDir = new Map()
 
@@ -116,8 +115,7 @@ export function createAntigravityBackfillProvider(opts = {}) {
     const ignoredSessions = opts.ignoredSessions ?? new Set()
     refreshSessionIgnores(ignoredSessions)
     if (sessionIgnoreLoadError(ignoredSessions)) throw new Error('Antigravity session exclusions are unreadable')
-    /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-    const repoCache = new Map()
+    const deriveRepo = createRepoLookup(opts.deriveRepo)
 
     const window = resolveWindow(/** @type {any} */ ({
       since: collectCtx.since,
@@ -182,7 +180,6 @@ export function createAntigravityBackfillProvider(opts = {}) {
         resolver,
         ignoredSessions,
         deriveRepo,
-        repoCache,
       })
 
       if (projected.item) {

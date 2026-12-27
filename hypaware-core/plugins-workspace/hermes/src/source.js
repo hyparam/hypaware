@@ -37,6 +37,7 @@ import { createUsagePolicyResolver, localOnlyListPath } from '../../../../src/co
 import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND } from '../../../../src/core/backfill/scan_util.js'
 import { resolveHermesEnabled } from './config.js'
 import { HermesStateDbError } from './errors.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { HERMES_CLIENT_NAME, hermesReconcileScope, projectHermesSession } from './projector.js'
 import { openHermesStateDb } from './state_db.js'
 import { readHermesWatermark, writeHermesWatermark } from './watermark.js'
@@ -360,6 +361,7 @@ export async function runHermesPollTick(runner, ctx) {
           }
           /** @type {HermesBatchEntry[]} */
           const batch = []
+          const deriveRepo = createRepoLookup()
           /** @type {(() => void)[]} */
           const releases = []
           let admitted = 0
@@ -410,6 +412,7 @@ export async function runHermesPollTick(runner, ctx) {
                 // and removed suffixes from a complete visible transcript.
                 const item = await projectHermesSession({
                   session: snapshot.session,
+                  deriveRepo,
                   messages: snapshot.messages,
                   sourcePath: runner.stateDbPath,
                   clientName: HERMES_CLIENT_NAME,

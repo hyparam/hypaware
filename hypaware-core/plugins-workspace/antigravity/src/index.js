@@ -231,7 +231,7 @@ export {
   resolveAntigravityAppDataDir,
   validateAntigravityConfig,
 } from './config.js'
-export { deriveRepoFromCwd, redactRemoteUserinfo } from './git_repo.js'
+export { deriveRepoFromCwd, redactRemoteUserinfo } from '../../../../src/core/backfill/git_repo.js'
 export {
   ANTIGRAVITY_PROVIDER,
   DEFAULT_ANTIGRAVITY_MODEL,
