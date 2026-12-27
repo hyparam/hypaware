@@ -1,6 +1,7 @@
 // @ts-check
 
-import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
+import path from 'node:path'
+import { isEqualOrDescendant, isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { canonicalJson, isPlainObject, parseMaybeJson, sha256Hex, stringValue, stripVolatileBlockFields } from 'hypaware/core/util'
 
 export const SCHEMA_VERSION = 10
@@ -1129,6 +1130,12 @@ function expandMessageParts(ctx) {
     stringValue(ctx.projection.client_name)
   )
 
+  // @ref LLP 0654#repository [implements]: a message keeps its own folder, and
+  // has the exchange's repository when that folder is in it
+  const { cwd: exchangeCwd, repo_root: root } = ctx.projection
+  const cwd = stringValue(ctx.message.cwd) ?? exchangeCwd
+  const repo = !cwd || cwd === exchangeCwd || (root && isEqualOrDescendant(path.resolve(cwd), path.resolve(root))) ? ctx.projection : undefined
+
   const base = {
     schema_version: SCHEMA_VERSION,
     session_id: ctx.sessionId,
@@ -1152,13 +1159,13 @@ function expandMessageParts(ctx) {
     conversation_started_at: ctx.conversationStarted,
     conversation_source: ctx.projection.conversation_source,
     client_name: stringValue(ctx.projection.client_name),
-    cwd: ctx.projection.cwd,
-    git_branch: ctx.projection.git_branch,
+    cwd,
+    git_branch: repo?.git_branch,
     // @ref LLP 0032#capture: repo identity for the graph bridge, exchange-level
     // like cwd/git_branch (captured by the Claude hook / Codex turn metadata).
-    git_remote: ctx.projection.git_remote,
-    head_sha: ctx.projection.head_sha,
-    repo_root: ctx.projection.repo_root,
+    git_remote: repo?.git_remote,
+    head_sha: repo?.head_sha,
+    repo_root: repo?.repo_root,
     client_version: ctx.projection.client_version,
     entrypoint: stringValue(ctx.message.entrypoint) ?? ctx.projection.entrypoint,
     user_type: stringValue(ctx.message.user_type) ?? ctx.projection.user_type,

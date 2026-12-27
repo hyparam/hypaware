@@ -219,6 +219,16 @@ There are two authoring surfaces for the same classes:
   hyp privacy unset <path> [class]     # back to the implicit default
   ```
 
+**A Claude Code chat can change its folder.** Its history import goes by the
+folder of each message: messages from an `ignore` folder are left out, and
+messages from a `local-only` folder are kept on this host. Text that Claude Code
+brings in from elsewhere in the chat (a summary, a subagent's answer, the notice or
+the output of a background task) and the chat's name go by the strictest folder of
+the chat.
+A message or a name that is stored already is not taken back by a later visit. When
+a chat in a `sync` folder reads an ordinary file from another folder, what it read is
+recorded and can be synced with that chat.
+
 On a host connected to HypAware Cloud, folders you have not marked sync
 without asking. You can instead make new folders wait for your answer:
 
