@@ -22,7 +22,7 @@ import { Attr, withSpan } from '../../../../src/core/observability/index.js'
 import { isPartitionMutationBusy } from '../../../../src/core/util/mutation_guard.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { createUsagePolicyResolver, localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
-import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND } from '../../../../src/core/backfill/scan_util.js'
+import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND, commitProjectedBatch } from '../../../../src/core/backfill/scan_util.js'
 import { markerName, refreshSessionIgnores, sessionIgnoreLoadError } from '../../../../src/core/control/session_ignore_store.js'
 import { resolveGooseEnabled, resolveHomeDir, resolvePollIntervalMs, resolveSessionsDbPath } from './config.js'
 import { GooseSessionsDbError } from './errors.js'
@@ -481,9 +481,17 @@ async function pollOnce(runner, ctx) {
         failure = { err, sessionId: candidate.id }
       }
     }
-    const committed = await commitGooseBatch(ctx, batch, markCommitted)
+    const committed = await commitProjectedBatch(ctx.storage, batch, markCommitted, (err, count) => {
+      ctx.log.warn('goose.batch_reconcile_failed', {
+        component: 'goose',
+        operation: 'goose.poll',
+        status: 'retrying',
+        error_kind: errorKind(err),
+        sessions_in_batch: count,
+      })
+    })
     written = committed.written
-    if (committed.failed) commitFailure = committed.failed
+    if (committed.failed) commitFailure = { err: committed.failed.err, sessionId: committed.failed.entry?.session_id ?? null }
   } finally {
     for (const release of releases) release()
   }
@@ -737,59 +745,6 @@ function snapshotTarget(ctx) {
     throw new Error('goose capture requires local snapshot reconciliation support')
   }
   return { columns: dataset.schema?.columns ?? [] }
-}
-
-/**
- * Commit the tick's batch and mark each session it settled. Entries with no
- * snapshot are already settled. The snapshots go to the cache in one
- * `reconcileRowsBatch` call; when that fails, or the storage has no batch
- * call, they are retried one at a time, so a session that cannot commit
- * holds back only itself and the sessions after it.
- *
- * @ref LLP 0527#batched-reconcile [implements]: one cache commit per partition per tick.
- * @param {PluginActivationContext} ctx
- * @param {GooseBatchEntry[]} batch
- * @param {(entry: GooseBatchEntry) => void} markCommitted
- * @returns {Promise<{ written: number, failed?: { err: unknown, sessionId: string | null } }>}
- */
-async function commitGooseBatch(ctx, batch, markCommitted) {
-  /** @type {(GooseBatchEntry & { snapshot: NonNullable<GooseBatchEntry['snapshot']> })[]} */
-  const pending = []
-  for (const entry of batch) {
-    if (entry.snapshot) pending.push(/** @type {any} */ (entry))
-    else markCommitted(entry)
-  }
-  if (!pending.length) return { written: 0 }
-  const storage = ctx.storage
-  if (storage.reconcileRowsBatch) {
-    try {
-      const written = await storage.reconcileRowsBatch(AI_GATEWAY_MESSAGES_DATASET, pending[0].snapshot.columns,
-        pending.map(({ snapshot: { rows, scope } }) => ({ rows, scope })))
-      for (const entry of pending) markCommitted(entry)
-      return { written }
-    } catch (err) {
-      if (!storage.reconcileRows) return { written: 0, failed: { err, sessionId: null } }
-      ctx.log.warn('goose.batch_reconcile_failed', {
-        component: 'goose',
-        operation: 'goose.poll',
-        status: 'retrying',
-        error_kind: errorKind(err),
-        sessions_in_batch: pending.length,
-      })
-    }
-  }
-  const reconcileRows = /** @type {NonNullable<typeof storage.reconcileRows>} */ (storage.reconcileRows)
-  let written = 0
-  for (const entry of pending) {
-    const { rows, scope, columns } = entry.snapshot
-    try {
-      written += await reconcileRows(AI_GATEWAY_MESSAGES_DATASET, columns, rows, scope)
-    } catch (err) {
-      return { written, failed: { err, sessionId: entry.session_id } }
-    }
-    markCommitted(entry)
-  }
-  return { written }
 }
 
 /** @param {unknown} err @returns {string} */

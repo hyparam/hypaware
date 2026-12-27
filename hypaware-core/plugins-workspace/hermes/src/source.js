@@ -34,7 +34,7 @@ import { Attr, withSpan } from '../../../../src/core/observability/index.js'
 import { isPartitionMutationBusy } from '../../../../src/core/util/mutation_guard.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { createUsagePolicyResolver, localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
-import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND } from '../../../../src/core/backfill/scan_util.js'
+import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND, commitProjectedBatch } from '../../../../src/core/backfill/scan_util.js'
 import { resolveHermesEnabled } from './config.js'
 import { HermesStateDbError } from './errors.js'
 import { HERMES_CLIENT_NAME, hermesReconcileScope, projectHermesSession } from './projector.js'
@@ -425,9 +425,18 @@ export async function runHermesPollTick(runner, ctx) {
                 failure = { err, sessionId: change.session_id }
               }
             }
-            const committed = await commitHermesBatch(ctx, batch, markCommitted)
+            const committed = await commitProjectedBatch(ctx.storage, batch, markCommitted, (err, count) => {
+              ctx.log.warn('hermes.batch_reconcile_failed', {
+                component: 'hermes',
+                operation: 'hermes.poll',
+                status: 'retrying',
+                error_kind: errorKind(err),
+                error: err instanceof Error ? err.message : String(err),
+                sessions_in_batch: count,
+              })
+            })
             rowsAppended += committed.written
-            if (committed.failed) commitFailure = { ...committed.failed, entries: batch }
+            if (committed.failed) commitFailure = { err: committed.failed.err, sessionId: committed.failed.entry?.session_id ?? null, entries: batch }
           } finally {
             for (const release of releases) release()
           }
@@ -617,65 +626,6 @@ async function prepareProjectedItem(runner, ctx, item) {
     rows
   )
   return { appended: rows.length }
-}
-
-/**
- * Commit the tick's batch and mark each session it settled. Sessions with no
- * snapshot are already settled. The snapshots go to the cache in one
- * `reconcileRowsBatch` call; when that fails, or the storage has no batch
- * call, they are retried one at a time in session order, so a session that
- * cannot commit holds back only itself and the sessions after it, as it did
- * before batching, and the failure names it. Reconciling a snapshot twice is
- * idempotent, so a retry after a partly committed batch is safe.
- *
- * @ref LLP 0527#batched-reconcile [implements]: one cache commit per partition per tick.
- * @param {PluginActivationContext} ctx
- * @param {HermesBatchEntry[]} batch
- * @param {(entry: HermesBatchEntry) => void} markCommitted
- * @returns {Promise<{ written: number, failed?: { err: unknown, sessionId: string | number | null } }>}
- */
-async function commitHermesBatch(ctx, batch, markCommitted) {
-  const pending = []
-  for (const entry of batch) {
-    if (entry.snapshot) pending.push(entry)
-    else markCommitted(entry)
-  }
-  if (!pending.length) return { written: 0 }
-  const storage = ctx.storage
-  if (storage.reconcileRowsBatch) {
-    try {
-      const written = await storage.reconcileRowsBatch(AI_GATEWAY_MESSAGES_DATASET,
-        /** @type {NonNullable<HermesBatchEntry['snapshot']>} */ (pending[0].snapshot).columns,
-        pending.map(entry => {
-          const { rows, scope } = /** @type {NonNullable<HermesBatchEntry['snapshot']>} */ (entry.snapshot)
-          return { rows, scope }
-        }))
-      for (const entry of pending) markCommitted(entry)
-      return { written }
-    } catch (err) {
-      if (!storage.reconcileRows) return { written: 0, failed: { err, sessionId: null } }
-      ctx.log.warn('hermes.batch_reconcile_failed', {
-        component: 'hermes',
-        operation: 'hermes.poll',
-        status: 'retrying',
-        error_kind: errorKind(err),
-        error: err instanceof Error ? err.message : String(err),
-        sessions_in_batch: pending.length,
-      })
-    }
-  }
-  const reconcileRows = /** @type {NonNullable<typeof storage.reconcileRows>} */ (storage.reconcileRows)
-  let written = 0
-  for (const entry of pending) {
-    const { rows, scope, columns } = /** @type {NonNullable<HermesBatchEntry['snapshot']>} */ (entry.snapshot)
-    try {
-      written += await reconcileRows(AI_GATEWAY_MESSAGES_DATASET, columns, rows, scope)
-    } catch (err) {
-      return { written, failed: { err, sessionId: entry.session_id } }
-    }
-    markCommitted(entry)
-  }
-  return { written }
 }
 
 /** @param {unknown} err @returns {string} */
