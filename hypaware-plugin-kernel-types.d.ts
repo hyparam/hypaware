@@ -2767,6 +2767,8 @@ export interface AiGatewayProjectedMessage {
    * the field exists to fix (LLP 0194).
    */
   provider?: string
+  /** The folder this message goes by, when it is not the exchange's (LLP 0654). */
+  cwd?: string
   entrypoint?: string
   user_type?: string
   permission_mode?: string
