@@ -142,6 +142,15 @@ async function writeTranscript(homeDir) {
       message: { role: 'user', content: [RESULT_BLOCK] },
       timestamp: '2026-09-05T22:36:52.900Z',
     },
+    // The sweep takes a result once a reply follows it (LLP 0654).
+    {
+      sessionId: SESSION,
+      uuid: 'e1f3c0de-5b1c-4a53-8f0f-2d6f6d0c9a11',
+      parentUuid: RESULT_UUID,
+      type: 'assistant',
+      message: { id: 'msg_reply', role: 'assistant', content: [{ type: 'text', text: 'two files' }] },
+      timestamp: '2026-09-05T22:36:54.000Z',
+    },
   ]
   await fs.writeFile(
     path.join(dir, `${SESSION}.jsonl`),
@@ -604,7 +613,9 @@ for (const agentName of ['general-purpose', undefined]) {
           { role: 'assistant', content: [call], uuid: `${agentId}-call` },
           { role: 'user', content: [result], uuid: `${agentId}-result` },
         ]
-        await fs.writeFile(path.join(agentsDir, `agent-${agentId}.jsonl`), entries.map((entry) => JSON.stringify({
+        // The sweep takes a result once a reply follows it (LLP 0654).
+        const reply = { role: 'assistant', content: [{ type: 'text', text: 'done' }], uuid: `${agentId}-reply` }
+        await fs.writeFile(path.join(agentsDir, `agent-${agentId}.jsonl`), [...entries, reply].map((entry) => JSON.stringify({
           sessionId: SESSION, agentId, isSidechain: true, type: entry.role,
           uuid: entry.uuid, message: { role: entry.role, content: entry.content },
           timestamp: '2026-09-05T22:36:54.000Z',
@@ -889,6 +900,13 @@ test('settlement keeps each subagent thread\'s previous_message_id inside that a
           message: { role: 'user', content: [result] },
           timestamp: '2026-09-05T22:36:55.000Z',
         }),
+        // The sweep takes a result once a reply follows it (LLP 0654).
+        JSON.stringify({
+          sessionId: SESSION, agentId, isSidechain: true, type: 'assistant',
+          uuid: `${agentId}-reply`,
+          message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+          timestamp: '2026-09-05T22:36:56.000Z',
+        }),
       ]
       await fs.writeFile(path.join(agentsDir, `agent-${agentId}.jsonl`), transcriptLines.join('\n') + '\n')
       await fs.writeFile(path.join(agentsDir, `agent-${agentId}.meta.json`), JSON.stringify({ toolUseId: `spawn_${agentId}` }))
@@ -929,7 +947,7 @@ test('settlement keeps each subagent thread\'s previous_message_id inside that a
     // Two-lane agreement: the backfill sweep's own agent rows must chain to
     // the same predecessor the settled OTEL rows do, roleless line included.
     const backfilled = await backfillRows(env)
-    const agentRows = backfilled.filter((row) => row.agent_id)
+    const agentRows = backfilled.filter((row) => row.agent_id && row.part_type !== 'text')
     assert.deepEqual(
       settled.map((row) => [row.part_id, row.agent_id, row.previous_message_id]).sort(),
       agentRows.map((row) => [row.part_id, row.agent_id, row.previous_message_id]).sort(),
