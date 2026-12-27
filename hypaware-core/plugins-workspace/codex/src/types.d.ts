@@ -67,9 +67,13 @@ export interface CodexRolloutSession {
   completedItemsUnsupported?: Map<string, number>
 }
 
-/** The model and sandbox label in force from one rollout line on. */
+/** The model, sandbox label and folders in force from one rollout line on. */
 export interface CodexTurnSettings {
   fromLine: number
+  /** The folder the turn goes by from here on. */
+  cwd?: string
+  /** The strictest folder the chat has named so far, for text from elsewhere. */
+  strictest?: string
   model?: string
   sandbox?: string
 }
@@ -97,8 +101,10 @@ export interface CodexRolloutItem {
   completed?: { turnId: string, threadId?: string }
   /** The TurnItem type a normalized completed item came from, e.g. `AgentMessage`. */
   turnItemType?: string
-  /** The settings of the item's turn, only when they changed during the session. */
+  /** The settings of the item's turn. */
   settings?: CodexTurnSettings
+  /** A summary, or the output of a command that an earlier call started. */
+  carried?: boolean
 }
 
 /**
