@@ -7,7 +7,7 @@ import { Attr, withSpan } from '../../../../src/core/observability/index.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
 import { ensureAiGatewayStorageContracts } from '../../ai-gateway/src/storage_contracts.js'
-import { runSessionIgnore, runSessionStatus, runSessionUnignore } from '../../ai-gateway/src/session_command.js'
+import { registerSessionCommands } from '../../ai-gateway/src/session_command.js'
 import { registerSkills } from '../../../skills/index.js'
 import { attachGrokHooks } from './attach.js'
 import { createGrokBackfillProvider } from './backfill.js'
@@ -53,7 +53,7 @@ export async function activate(ctx) {
     start: createStartGrokSource({ localOnlyListPath: localPolicyPath, ignoredSessions, withheld }),
   })
 
-  registerSessionCommands(ctx)
+  registerSessionCommands(ctx, PLUGIN_NAME)
   registerSkills(ctx, PLUGIN_NAME, CLIENT_NAME)
 
   // @ref LLP 0588#attachment [implements]: install native hook
@@ -115,36 +115,4 @@ export async function activate(ctx) {
       )
     },
   })
-}
-
-/** @param {PluginActivationContext} ctx */
-function registerSessionCommands(ctx) {
-  if (ctx.commands.get('session ignore')) return
-  for (const command of [
-    {
-      name: 'session ignore',
-      summary: 'Stop recording this AI session on every local recorder (saved until explicitly unignored)',
-      usage: 'hyp session ignore [session-id] [--json]',
-      run: runSessionIgnore,
-    },
-    {
-      name: 'session unignore',
-      summary: 'Resume recording this AI session',
-      usage: 'hyp session unignore [session-id] [--json]',
-      run: runSessionUnignore,
-    },
-    {
-      name: 'session status',
-      summary: 'Report whether this AI session is being dropped right now (fails closed)',
-      usage: 'hyp session status [session-id] [--json]',
-      run: runSessionStatus,
-    },
-  ]) {
-    ctx.commands.register({
-      ...command,
-      plugin: PLUGIN_NAME,
-      category: 'capture-movement',
-      audience: 'everyday',
-    })
-  }
 }

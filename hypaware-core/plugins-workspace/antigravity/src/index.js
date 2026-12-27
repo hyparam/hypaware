@@ -9,7 +9,7 @@ import { SessionIgnoreSet } from '../../../../src/core/control/session_ignore_st
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
 import { SHARED_SKILLS_DIR } from '../../../skills/index.js'
-import { runSessionIgnore, runSessionStatus, runSessionUnignore } from '../../ai-gateway/src/session_command.js'
+import { registerSessionCommands } from '../../ai-gateway/src/session_command.js'
 import { ensureAiGatewayStorageContracts } from '../../ai-gateway/src/storage_contracts.js'
 import { attachAntigravityPlugin } from './attach.js'
 import { createAntigravityBackfillProvider } from './backfill.js'
@@ -165,41 +165,6 @@ async function pathExists(filePath) {
     return true
   } catch {
     return false
-  }
-}
-
-/**
- * @param {PluginActivationContext} ctx
- * @param {string} pluginName
- */
-function registerSessionCommands(ctx, pluginName) {
-  if (ctx.commands.get('session ignore')) return
-  for (const command of [
-    {
-      name: 'session ignore',
-      summary: 'Stop recording this AI session on every local recorder (saved until explicitly unignored)',
-      usage: 'hyp session ignore [session-id] [--json]',
-      run: runSessionIgnore,
-    },
-    {
-      name: 'session unignore',
-      summary: 'Resume recording this AI session',
-      usage: 'hyp session unignore [session-id] [--json]',
-      run: runSessionUnignore,
-    },
-    {
-      name: 'session status',
-      summary: 'Report whether this AI session is being dropped right now (fails closed)',
-      usage: 'hyp session status [session-id] [--json]',
-      run: runSessionStatus,
-    },
-  ]) {
-    ctx.commands.register({
-      ...command,
-      plugin: pluginName,
-      category: 'capture-movement',
-      audience: 'everyday',
-    })
   }
 }
 
