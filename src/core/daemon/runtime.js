@@ -45,7 +45,8 @@ import {
 import { DAEMON_STOP_TIMEOUT_MS } from './service_ops.js'
 import { openDaemonLog } from './logs.js'
 import { listRecordedFolders } from '../query/recorded_folders.js'
-import { adoptLegacyFolderAsk } from '../usage-policy/classification.js'
+import { adoptLegacyFolderAsk, rememberRecordedMarkers } from '../usage-policy/classification.js'
+import { rememberMetMarkers } from '../usage-policy/local_only.js'
 import { readSourceIdentity, readStatusFile, sourceHealth, summarizeMaintenanceSkips, writeStatusFile } from './status.js'
 import { sharedListenerDiagnostic } from './status/sinks.js'
 import { pidFilePath, processingStateRoot, settleStateLayout, sinkOutboxDir, stateRootOf, statusFilePath } from '../runtime/paths.js'
@@ -791,15 +792,20 @@ export async function runDaemon(opts = {}) {
   // preference alone, so a failure here loses nothing: it is logged and the
   // next start tries again.
   // @ref LLP 0626#rule [implements]: the keep step runs once at daemon start for a machine already on ask
+  const recordedFolders = () => listRecordedFolders({ query: boot.runtime.query, storage: boot.runtime.storage, config: boot.config ?? undefined })
   try {
-    const marked = await adoptLegacyFolderAsk({
-      stateDir: stateRoot,
-      recordedFolders: () => listRecordedFolders({ query: boot.runtime.query, storage: boot.runtime.storage, config: boot.config ?? undefined }),
-    })
+    const marked = await adoptLegacyFolderAsk({ stateDir: stateRoot, recordedFolders })
     if (marked !== null) fileLog.info('daemon.folder_ask_adopted', { marked_count: marked })
   } catch {
     fileLog.warn('daemon.folder_ask_adopt_failed', { error_kind: 'folder_ask_adopt' })
   }
+
+  // ----- Remembered markers -----
+  // Beside the start, never ahead of it: it reads the folder column of every
+  // recorded chat. A failure is logged and the next start tries again.
+  // @ref LLP 0655#start [implements]: one pass at each daemon start
+  const markersFailed = () => fileLog.warn('daemon.remember_markers_failed', { error_kind: 'remember_markers' })
+  void rememberRecordedMarkers({ stateDir: stateRoot, recordedFolders, stopped: () => shutdownInFlight }).catch(markersFailed)
 
   // ----- Backfill sweep driver -----
   // Rides the sink tick below rather than owning a timer of its own: a
@@ -1011,6 +1017,7 @@ export async function runDaemon(opts = {}) {
       [Attr.COMPONENT]: 'daemon', [Attr.OPERATION]: 'daemon.bookkeeping', daemon_mode: mode,
     }, async () => {
       const now = new Date()
+      await rememberMetMarkers({ stateDir: stateRoot }).catch(markersFailed)
       // @ref LLP 0172#lane-b-sweep [implements]: the existing interval requests a bounded due-check, never waits for provider completion
       await sweepDriver.tick({ now })
       status.sinks = collectSinkSnapshots({ runtime: boot.runtime, sinkSnapshots, retain: configuredSinkInstances })
@@ -1455,6 +1462,7 @@ export async function runDaemon(opts = {}) {
           snap.state = 'stopped'
         }
         await sinksClosing
+        await rememberMetMarkers({ stateDir: stateRoot }).catch(markersFailed)
       },
       { component: 'daemon' }
     ).catch((err) => {

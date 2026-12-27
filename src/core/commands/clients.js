@@ -53,7 +53,8 @@ import {
   sameDirectory,
   scopeGoverns,
   readLocalOnlyEntries,
-  writeLocalOnlyEntries,
+  updateLocalOnlyEntries,
+  entryCounts,
 } from '../usage-policy/index.js'
 import { pluginStateDir } from './plugin.js'
 import { escapeForDisplay } from '../util/json_util.js'
@@ -64,7 +65,7 @@ import { escapeForDisplay } from '../util/json_util.js'
  * @import { ClientDescriptor, LoadedManifest, PluginCatalog } from '../../../src/core/types.js'
  * @import { classifyInactiveState } from '../../../src/core/cli/dispatch.js'
  * @import { PolicyHumanVocabulary } from '../../../src/core/commands/types.js'
- * @import { ResolveResult, UsageClass } from '../../../src/core/usage-policy/types.js'
+ * @import { LocalOnlyEntry, ResolveResult, UsageClass } from '../../../src/core/usage-policy/types.js'
  * @import { ClientEnableResult, ClientRecordingWriteResult, DetachFromDiskResult } from '../../../src/core/config/types.js'
  */
 
@@ -2633,15 +2634,20 @@ export async function runMarkMachineLocal({ targetDir, ctx, targetClass, compone
     return 0
   }
 
-  const entries = await readLocalOnlyEntries({ stateDir })
   // Upsert identity is "denotes the same directory", not "is the same string":
   // re-marking a directory through a different spelling must update its class,
   // not append a second entry that governs the same directory at a different
   // class (which would make the resolver's nearest-governs tie-break decide the
   // user's privacy for them).
+  // A remembered marker stays while its folder is there: so does the marker.
   // @ref LLP 0050#canonicalization [implements]: one stored entry per directory, whichever spelling declared it
-  const withoutTarget = entries.filter((entry) => !sameDirectory(entry.dir, resolvedTarget))
-  await writeLocalOnlyEntries({ stateDir, entries: [...withoutTarget, { dir: resolvedTarget, class: targetClass }] })
+  await updateLocalOnlyEntries({
+    stateDir,
+    change: (entries) => [
+      ...entries.filter((entry) => !entryCounts(entry) || !sameDirectory(entry.dir, resolvedTarget)),
+      { dir: resolvedTarget, class: targetClass },
+    ],
+  })
   getLogger('usage-policy').info('usage_policy.mark', {
     [Attr.COMPONENT]: component,
     [Attr.OPERATION]: 'usage_policy.mark',
@@ -2703,6 +2709,11 @@ export async function runUnignore(argv, ctx) {
     return 0
   }
   try {
+    // @ref LLP 0655#forget [implements]: what was remembered of the marker goes with it
+    await updateLocalOnlyEntries({
+      stateDir: readObservabilityEnv(ctx.env).stateDir,
+      change: (entries) => entries.filter((entry) => !entry.from || !sameDirectory(entry.dir, path.dirname(governedBy))),
+    })
     await fs.rm(governedBy, { force: true })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -2729,12 +2740,20 @@ export async function runUnignore(argv, ctx) {
  */
 export async function runUnmarkMachineLocal({ targetDir, ctx, targetClass, component, vocabulary = INTERNAL_VOCABULARY }) {
   const stateDir = readObservabilityEnv(ctx.env).stateDir
-  const entries = await readLocalOnlyEntries({ stateDir })
-  const governing = entries.filter(
-    (entry) =>
-      (targetClass === undefined || entry.class === targetClass) &&
-      scopeGoverns(targetDir, entry.dir, { component })
-  )
+  /** @type {LocalOnlyEntry[]} */
+  let governing = []
+  await updateLocalOnlyEntries({
+    stateDir,
+    change: (entries) => {
+      governing = entries.filter(
+        (entry) =>
+          entryCounts(entry) &&
+          (targetClass === undefined || entry.class === targetClass) &&
+          scopeGoverns(targetDir, entry.dir, { component })
+      )
+      return entries.filter((entry) => !governing.includes(entry))
+    },
+  })
   if (governing.length === 0) {
     if (targetClass === undefined) {
       ctx.stdout.write(`not governed (no machine-local entry governs ${targetDir})\n`)
@@ -2745,9 +2764,6 @@ export async function runUnmarkMachineLocal({ targetDir, ctx, targetClass, compo
     return 0
   }
 
-  const governingDirs = new Set(governing.map((entry) => entry.dir))
-  const remaining = entries.filter((entry) => !governingDirs.has(entry.dir))
-  await writeLocalOnlyEntries({ stateDir, entries: remaining })
   getLogger('usage-policy').info('usage_policy.unmark', {
     [Attr.COMPONENT]: component,
     [Attr.OPERATION]: 'usage_policy.unmark',

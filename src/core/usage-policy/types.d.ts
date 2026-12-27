@@ -87,9 +87,14 @@ export interface LocalOnlyListFile {
 // dotfile. An explicit `full` entry is not the same as "unlisted": it
 // records "asked; syncs" so the classification hook (LLP 0106) can tell
 // "answered" from "never asked".
+//
+// `from: 'hypignore'` marks an entry nobody set: the class of the `.hypignore`
+// in `dir`, kept for when the folder is deleted (LLP 0655). It counts only
+// while `dir` is gone.
 export interface LocalOnlyEntry {
   dir: string
   class: UsageClass
+  from?: 'hypignore'
 }
 
 // A machine-local list entry paired with every spelling of its declared `dir`
