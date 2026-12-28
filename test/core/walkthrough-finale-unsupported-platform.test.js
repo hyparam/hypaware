@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -29,20 +30,6 @@ const NO_SERVICE = /** @type {NodeJS.Platform} */ ('aix')
  * Driven through `runPickerFinale` with `process.platform` stubbed, so
  * the real `installDaemon` rather than the injectable seam is what throws.
  */
-
-/** @returns {{ write(chunk: string): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * Run `fn` with `process.platform` reporting `platform`.

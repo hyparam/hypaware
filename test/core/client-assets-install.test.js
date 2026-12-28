@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -404,16 +405,3 @@ test('bundled @hypaware/claude manifest declares the hypaware-analyst agent', as
   const body = await fs.readFile(agentFile, 'utf8')
   assert.match(body, /^---\nname: hypaware-analyst\n/)
 })
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}

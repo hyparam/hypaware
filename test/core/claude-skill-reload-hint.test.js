@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -18,19 +19,6 @@ import { CLAUDE_SKILL_RELOAD_HINT } from '../../src/core/runtime/client_assets.j
 // copies, agents only, a failed copy, nothing to do, a dry run) says nothing.
 
 const HINT = 'If the skills are not visible, run /reload-skills in Claude Code, or start a new session.'
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** @param {string} text */
 function hintCount(text) {

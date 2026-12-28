@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -18,15 +19,6 @@ import { PromptBackRequestedError, PromptCancelledError } from '../../../../src/
 // a question and `hyp status` / `hyp policy list` read it back.
 // @ref LLP 0200#wizard [tests]:
 // @ref LLP 0200#default [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 async function makeHome() {
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-folder-ask-lane-'))

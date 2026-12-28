@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -800,15 +801,6 @@ test('backfill provider takes its sweep cadence from backfill.sweep_cron and dro
   assert.deepEqual(createAntigravityBackfillProvider({ config: { backfill: { sweep_cron: '0 * * * *' } } }).sweep, { cron: '0 * * * *' })
   assert.equal(createAntigravityBackfillProvider({ config: { backfill: { on_join: false } } }).sweep, undefined)
 })
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 test('attach output names the restart, the skills and subagent, and a missing install', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-agy-attach-out-'))

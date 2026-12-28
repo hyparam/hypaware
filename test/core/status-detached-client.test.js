@@ -8,6 +8,7 @@
  * @ref LLP 0466#status [tests]
  */
 
+import { makeBuf as buf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -34,14 +35,6 @@ async function stage() {
   }) + '\n')
   const env = { ...process.env, HOME: root, HYP_HOME: hypHome, HYP_CONFIG: '' }
   return { root, env, cleanup: () => fs.rm(root, { recursive: true, force: true }) }
-}
-
-function buf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
 }
 
 test('a detached client reads not recording on compact, verbose and json status, with no warning', async () => {

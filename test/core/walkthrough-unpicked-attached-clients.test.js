@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -15,19 +16,6 @@ import { readObservabilityEnv } from '../../src/core/observability/env.js'
 // config no longer collects it (issue #604). The finale cannot silently undo
 // the attach, so it must at least name the stranded client and the detach
 // command that clears it.
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** @param {string} prefix */
 async function tmpEnv(prefix) {

@@ -9,6 +9,7 @@
 // is what an operator reads: the repro is two consecutive `hyp` invocations
 // against one HYP_HOME, and only a spawn proves both come from the same boot.
 
+import { makeBuf as makeStreamBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -298,11 +299,6 @@ function makeInfoCtx(hypHome) {
     stdout: makeStreamBuf(),
     stderr: makeStreamBuf(),
   })
-}
-
-function makeStreamBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
 }
 
 /**

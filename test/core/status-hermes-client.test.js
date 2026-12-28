@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -29,11 +30,6 @@ import { renderStatusJson, renderStatusText } from '../../src/core/commands/stat
 // @ref LLP 0229#decision [tests]: a probe-less client reads attach n/a, never a permanent pending
 
 const PLUGINS = [{ name: '@hypaware/ai-gateway' }, { name: '@hypaware/hermes' }]
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
-}
 
 /**
  * @param {TestContext} t

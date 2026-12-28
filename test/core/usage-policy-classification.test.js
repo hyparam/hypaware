@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -725,13 +726,4 @@ async function runVerb(argv, opts) {
   })
   const code = await command.run(rest, /** @type {CommandRunContext} */ (ctx))
   return { code, stdout: stdout.text(), stderr: stderr.text() }
-}
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
 }
