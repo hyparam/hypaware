@@ -40,7 +40,7 @@ import {
 import { openCrushDb } from './crush_db.js'
 import { MAX_DATABASES, createDiscoveryState, discoverDatabases, fileSig } from './discovery.js'
 import { CrushDbError } from './errors.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { readCrushWatermark, writeCrushWatermark } from './watermark.js'
 
@@ -322,17 +322,7 @@ async function pollOnce(runner, ctx) {
   const releases = []
   /** @type {Map<string, string>} */
   const claimedBy = new Map()
-  /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-  const repoCache = new Map()
-  const deriveRepo = (/** @type {string | undefined} */ cwd) => {
-    const key = cwd ?? ''
-    let derived = repoCache.get(key)
-    if (!derived) {
-      derived = deriveRepoFromCwd(cwd)
-      repoCache.set(key, derived)
-    }
-    return derived
-  }
+  const deriveRepo = createRepoLookup()
   /** @type {{ db: CrushDatabase, prior: CrushDbWatermark | undefined, before: string, after: string | null, changes?: CrushChanges, baseline?: CrushDbWatermark, ignored: boolean, held: boolean, heldNewRows: boolean, dbError: boolean }[]} */
   const visited = []
   let admitted = 0

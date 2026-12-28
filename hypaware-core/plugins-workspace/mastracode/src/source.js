@@ -37,7 +37,7 @@ import {
 } from './config.js'
 import { openMastraDb } from './mastra_db.js'
 import { MastraDbError } from './errors.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { MASTRACODE_CLIENT_NAME, mastracodeReconcileScope, mastracodeScopeId, projectMastracodeThread } from './projector.js'
 import { compareUpdatedAt, dropMastraWatermarkThread, readMastraWatermark, writeMastraWatermark } from './watermark.js'
 
@@ -283,17 +283,7 @@ async function pollOnce(runner, ctx) {
   const batch = []
   /** @type {(() => void)[]} */
   const releases = []
-  /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-  const repoCache = new Map()
-  const deriveRepo = (/** @type {string | undefined} */ cwd) => {
-    const key = cwd ?? ''
-    let derived = repoCache.get(key)
-    if (!derived) {
-      derived = deriveRepoFromCwd(cwd)
-      repoCache.set(key, derived)
-    }
-    return derived
-  }
+  const deriveRepo = createRepoLookup()
   /** @type {MastraSkipCounts} */
   const skipped = {}
   /** @type {MastraDbWatermark | null} */

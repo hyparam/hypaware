@@ -8,7 +8,9 @@ const execFileAsync = promisify(execFile)
 /**
  * Derive `git_remote` (credential-redacted) and `repo_root` from a session's
  * working directory (`cwd`). Degrades to `{}` when `cwd` is absent or no
- * longer resolves to a git repository.
+ * longer resolves to a git repository. Today's HEAD cannot identify a past commit.
+ *
+ * @ref LLP 0032#remote-redaction [implements]: strip credentials before returning a remote.
  *
  * @param {string | undefined} cwd
  * @param {(file: string, args: string[], opts: { timeout: number }) => Promise<{ stdout: string }>} [exec]
@@ -52,5 +54,23 @@ async function gitLine(exec, cwd, args) {
     return line || undefined
   } catch {
     return undefined
+  }
+}
+
+/**
+ * @ref LLP 0656#lifetime [implements]: create one lookup per poll or import.
+ * @param {typeof deriveRepoFromCwd} [derive]
+ */
+export function createRepoLookup(derive = deriveRepoFromCwd) {
+  /** @type {Map<string, ReturnType<typeof deriveRepoFromCwd>>} */
+  const cache = new Map()
+  return (/** @type {string | undefined} */ cwd) => {
+    const key = cwd ?? ''
+    let pending = cache.get(key)
+    if (!pending) {
+      pending = derive(cwd)
+      cache.set(key, pending)
+    }
+    return pending
   }
 }

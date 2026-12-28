@@ -26,6 +26,7 @@ import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND } from '../../../.
 import { markerName, refreshSessionIgnores, sessionIgnoreLoadError } from '../../../../src/core/control/session_ignore_store.js'
 import { resolveGooseEnabled, resolveHomeDir, resolvePollIntervalMs, resolveSessionsDbPath } from './config.js'
 import { GooseSessionsDbError } from './errors.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { GOOSE_CLIENT_NAME, gooseReconcileScope, projectGooseSession } from './projector.js'
 import { openGooseSessionsDb } from './sessions_db.js'
 import { emptyGooseWatermark, readGooseWatermark, writeGooseWatermark } from './watermark.js'
@@ -383,6 +384,7 @@ async function pollOnce(runner, ctx) {
 
   /** @type {GooseBatchEntry[]} */
   const batch = []
+  const deriveRepo = createRepoLookup()
   /** @type {(() => void)[]} */
   const releases = []
   let admitted = 0
@@ -463,6 +465,7 @@ async function pollOnce(runner, ctx) {
         }
         const item = await projectGooseSession({
           session: snapshot.session,
+          deriveRepo,
           messages: snapshot.messages,
           sourcePath: runner.sessionsDbPath,
           clientName: GOOSE_CLIENT_NAME,
