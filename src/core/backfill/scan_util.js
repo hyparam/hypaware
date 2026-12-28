@@ -8,7 +8,8 @@
  */
 
 /**
- * @import { AiGatewayProjectedExchange, BackfillItem, BackfillProvenance, BackfillRunContext } from '../../../hypaware-plugin-kernel-types.js'
+ * @import { AiGatewayProjectedExchange, BackfillItem, BackfillProvenance, BackfillRunContext, QueryStorageService } from '../../../hypaware-plugin-kernel-types.js'
+ * @import { ProjectedSnapshot } from '../../../src/core/backfill/types.js'
  */
 
 // Dataset name and materializer dispatch key owned by `@hypaware/ai-gateway`
@@ -93,4 +94,49 @@ export function projectedExchangeItem(exchange, provenance) {
 /** @param {unknown} err */
 export function errMessage(err) {
   return err instanceof Error ? err.message : String(err)
+}
+
+/**
+ * Settle unchanged entries immediately. If the batch fails, replay snapshots
+ * in order up to the first failure. Reconciliation is idempotent even when
+ * the batch already wrote some partitions.
+ *
+ * @ref LLP 0527#batched-reconcile [implements]: one cache commit per partition per tick.
+ * @template {{ snapshot?: ProjectedSnapshot }} T
+ * @param {QueryStorageService} storage
+ * @param {T[]} batch
+ * @param {(entry: T) => void} markCommitted
+ * @param {(err: unknown, count: number) => void} onRetry
+ * @returns {Promise<{ written: number, failed?: { err: unknown, entry?: T } }>}
+ */
+export async function commitProjectedBatch(storage, batch, markCommitted, onRetry) {
+  const pending = []
+  for (const entry of batch) {
+    if (entry.snapshot) pending.push(/** @type {T & { snapshot: ProjectedSnapshot }} */ (entry))
+    else markCommitted(entry)
+  }
+  if (!pending.length) return { written: 0 }
+  if (storage.reconcileRowsBatch) {
+    try {
+      const written = await storage.reconcileRowsBatch(AI_GATEWAY_MESSAGES_DATASET, pending[0].snapshot.columns,
+        pending.map(({ snapshot: { rows, scope } }) => ({ rows, scope })))
+      for (const entry of pending) markCommitted(entry)
+      return { written }
+    } catch (err) {
+      if (!storage.reconcileRows) return { written: 0, failed: { err } }
+      onRetry(err, pending.length)
+    }
+  }
+  const reconcileRows = /** @type {NonNullable<typeof storage.reconcileRows>} */ (storage.reconcileRows)
+  let written = 0
+  for (const entry of pending) {
+    const { rows, scope, columns } = entry.snapshot
+    try {
+      written += await reconcileRows(AI_GATEWAY_MESSAGES_DATASET, columns, rows, scope)
+    } catch (err) {
+      return { written, failed: { err, entry } }
+    }
+    markCommitted(entry)
+  }
+  return { written }
 }
