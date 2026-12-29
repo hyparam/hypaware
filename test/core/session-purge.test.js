@@ -366,6 +366,26 @@ test('purge covers retired epochs and graph identifiers without deleting other o
   assert.equal((await purgeCache({ cacheRoot: storage.cacheRoot, target: { kind: 'session', id: 'delete', org: 'a' } })).rowsDeleted, 0)
 })
 
+test('a session purge takes the named graph nodes along, by their own id and in its organization only', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'session-purge-nodes-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const { storage } = fixture(root)
+  const id = sessionGraphNodeId('delete')
+  const graphColumns = ['node_id', 'src_id', 'dst_id', 'org'].map(name => ({ name, type: /** @type {const} */ ('STRING'), nullable: true }))
+  const graph = storage.cacheTablePath('graph', ['source=unknown'])
+  await storage.appendRows(graph, graphColumns, [
+    { node_id: id, org: 'a' }, { src_id: id, dst_id: 'alone', org: 'a' }, { node_id: 'alone', org: 'a' },
+    { node_id: 'alone', org: 'b' }, { node_id: 'shared', org: 'a' }, { src_id: 'alone', dst_id: 'shared', org: 'a' },
+  ])
+  await storage.flushAll({ force: true })
+  const { purgeCache } = await import('../../src/core/cache/purge.js')
+  const result = await purgeCache({ cacheRoot: storage.cacheRoot, target: { kind: 'session', id: 'delete', org: 'a', nodeIds: new Set(['alone']) } })
+  assert.equal(result.rowsDeleted, 3)
+  const left = []
+  for await (const row of scanRowsFromTable(resolveIcebergDir(graph))) left.push([row.node_id ?? `${row.src_id}-${row.dst_id}`, row.org].join(' '))
+  assert.deepEqual(left.sort(), ['alone b', 'alone-shared a', 'shared a'])
+})
+
 test('an unmanaged legacy partition does not abort a session purge over later managed partitions', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'session-purge-legacy-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
