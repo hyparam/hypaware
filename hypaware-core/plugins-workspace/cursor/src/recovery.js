@@ -6,10 +6,11 @@ import { readBackfillPolicy } from '../../../../src/core/config/backfill_policy.
 import { refreshSessionIgnores, sessionIgnoreLoadError } from '../../../../src/core/control/session_ignore_store.js'
 import { AI_GATEWAY_MESSAGES_DATASET, projectedExchangeItem, resolveWindow } from '../../../../src/core/backfill/scan_util.js'
 import { listCursorSessions, safeError } from './native.js'
+import { unreadLines } from './unread.js'
 import { createCursorDecoder } from './native_decoder.js'
 
 /** @import { BackfillContribution, AiGatewayProjectedExchange, JsonObject } from '../../../../hypaware-plugin-kernel-types.js' */
-/** @import { CursorReadOptions, CursorSession } from '../../../../hypaware-core/plugins-workspace/cursor/src/types.js' */
+/** @import { CursorReadOptions, CursorRefusedChat, CursorSession, CursorUnread } from '../../../../hypaware-core/plugins-workspace/cursor/src/types.js' */
 
 /** @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string> }} opts */
 export function cursorAdmission(opts) {
@@ -21,6 +22,12 @@ export function cursorAdmission(opts) {
   return {
     /** @param {CursorSession} session */
     session(session) { return !ignored(session.id) && resolver.resolve(session.cwd).class !== 'ignore' },
+    /** Whether a person hears of a refused chat: never of one they chose not to record.
+     * @param {CursorRefusedChat} chat */
+    mentions(chat) {
+      const policy = typeof chat.cwd === 'string' && path.isAbsolute(chat.cwd) ? resolver.resolve(chat.cwd) : resolver.resolveNoFolder?.()
+      return !ignored(chat.id) && policy?.class !== 'ignore'
+    },
     /** @param {AiGatewayProjectedExchange} exchange */
     async filter(exchange) {
       if (ignored(exchange.session_id ?? '') || !exchange.cwd || resolver.resolve(exchange.cwd).class === 'ignore') return undefined
@@ -66,7 +73,7 @@ export function cursorAdmission(opts) {
   }
 }
 
-/** @param {CursorReadOptions & { localOnlyListPath?: string, ignoredSessions?: Set<string>, config?: JsonObject, activeRecoveries?: Set<string> }} [opts]
+/** @param {CursorReadOptions & { localOnlyListPath?: string, ignoredSessions?: Set<string>, config?: JsonObject, activeRecoveries?: Set<string>, unread?: CursorUnread }} [opts]
  * @returns {BackfillContribution}
  * @ref LLP 0399#recovery: one reader and identity for live recovery and scheduled history
  */
@@ -93,7 +100,13 @@ export function createCursorBackfillProvider(opts = {}) {
         const window = resolveWindow(ctx)
         const windowKey = JSON.stringify([ctx.since, ctx.until, ctx.retentionDays])
         const selectionErrors = new Set()
-        const sessions = await listCursorSessions({ ...opts, env: opts.env ?? ctx.env, onError: (err) => {
+        /** @type {Map<string, string>} */
+        const unread = new Map()
+        const storeErrors = new Set()
+        let read = 0
+        const sessions = await listCursorSessions({ ...opts, env: opts.env ?? ctx.env, onError: (err, chat) => {
+          if (!chat) storeErrors.add(safeError(err).message)
+          else if (safeError(err).message !== 'native_no_turns' && chat.updatedAt >= (window.sinceMs ?? 0) && admission.mentions(chat)) unread.set(chat.id, safeError(err).message)
           selectionErrors.add(safeError(err).message)
           ctx.log.warn('cursor.recovery.incomplete', { component: 'plugin.cursor', operation: 'recovery.select', status: 'incomplete', error_kind: safeError(err).message })
         } }, window)
@@ -119,6 +132,7 @@ export function createCursorBackfillProvider(opts = {}) {
           try {
             const previous = fingerprints.get(key)
             const snapshot = await decoder.read(session, ctx.sweep && !ctx.dryRun && previous?.windowKey === windowKey ? previous.root : undefined)
+            read++
             if (snapshot.unchanged) {
               ctx.log.info('cursor.recovery.unchanged', { component: 'plugin.cursor', operation: 'recovery.read', status: 'skipped' })
               continue
@@ -142,10 +156,18 @@ export function createCursorBackfillProvider(opts = {}) {
             }
             ctx.log.info('cursor.recovery.read', { component: 'plugin.cursor', operation: 'recovery.read', frontend: session.frontend, turns: snapshot.exchanges.length, status: 'ok' })
           } catch (err) {
+            const code = safeError(err).message
+            // Nothing is missing from a chat without turns, and one that changed
+            // within the hour is most likely still running.
+            const running = code === 'native_in_progress' && Date.now() - session.updatedAt < 3600000
+            if (code !== 'native_no_turns' && !running) unread.set(session.id, code)
             ctx.log.warn('cursor.recovery.incomplete', { component: 'plugin.cursor', operation: 'recovery.read', status: 'incomplete', error_kind: safeError(err).message })
             yield { type: 'event', event: 'cursor.recovery.incomplete', attributes: { error_kind: safeError(err).message } }
           } finally { activeRecoveries.delete(session.id) }
         }
+        if (ctx.sweep && !ctx.dryRun && opts.unread) Object.assign(opts.unread, { chats: unread.size, read, listed: !storeErrors.size })
+        const lines = ctx.sweep ? [] : unreadLines([...unread.values()], storeErrors, policy.onJoin !== false)
+        if (lines.length) yield { type: 'event', event: 'import_incomplete', attributes: { lines } }
       } finally { await decoder.close() }
     },
   }
