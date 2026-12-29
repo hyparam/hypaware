@@ -9,6 +9,7 @@
 **Related:** LLP 0049, LLP 0050, LLP 0103, LLP 0115, LLP 0130, LLP 0133, LLP 0139
 **Extended-by:** LLP 0358 (the ownership gate now runs on a scheduled Claude transcript sweep)
 **Extended-by:** LLP 0589 (native OpenCode ownership excludes its SDK transcript copies)
+**Extended-by:** LLP 0657 (#rule: a session already recorded live passes the gate from its first live row on)
 
 > Claude Desktop writes its sessions into `~/.claude/projects`, the tree the
 > `@hypaware/claude` backfill scans. So Desktop history was imported

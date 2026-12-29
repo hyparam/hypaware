@@ -19,6 +19,7 @@ import {
   withToolUseResult,
   withTurnOrigin,
 } from './transcripts.js'
+import { createLiveRecordingLookup } from './live_recorded.js'
 import { createSessionContextReader, pickLatestMatching } from './session_context.js'
 import { deriveRepoFromCwd } from '../../../../src/core/backfill/git_repo.js'
 import { anthropicMessageAttributes } from './anthropic.js'
@@ -380,6 +381,8 @@ async function* runClaudeBackfill(args) {
   let sessionsProjected = 0
   let messagesProjected = 0
   let sessionsGated = 0
+  let sessionsGapFilled = 0
+  const liveRecordingStart = createLiveRecordingLookup(ctx.storage, clientName)
   let sessionsIgnored = 0
   /** @type {Map<string, number>} */
   const unclaimedEntrypoints = new Map()
@@ -392,6 +395,7 @@ async function* runClaudeBackfill(args) {
     // Read before this file yields anything, so the stamp below can tell a
     // written session from a consumed and dropped one.
     const failedBefore = ctx.itemsFailed ?? 0
+    let lookupFailed = false
     /** @type {TranscriptEntry[]} */
     let entries
     /** @type {Map<string, Set<string>>} */
@@ -537,9 +541,40 @@ async function* runClaudeBackfill(args) {
       // @ref LLP 0140#gate-before-projection [implements]: a session owned by an unconfigured client is skipped before projection, like the usage-policy drop above
       const entrypoint = sessionEntrypoint(sessionEntries)
       const owners = ctx.entrypointOwners ?? new Map()
-      const owned = inContainer
+      let owned = inContainer
         ? classifyContainerSession(DESKTOP_3P_CONTAINER_OWNER, ctx.isPluginConfigured)
         : classifyTranscriptEntrypoint(entrypoint, owners, clientName, ctx.isPluginDetached?.(pluginName) !== true)
+      // The live lanes record a Desktop session in the shared tree under this
+      // client whether or not Desktop is configured. Such a session is already
+      // being kept, so the import may fill what those lanes missed, from where
+      // they began and under the same client. Detaching either client stops it.
+      // @ref LLP 0657#rule [implements]: a session recorded live passes the entrypoint gate from its first live row on
+      if (!owned.import && !inContainer && owned.owner &&
+          !ctx.isPluginDetached?.(pluginName) && !ctx.isPluginDetached?.(owned.owner.plugin)) {
+        /** @type {number | undefined} */
+        let start
+        try {
+          start = await liveRecordingStart(sessionId)
+        } catch (err) {
+          lookupFailed = true
+          log.warn('claude.backfill.live_recording_lookup_failed', {
+            component: 'plugin.claude.backfill',
+            operation: 'entrypoint_gate',
+            session_id: sessionId,
+            status: 'error',
+            error_kind: 'live_recording_lookup_failed',
+            error: errMessage(err),
+          })
+        }
+        if (start !== undefined) {
+          for (const entry of taken) {
+            if (entry.timestampMs === undefined || entry.timestampMs < start) taken.delete(entry)
+          }
+          if (taken.size === 0) continue
+          sessionsGapFilled += 1
+          owned = { ...owned, import: true, clientName }
+        }
+      }
       if (!owned.import) {
         sessionsGated += 1
         log.info('claude.backfill.entrypoint_not_configured', {
@@ -618,7 +653,7 @@ async function* runClaudeBackfill(args) {
     // process, so a stamp there would hide the file until a restart.
     // @ref LLP 0359#file-fingerprints [constrained-by]: the map is deliberately
     // not durable, so stamping a file nothing wrote hides it until a restart
-    if (ctx.sweep && fingerprint && (ctx.itemsFailed ?? 0) === failedBefore) {
+    if (ctx.sweep && fingerprint && !lookupFailed && (ctx.itemsFailed ?? 0) === failedBefore) {
       sweepFingerprints.set(filePath, fingerprint)
     }
   }
@@ -636,6 +671,8 @@ async function* runClaudeBackfill(args) {
     // less than expected says why in its own summary line rather than
     // requiring a log trawl.
     sessions_gated: sessionsGated,
+    // Sessions of an unconfigured client let through because they are recorded live.
+    sessions_gap_filled: sessionsGapFilled,
     // Beside it, and for the same reason: what the live opt-out held back.
     sessions_ignored: sessionsIgnored,
     repo_probes: repoProbes,
