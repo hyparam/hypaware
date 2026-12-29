@@ -170,6 +170,7 @@ function editorMetadata(db, id, dbPath) {
     json_extract(value,'$.workspaceIdentifier.uri.path') AS cwd,
     json_type(value,'$.workspaceIdentifier.configPath.path')='text'
       AND json_extract(value,'$.workspaceIdentifier.configPath.path')<>'' AS workspace_file,
+    json_extract(value,'$.workspaceIdentifier.id')='empty-window' AS no_folder,
     json_extract(value,'$.conversationCheckpointLastUpdatedAt') AS checkpoint,
     json_extract(value,'$.lastUpdatedAt') AS updated,
     json_extract(value,'$.createdAt') AS created
@@ -181,9 +182,10 @@ function editorMetadata(db, id, dbPath) {
   const updatedAt = Number(row.checkpoint ?? row.updated ?? row.created)
   const chat = { cwd: row.cwd, updatedAt }
   // Each cause has its own code, so the log tells a new format from a session
-  // that was opened from a workspace file or without a folder.
+  // that was opened from a workspace file or with no folder open.
   if (row.version !== 18) throw new CursorReadError('native_editor_format', chat)
   if (row.cwd === null) {
+    if (row.no_folder && !row.workspace_file) throw new CursorReadError('native_no_folder_open', chat)
     // Nothing was said in it yet, so the missing folder is no loss.
     const empty = db.prepare("SELECT 1 FROM cursorDiskKV WHERE key=? AND json_extract(value,'$.conversationState')='~'").get('composerData:' + id)
     throw new CursorReadError(empty ? 'native_no_turns' : row.workspace_file ? 'native_workspace_file' : 'native_workspace_missing', chat)

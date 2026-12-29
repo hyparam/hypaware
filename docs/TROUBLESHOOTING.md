@@ -116,8 +116,9 @@ Two more lines are not about a single chat:
 If scheduled imports are switched off, run `hyp backfill cursor` to try again.
 
 Chats you chose not to record, chats without a turn, and chats in progress that
-changed within the last hour are not counted. With `--folder`, the import does
-not print these lines.
+changed within the last hour are not counted. Chats you had with no folder open
+in Cursor are not recorded, and not counted here either. For new chats, open a
+folder in Cursor first. With `--folder`, the import does not print these lines.
 
 ## Goose records nothing
 

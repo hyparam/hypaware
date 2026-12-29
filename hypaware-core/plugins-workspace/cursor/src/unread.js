@@ -2,6 +2,9 @@
 
 /** @import { CursorUnread } from '../../../../hypaware-core/plugins-workspace/cursor/src/types.js' */
 
+/** No chat a person misses: one without turns, and one held with no folder open, which is left out by design. */
+export const LEFT_OUT = new Set(['native_no_turns', 'native_no_folder_open'])
+
 /** @param {string} code */
 function reason(code) {
   if (code === 'native_in_progress') return 'stopped, or still running in Cursor'

@@ -149,8 +149,14 @@ export function createStartCursorSource(deps = {}) {
               // final status line reporting the same `error_kind` a corrupt
               // graph produces, and it must not re-arm the cleared queue.
               if (stopped) continue
+              const code = safeError(err).message
+              // Left out by design: another try cannot change it, and it is no trouble.
+              if (code === 'native_no_folder_open') {
+                ctx.log.info('cursor.recovery.left_out', { [Attr.OPERATION]: 'recovery.read', reason: code, status: 'skipped' })
+                continue
+              }
               recoveryCounts.native_failures++
-              lastError = safeError(err).message
+              lastError = code
               ctx.log.warn('cursor.recovery.incomplete', { [Attr.OPERATION]: 'recovery.read', error_kind: lastError, status: 'incomplete' })
               if (item.attempt < 2 && !pending.has(key) && pending.size < 64) pending.set(key, { ...item, attempt: item.attempt + 1 })
             } finally { if (claimed) activeRecoveries.delete(item.id) }
