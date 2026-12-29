@@ -295,6 +295,9 @@ not yours, so local markings and `.hypignore` never classify them either;
 `hyp session ignore` and export settings still apply.
 
 > **Caution:** **A session is classed by its own directory, not by what it reads.**
+> A Claude Code chat can change its folder: what it writes in a `sync` folder can
+> be recorded and synced, even if the chat began in an `ignore` or `local-only`
+> one.
 > Local SQL, search and the activity graph normally hide local-only rows from a
 > caller that can sync. A graph node or edge is judged by the folders it was
 > built from: it is hidden if any of them is `local-only` or ignored, and a
@@ -384,19 +387,18 @@ working directory with `hyp privacy ignore <dir>` instead. The Claude listener
 deletes ignored sessions' spooled bodies unread. Use `hyp session unignore` to
 resume and `hyp session status` to check the result.
 
-Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Goose, Crush, and Mastra Code
-exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/` and survive
-restarts. **Cursor exclusions are currently in memory only and must be
-reapplied after a recorder restart.** OpenClaw and Hermes do not support this
-session control; use directory markings or disable their capture integrations.
+Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Cursor, Goose, Crush, and
+Mastra Code exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/`
+and survive restarts. OpenClaw and Hermes do not support this session control;
+use directory markings or disable their capture integrations.
 
 Claude (including Desktop transcripts), Codex, OpenCode, Pi, Droid, Grok Build,
-Goose, Crush, and Mastra Code backfill honor saved exclusions, including manual
-imports in a separate process. Saving must succeed before a persistent recorder
-reports success. If its exclusion store is unreadable or corrupt, capture and
-transcript imports pause while AI requests still forward. Commands and source
-status report the error. Repair the saved state and restart HypAware before
-relying on capture again.
+Cursor, Goose, Crush, and Mastra Code backfill honor saved exclusions, including
+manual imports in a separate process. Saving must succeed before a persistent
+recorder reports success. If its exclusion store is unreadable or corrupt,
+capture and transcript imports pause while AI requests still forward. Commands
+and source status report the error. Repair the saved state and restart HypAware
+before relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
 exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its

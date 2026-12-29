@@ -980,9 +980,7 @@ later sets and HypAware's plugin sets on 1.x).
 From a separate terminal only a Codex chat resolves, through the one recent
 Codex session started in that folder. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
-and daemon restarts until you unignore it. The Cursor recorder is the
-exception: it advertises the control route but still holds its set in memory,
-so a restart clears Cursor's exclusions. A fork has a new session ID. A Claude
+and daemon restarts until you unignore it. A fork has a new session ID. A Claude
 fork of an ignored session is ignored automatically (see below); a Codex fork
 needs its own ignore. Supported routes include the gateway, Claude telemetry,
 OpenCode, Pi, Droid, and Cursor. Droid requires an explicitly verified native
