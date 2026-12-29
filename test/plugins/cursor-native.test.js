@@ -223,6 +223,46 @@ test('archive/current overlap does not duplicate tools, and unknown tool outcome
   } finally { await f.cleanup() }
 })
 
+test('a refused session names its cause: format, schema, workspace file or no folder', async () => {
+  const codes = async (f) => {
+    /** @type {string[]} */
+    const seen = []
+    assert.equal((await listCursorSessions({ ...f.opts, onError: (err) => seen.push(err.message) })).length, 0)
+    await assert.rejects(findCursorSession(f.session.id, f.cwd, f.opts), new RegExp(`^Error: ${seen[0]}$`))
+    return seen
+  }
+  const editor = await fixture('editor')
+  const cli = await fixture()
+  try {
+    const key = 'composerData:' + editor.session.id
+    const good = JSON.parse(String(editor.db.prepare('SELECT value FROM cursorDiskKV WHERE key=?').get(key)?.value))
+    const save = (change) => editor.db.prepare('UPDATE cursorDiskKV SET value=? WHERE key=?').run(JSON.stringify({ ...good, ...change }), key)
+    for (const [change, code] of /** @type {[object, string][]} */ ([
+      [{ _v: 19 }, 'native_editor_format'],
+      [{ _v: undefined }, 'native_editor_format'],
+      [{ _v: 19, workspaceIdentifier: { id: 'x' } }, 'native_editor_format'],
+      [{ workspaceIdentifier: { id: 'x', configPath: { path: '/work/app.code-workspace' } } }, 'native_workspace_file'],
+      [{ workspaceIdentifier: { id: 'x' } }, 'native_workspace_missing'],
+      [{ workspaceIdentifier: undefined }, 'native_workspace_missing'],
+      [{ workspaceIdentifier: { uri: { path: 'relative' } } }, 'native_metadata_shape'],
+      [{ workspaceIdentifier: { uri: { path: 7 } } }, 'native_metadata_shape'],
+    ])) {
+      save(change)
+      assert.deepEqual(await codes(editor), [code])
+    }
+    const file = path.join(path.dirname(cli.session.dbPath), 'meta.json')
+    for (const [meta, code] of /** @type {[object, string][]} */ ([
+      [{ schemaVersion: 2, cwd: cli.cwd }, 'native_cli_schema'],
+      [{ cwd: cli.cwd }, 'native_cli_schema'],
+      [{ schemaVersion: 1 }, 'native_workspace_missing'],
+      [{ schemaVersion: 1, cwd: 'relative' }, 'native_metadata_shape'],
+    ])) {
+      await fs.writeFile(file, JSON.stringify({ updatedAtMs: Date.now(), ...meta }))
+      assert.deepEqual(await codes(cli), [code])
+    }
+  } finally { await editor.cleanup(); await cli.cleanup() }
+})
+
 test('discovery isolates a broken editor store so valid CLI history still recovers', async () => {
   const f = await fixture()
   try {

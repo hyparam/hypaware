@@ -149,7 +149,9 @@ async function cliMetadata(dir, id) {
     const filename = path.join(dir, 'meta.json')
     if ((await stat(filename)).size > 16384) throw new CursorReadError('native_metadata_limit')
     const meta = JSON.parse(await readFile(filename, 'utf8'))
-    if (meta.schemaVersion !== 1 || typeof meta.cwd !== 'string' || !path.isAbsolute(meta.cwd)) throw new CursorReadError('native_metadata_shape')
+    if (meta.schemaVersion !== 1) throw new CursorReadError('native_cli_schema')
+    if (meta.cwd === undefined || meta.cwd === null) throw new CursorReadError('native_workspace_missing')
+    if (typeof meta.cwd !== 'string' || !path.isAbsolute(meta.cwd)) throw new CursorReadError('native_metadata_shape')
     const updatedAt = meta.updatedAtMs ?? meta.createdAtMs
     if (!Number.isFinite(updatedAt) || updatedAt <= 0) throw new CursorReadError('native_metadata_shape')
     return { id, cwd: meta.cwd, dbPath, frontend: 'cli', updatedAt }
@@ -160,6 +162,7 @@ async function cliMetadata(dir, id) {
 function editorMetadata(db, id, dbPath) {
   const row = db.prepare(`SELECT json_extract(value,'$._v') AS version,
     json_extract(value,'$.workspaceIdentifier.uri.path') AS cwd,
+    json_type(value,'$.workspaceIdentifier.configPath') AS workspace_file,
     json_extract(value,'$.conversationCheckpointLastUpdatedAt') AS checkpoint,
     json_extract(value,'$.lastUpdatedAt') AS updated,
     json_extract(value,'$.createdAt') AS created
@@ -168,7 +171,11 @@ function editorMetadata(db, id, dbPath) {
     if (db.prepare('SELECT 1 FROM cursorDiskKV WHERE key=?').get('composerData:' + id)) throw new CursorReadError('native_metadata_limit')
     return undefined
   }
-  if (row.version !== 18 || typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)) throw new CursorReadError('native_metadata_shape')
+  // Each cause has its own code, so the log tells a new format from a session
+  // that was opened from a workspace file or without a folder.
+  if (row.version !== 18) throw new CursorReadError('native_editor_format')
+  if (row.cwd === null) throw new CursorReadError(row.workspace_file ? 'native_workspace_file' : 'native_workspace_missing')
+  if (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)) throw new CursorReadError('native_metadata_shape')
   const updatedAt = Number(row.checkpoint ?? row.updated ?? row.created)
   if (!Number.isFinite(updatedAt) || updatedAt <= 0) throw new CursorReadError('native_metadata_shape')
   return { id, cwd: row.cwd, dbPath, frontend: 'editor', updatedAt }
