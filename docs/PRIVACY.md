@@ -444,6 +444,10 @@ hyp purge --all           # everything, wholesale
 
 It prompts on a TTY; pass `--yes` for non-interactive use.
 
+`--ignored` leaves the chats of a deleted folder whose `.hypignore` said
+`ignore`, unless another marking covers them. To delete those too, run
+`hyp purge <path>` with the folder's path.
+
 > **Caution:** A session purge is the only form that reaches beyond this host. It also
 > deletes that session's rows from every configured or signed-in remote and
 > every enrolled server, and keeps the session from being recorded again. The

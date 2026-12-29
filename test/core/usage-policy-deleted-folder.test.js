@@ -9,8 +9,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { readRowsFromTable } from '../../src/core/cache/iceberg/store.js'
 import { appendRowsToSourceTable } from '../../src/core/cache/partition.js'
-import { createQueryStorageService } from '../../src/core/cache/storage.js'
+import { createQueryStorageService, resolveIcebergDir } from '../../src/core/cache/storage.js'
 import { registerCoreCommands } from '../../src/core/cli/core_commands.js'
 import { defaultConfigPath } from '../../src/core/config/schema.js'
 import { runDaemon } from '../../src/core/daemon/runtime.js'
@@ -294,4 +295,50 @@ test('the daemon remembers the marker of a recorded folder at its start', async 
     await handle.done
   }
   assert.deepEqual(m.stored(), [{ dir, class: 'local-only', from: 'hypignore' }])
+})
+
+/** @param {ReturnType<typeof machine>} m */
+function chats(m) {
+  const cacheRoot = path.join(m.stateDir, 'cache')
+  return {
+    /** @param {Record<string, string>} folders the folder of each chat, by its id */
+    record: (folders) => appendRowsToSourceTable(cacheRoot, 'ai_gateway_messages', ['source=claude'], [
+      { name: 'session_id', type: 'STRING', nullable: false },
+      { name: 'cwd', type: 'STRING', nullable: true },
+      { name: 'part_id', type: 'STRING', nullable: false },
+    ], Object.entries(folders).map(([id, cwd]) => ({ session_id: id, cwd, part_id: id }))),
+    left: async () => (await readRowsFromTable(resolveIcebergDir(path.join(cacheRoot, 'datasets', 'ai_gateway_messages', 'source=claude')))).map((row) => row.session_id).sort(),
+  }
+}
+
+// @ref LLP 0655#purge [tests]: a purge deletes what it deleted before the class was remembered
+test('hyp purge --ignored leaves the chats of a deleted folder that was marked ignore', async () => {
+  const m = machine()
+  const gone = m.folder('gone', 'ignore')
+  const tree = m.folder('tree', 'ignore')
+  const inTree = m.folder('tree/private', 'local-only')
+  const { record, left } = chats(m)
+  await record({ gone, tree, inTree })
+  await m.start(gone, tree, inTree)
+  remove(gone)
+  remove(inTree)
+  assert.equal(m.classOf(gone), 'ignore')
+  assert.equal(m.classOf(inTree), 'local-only')
+  assert.equal((await m.run('purge', '--ignored', '--yes')).code, 0)
+  assert.deepEqual(await left(), ['gone'])
+  assert.equal((await m.run('purge', gone, '--yes')).code, 0)
+  assert.deepEqual(await left(), [])
+})
+
+test('hyp purge --ignored still takes the chats of a deleted folder that a person set to ignore', async () => {
+  const m = machine()
+  const marked = m.folder('marked', 'local-only')
+  const other = m.folder('other')
+  const { record, left } = chats(m)
+  await record({ marked, other })
+  await m.start(marked, other)
+  remove(marked)
+  await m.run('privacy set', marked, 'ignore')
+  assert.equal((await m.run('purge', '--ignored', '--yes')).code, 0)
+  assert.deepEqual(await left(), ['other'])
 })

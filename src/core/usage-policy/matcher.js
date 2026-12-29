@@ -141,6 +141,8 @@ const LOCAL_ONLY_LIST_VERSION_V2 = 2
  * @param {string} [deps.localOnlyListPath] absolute path of the machine-local
  *   `local-only` list (`localOnlyListPath(stateDir)`, LLP 0071); omitted =>
  *   the resolver behaves exactly as it did before the list existed
+ * @param {boolean} [deps.rememberedMarkers] false leaves out the remembered
+ *   markers of deleted folders (LLP 0655 #purge)
  * @param {(dir: string) => boolean} [deps.caseInsensitiveVolume] per-volume
  *   case-sensitivity verdict for an entry's directory; defaults to
  *   {@link createVolumeCaseProbe}, which is inert (constant `false`, no
@@ -156,6 +158,7 @@ export function createUsagePolicyResolver({
   now = Date.now,
   ttlMs = CACHE_TTL_MS,
   localOnlyListPath,
+  rememberedMarkers = true,
   caseInsensitiveVolume,
   logEvent,
 } = {}) {
@@ -289,7 +292,7 @@ export function createUsagePolicyResolver({
           ...(parsed.warn ? { warn: parsed.warn } : {}),
         }
       }
-      if (known !== undefined && !existsSync(dir)) {
+      if (rememberedMarkers && known !== undefined && !existsSync(dir)) {
         return { class: known, governedBy: /** @type {string} */ (localOnlyListPath), declared: known }
       }
       const parent = path.dirname(dir)

@@ -19,8 +19,13 @@ its having none.
 The remembered class stands where the file stood, in the resolver's walk up
 the parent folders. The nearest marker still wins, a person's `sync` for a
 folder further down does not open it, and the stricter of marker and list
-counts, as before (LLP 0070 #resolver). Recording, imports, export, query and
-`hyp purge --ignored` all ask the resolver and need no rule of their own.
+counts, as before (LLP 0070 #resolver). Recording, imports, export and query
+all ask the resolver and need no rule of their own.
+
+<a id="purge"></a>**`hyp purge --ignored` leaves the remembered classes out.** It
+deletes what it deleted before this decision. A purge cannot be taken back, and
+these are folders the person no longer sees. `hyp purge <path>` deletes their
+chats, and a class a person set with `hyp privacy set` counts as before.
 
 It is an entry in `local-only.json` with a tag:
 `{ "dir": "/x/project", "class": "local-only", "from": "hypignore" }`. An entry
@@ -60,6 +65,6 @@ to hold. The tag is all that tells the two kinds apart.
   that path included.
 - A marker taken out by hand still counts if the folder is deleted before the
   daemon's next start.
-- `hyp purge --ignored` on a deleted `ignore` folder takes every chat recorded
-  under that path, also those from a time without a marker.
+- Older chats of a deleted `ignore` folder stay on the machine until somebody
+  runs `hyp purge <path>`.
 - The list grows by one entry for each marked folder and is read as a whole.
