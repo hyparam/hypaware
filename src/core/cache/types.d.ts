@@ -36,10 +36,11 @@ export interface PartitionCursor {
 // A `hyp purge` target: what to delete from the local cache (LLP 0104).
 // `subtree` and `session` carry the raw target; `ignored` carries the shared
 // usage-policy resolver so the sweep classes each row's `cwd` at scan time;
-// `all` is wholesale.
+// `all` is wholesale. `nodeIds` names graph nodes that go with the session: the
+// caller has found that nothing else is linked to them.
 export type PurgeTarget =
   | { kind: 'subtree'; path: string }
-  | { kind: 'session'; id: string; org?: string }
+  | { kind: 'session'; id: string; org?: string; nodeIds?: ReadonlySet<string> }
   | { kind: 'ignored'; resolver: UsagePolicyResolver }
   | { kind: 'all' }
 
