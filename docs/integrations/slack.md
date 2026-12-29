@@ -10,17 +10,19 @@ sees them where it already talks, without everyone needing the email.
 ## What gets posted
 
 - **New reports.** One post for each report published to the organization,
-  including its first. A report kept private to the member who made it is
-  never posted. After the first report, the post also lists the titles of the
-  report's high-priority recommendations, or of one recommendation if none is
-  marked high priority.
+  including its first. A report kept private, to the member who made it or to
+  that member and the organization's admins, is never posted. After the first
+  report, the post also lists the titles of the report's high-priority
+  recommendations, or of one recommendation if none is marked high priority.
 - **New recommendations.** One post for each recommendation published to the
   organization on its own, outside a report. A recommendation inside a report
   gets no post of its own.
 - **Recommendation applied.** One post when someone marks a recommendation
   applied. The post's title carries the recommendation's ID, such as
-  `Recommendation hyprec-w9bc1wsqg5 marked applied in acme`. It doesn't say
-  who marked it. This one is Slack only: there's no email for it.
+  `Recommendation hyprec-w9bc1wsqg5 marked applied in acme`. When a report
+  published to the organization marks recommendations applied, one post for that
+  report says how many and gives the report's title, without their IDs. No post
+  says who marked them. These are Slack only: there's no email for them.
 
 Each post carries your organization's name, the report or recommendation
 title, a line or a short list, and a link to the dashboard. Posts never include
@@ -104,8 +106,9 @@ organization by default. If you don't see **Integrations** under
 **Configuration**, [contact us](https://hypaware.ai/contact).
 
 **A report was published and nothing posted.** Check that the report is
-public: a private report is never posted. Then check that **Slack** is on for
-**New reports** under **Org notifications**.
+public: a report marked **For you and your admins** or **Only you** is never
+posted. Then check that **Slack** is on for **New reports** under
+**Org notifications**.
 
 See also: [Notifications](../NOTIFICATIONS.md),
 [GitHub](github.md#link-github-to-your-organization), and the
