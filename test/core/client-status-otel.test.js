@@ -1,17 +1,10 @@
 // @ts-check
 
+import { makeBuf as buffer } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { projectClientStatus, renderClientStatusText } from '../../src/core/commands/status.js'
-
-function buffer() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 function report() {
   return /** @type {any} */ ({

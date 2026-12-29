@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { deriveRepoFromCwd } from './git_repo.js'
+import { deriveRepoFromCwd } from '../../../../src/core/backfill/git_repo.js'
 
 /**
  * @import {
@@ -118,7 +118,6 @@ export function parseTranscriptJsonl(jsonlText) {
  *   resolver?: UsagePolicyResolver,
  *   ignoredSessions?: Set<string>,
  *   deriveRepo?: (cwd: string | undefined) => Promise<{ git_remote?: string, repo_root?: string }>,
- *   repoCache?: Map<string, Promise<{ git_remote?: string, repo_root?: string }>>,
  * }} args
  * @returns {Promise<
  *   | { item: AiGatewayProjectedExchange, skipped?: undefined }
@@ -134,7 +133,6 @@ export async function projectAntigravityConversation(args) {
     resolver,
     ignoredSessions,
     deriveRepo = deriveRepoFromCwd,
-    repoCache,
   } = args
 
   const conversationId = summary.conversation_id
@@ -326,19 +324,7 @@ export async function projectAntigravityConversation(args) {
     return { skipped: 'empty' }
   }
 
-  let repo = {}
-  if (cwd) {
-    if (repoCache) {
-      let cached = repoCache.get(cwd)
-      if (!cached) {
-        cached = deriveRepo(cwd)
-        repoCache.set(cwd, cached)
-      }
-      repo = await cached
-    } else {
-      repo = await deriveRepo(cwd)
-    }
-  }
+  const repo = cwd ? await deriveRepo(cwd) : {}
 
   const parentThreadId = typeof summary.parent_conversation_id === 'string' && summary.parent_conversation_id.length > 0
     ? summary.parent_conversation_id

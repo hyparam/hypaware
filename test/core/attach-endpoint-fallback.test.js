@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,20 +19,6 @@ import { installFakeDaemonService } from '../helpers/daemon_service_fixture.js'
 // shape. The command must not leak the internal localEndpoint() error; it
 // probes the on-disk attach state and reports "already attached" as a no-op
 // success, or fails with a message pointing at the daemon / a pinned listen.
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * Build a CommandRunContext whose gateway capability is live but unbound

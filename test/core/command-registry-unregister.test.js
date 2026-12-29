@@ -8,6 +8,7 @@
  * @ref LLP 0264#verb [tests]: a claimed name is released on both surfaces so a server can displace the kernel twin
  */
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -114,20 +115,6 @@ async function renderHelp(registry, hypHome) {
   assert.equal(code, 0)
   assert.equal(stderr.text(), '')
   return stdout.text()
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {unknown} chunk */
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 test('unregister retracts a core verb command projected before the kernel booted', () => {

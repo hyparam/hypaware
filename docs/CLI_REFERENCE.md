@@ -1409,7 +1409,8 @@ hyp backfill [provider...] [--since <iso>] [--until <iso>] [--folder <path>] [--
 Scans selected providers, materializes records into live datasets, appends
 rows, and flushes the cache. Provider failures don't stop sibling providers.
 `--folder <path>` limits the import to sessions recorded in that folder or
-beneath it.
+beneath it. A Claude chat that changed its folder counts when a message that is
+still to be imported is in it, and is taken whole, each message by its own folder.
 `--dry-run` runs the same full scan and projection and writes no row, so it
 reports what an import would take at nearly the cost of one: only
 materialization, the row write, and the cache flush are skipped.
@@ -1764,6 +1765,16 @@ hyp privacy ignore [path]
 Writes a shareable `.hypignore` file in an existing directory at the explicit
 path. With no path, uses
 the repository root, or the current directory when outside a repository.
+
+The `.hypignore` this command writes at home stops recording and history
+imports for projects it governs. A closer `.hypignore` takes precedence. Check
+a project with `hyp privacy show <path>`.
+
+Before creating the file at home, even through a symlink, the command asks
+`[y/N]` if standard input is a terminal. Only `y` or `yes` confirms. With piped
+or redirected input it writes without asking and warns on standard error. To
+undo that write, run `hyp privacy unignore` from your home directory.
+
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
 and `hyp privacy show [path]` to report without writing. The receipt names
 `hyp purge --ignored` to delete what was already recorded in ignored
@@ -2389,7 +2400,7 @@ agent or CI job that queries and publishes as you. It holds two permissions
 until it expires or you revoke it: `read` (Query organization)
 reads your organization's recorded history, and `report-publish` (Publish and
 manage reports) publishes reports and recommendations, changes a
-recommendation's status, and deletes any report in your organization.
+recommendation's status, and deletes reports.
 `--label` names it, and `--expires-days` sets its lifetime; without it, the
 server's default applies. As with the CI token, only the token goes to
 standard output, and HypAware keeps no copy. At your own computer you don't

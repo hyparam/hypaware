@@ -282,7 +282,7 @@ test('mint help names the two permissions and tells a personal token from a serv
   registerCoreCommands(registry)
   const help = String(registry.get('remote mint')?.help).replace(/\s+/g, ' ')
   assert.match(help, /read \(query the org's recorded history\)/)
-  assert.match(help, /report-publish \(publish reports and recommendations, change a recommendation's status, and delete any report in the org\)/)
+  assert.match(help, /report-publish \(publish reports and recommendations, change a recommendation's status, and delete reports\)/)
   assert.match(help, /A personal token stops working when it expires\./)
   assert.match(help, /holds two permissions: read/)
   assert.match(help, /service token on the Service accounts page in HypAware instead: it belongs to a service account, lasts until revoked/)

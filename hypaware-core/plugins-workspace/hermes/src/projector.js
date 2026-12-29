@@ -3,7 +3,7 @@
 import os from 'node:os'
 import path from 'node:path'
 
-import { deriveRepoFromCwd } from './git_repo.js'
+import { deriveRepoFromCwd } from '../../../../src/core/backfill/git_repo.js'
 import { createUsagePolicyResolver } from '../../../../src/core/usage-policy/index.js'
 import { projectedExchangeItem } from '../../../../src/core/backfill/scan_util.js'
 import { isPlainObject, parseMaybeJson, stringValue } from 'hypaware/core/util'

@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -17,19 +18,6 @@ import { readKeptServiceToken } from '../../src/core/remote/service_token.js'
 
 const SECRET = `hsa_0123456789abcdef_${'A'.repeat(43)}`
 const URL = 'https://central.example'
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {unknown} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 async function makeHome() {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-join-svc-test-'))

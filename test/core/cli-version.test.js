@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,19 +12,6 @@ import { createKernelRuntime } from '../../src/core/runtime/activation.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../../package.json')
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 function makeDispatchOpts() {
   const registry = createCommandRegistry()

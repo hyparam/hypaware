@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { boundary, fingerprint, lines } from '../../droid/src/transcript.js'
 import { isPlainObject, stringValue } from '../../../../src/core/util/index.js'
-import { redactRemoteUserinfo } from '../../goose/src/git_repo.js'
+import { redactRemoteUserinfo } from '../../../../src/core/backfill/git_repo.js'
 import { createGrokFolder, grokExchange } from './projector.js'
 
 /** @import { GrokCursor, GrokPolicy, GrokSession, GrokWithheldStore } from '../../../../hypaware-core/plugins-workspace/grok/src/types.js' */

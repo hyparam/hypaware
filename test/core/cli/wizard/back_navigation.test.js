@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -33,15 +34,6 @@ import { buildPluginCatalog } from '../../../../src/core/plugin_catalog.js'
 // @ref LLP 0191#lane-loops [tests]:
 // @ref LLP 0191#re-entry-seeding [tests]:
 // @ref LLP 0191#join-not-undone [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /** @returns {Promise<PluginCatalog>} */
 async function realCatalog() {

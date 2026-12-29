@@ -12,6 +12,7 @@
 // `ctx.env.HYP_HOME` and `mkdir`s it in `activate()`, so a caller booting with
 // an injected HYP_HOME still created `~/.hyp/exports` in the real home.
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -30,15 +31,6 @@ async function exists(p) {
     return true
   } catch {
     return false
-  }
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
   }
 }
 

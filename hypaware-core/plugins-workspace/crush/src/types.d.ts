@@ -4,7 +4,8 @@
  * the poll runner state, and the backfill provider options.
  */
 
-import type { ColumnSpec, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
+import type { ProjectedSnapshot } from '../../../../src/core/backfill/types.js'
+import type { JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
 import type { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
 
 /** `CrushDbError.code`, also the `error_kind` the source reports (LLP 0573#status). */
@@ -186,11 +187,7 @@ export interface CrushBatchEntry {
   /** The entry to record once committed, null to drop it. */
   mark: CrushSessionWatermark | null
   /** Absent when the session's rows are unchanged (digest equal). */
-  snapshot?: {
-    rows: Record<string, unknown>[]
-    scope: { where: Record<string, string>, key: string }
-    columns: ColumnSpec[]
-  }
+  snapshot?: ProjectedSnapshot
 }
 
 /** The poll's state between ticks. */

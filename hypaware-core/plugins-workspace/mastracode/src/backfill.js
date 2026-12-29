@@ -28,7 +28,7 @@ import {
   projectedExchangeItem,
   resolveWindow,
 } from '../../../../src/core/backfill/scan_util.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { MastraDbError } from './errors.js'
 import { openMastraDb } from './mastra_db.js'
 import { MASTRACODE_CLIENT_NAME, mastracodeReconcileScope, mastracodeScopeId, projectMastracodeThread } from './projector.js'
@@ -165,17 +165,7 @@ async function* runMastracodeBackfill(ctx, opts, resolver) {
     : runner
       ? (runner.watermark ?? (runner.watermark = readMastraWatermark(runner.stateDir)))
       : readMastraWatermark(opts.stateDir)
-  /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-  const repoCache = new Map()
-  const deriveRepo = (/** @type {string | undefined} */ cwd) => {
-    const key = cwd ?? ''
-    let derived = repoCache.get(key)
-    if (!derived) {
-      derived = deriveRepoFromCwd(cwd)
-      repoCache.set(key, derived)
-    }
-    return derived
-  }
+  const deriveRepo = createRepoLookup()
   /** @type {MastraSkipCounts} */
   const skipped = {}
   let threadsSeen = 0

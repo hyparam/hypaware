@@ -7,6 +7,7 @@
 // partition. These pin that the line appears exactly when it should
 // (round-1 review finding 3).
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -29,15 +30,6 @@ const SESSION_COLUMNS = [
 const SESSION_DECLARATION = {
   source: { columns: ['source'] },
   iceberg: { fields: [{ column: 'session_id', transform: 'identity' }] },
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
 }
 
 /**

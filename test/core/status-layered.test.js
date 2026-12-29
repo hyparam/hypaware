@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -101,11 +102,6 @@ test('a joined host surfaces provenance and the dropped-local section', async ()
 // dropped-local section (collision *and* invalid-merge), and the JSON
 // `config_layers` block. Rendering off a collected report avoids booting
 // the kernel. @ref LLP 0031#status-provenance [tests]:
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
-}
 
 /** @param {string} hypHome */
 async function joinedHomeForRender(hypHome) {

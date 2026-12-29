@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -14,19 +15,6 @@ import { attachReportOutcome, runPickerFinale } from '../../src/core/cli/walkthr
 // adapter (LLP 0115#no-attach-on-join), so the lane must treat "no adapter
 // registered" as not applicable rather than reporting a failure that is not
 // real.
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** @param {string} prefix */
 async function tmpEnv(prefix) {

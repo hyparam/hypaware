@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -34,19 +35,6 @@ const COLUMNS = [
   { name: 'message_created_at', type: 'TIMESTAMP', nullable: false },
   { name: 'date', type: 'STRING', nullable: false },
 ]
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * @param {(ctx: { hypHome: string, cacheRoot: string, collect: (codexConfig: Record<string, unknown>) => Promise<{ report: any, text: string, json: any }> }) => Promise<void>} body

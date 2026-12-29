@@ -1,4 +1,4 @@
-import type { ColumnSpec } from '../../../../hypaware-plugin-kernel-types.js'
+import type { ProjectedSnapshot } from '../../../../src/core/backfill/types.js'
 
 /**
  * Row and watermark shapes for the `@hypaware/hermes` adapter's reader
@@ -142,7 +142,7 @@ export interface HermesBatchEntry {
   /** The mark of the view read; set in the watermark only once the batch committed it. */
   mark: HermesChangedSession
   /** The scoped snapshot still to reconcile; absent when the session needs no cache commit. */
-  snapshot?: { rows: Record<string, unknown>[]; scope: { where: Record<string, string>; key: string }; columns: ColumnSpec[] }
+  snapshot?: ProjectedSnapshot
 }
 
 /** Options accepted by `state_db.js`'s bounded SQLITE_BUSY retry. */

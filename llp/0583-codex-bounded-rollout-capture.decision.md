@@ -18,8 +18,9 @@ change the run result or transcript capture status.
 ## Bounded projection {#bounded-projection}
 
 Extend LLP 0429's rollout reader with sequential, bounded JSONL reads.
-One pass collects session metadata, first usable context fields, turn
-representation evidence (LLP 0567), and the last settlement position. A
+One pass collects session metadata, the first usable context directory, each
+change of model or sandbox with the line it holds from, turn representation
+evidence (LLP 0567), and the last settlement position. A
 second pass resolves usage onto record positions after representation,
 settlement, and window filtering. A third emits at most 128 messages or
 4 MiB of source records per batch, allowing one larger bounded record.
@@ -34,7 +35,7 @@ while reading. Session opt-outs and directory policy are checked before each
 batch is yielded.
 
 A line is limited to 16 MiB; metadata indexes to 100,000 entries and 8 MiB
-of turn identifiers. Exceeding a bound is an explicit retryable file failure,
+of turn identifiers and settings. Exceeding a bound is an explicit retryable file failure,
 never a silent skip. Legacy single-document JSON keeps a bounded 16 MiB
 fallback. Invalid/truncated JSONL records retain the existing tolerant policy.
 

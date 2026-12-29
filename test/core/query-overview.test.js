@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -34,15 +35,6 @@ import { AUTO_REFRESH_FAILURE_MESSAGE, REFRESH_FAILURE_REASON_PREFIX } from '../
 // a pure function of the rows, the runner is the ordinary query seam, and
 // `hyp query overview` reprints exactly what the wizard ended on.
 // @ref LLP 0135#first-look [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 const PROVIDER_ROWS = [
   { provider: 'anthropic', model: 'claude-opus-5', input_tokens: 15842, cached_tokens: 15842000, output_tokens: 158420 },

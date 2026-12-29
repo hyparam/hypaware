@@ -156,11 +156,17 @@ test('an outer span that names nothing does not inherit the inner span kind', as
   assert.equal(spanNamed(spans, 'probe.outer_silent').attributes.error_kind, 'unhandled_exception')
 })
 
-/**
- * `runRoot` carries its own copy of the catch, so the guarantee is only
- * half-pinned until a boot or top-level command span is driven through it
- * too.
- */
+test('a nested root starts a fresh trace and restores the outer span', async () => {
+  await withSpan('outer', {}, async outer => {
+    await runRoot('root', {}, async root => {
+      assert.equal(root.parentSpanContext, undefined)
+      assert.notEqual(root.spanContext().traceId, outer.spanContext().traceId)
+      await withSpan('child', {}, child => assert.equal(child.parentSpanContext?.spanId, root.spanContext().spanId))
+    })
+    await withSpan('sibling', {}, sibling => assert.equal(sibling.parentSpanContext?.spanId, outer.spanContext().spanId))
+  })
+})
+
 test('a root span keeps the kind its body named, and defaults when the body named none', async () => {
   const typed = await captureSpans(() => runRoot('command.run', { hyp_command: 'query', status: 'ok' }, async (span) => {
     span.setAttribute('error_kind', 'config_write_failed')

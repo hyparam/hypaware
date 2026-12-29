@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
@@ -21,15 +22,6 @@ import {
 // pre-amendment gate.
 // @ref LLP 0129#fork [tests]:
 // @ref LLP 0182#one-reconfigure [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /** @param {string} input */
 function ctxWithStdin(input) {
