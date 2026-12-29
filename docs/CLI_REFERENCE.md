@@ -1723,7 +1723,7 @@ hyp privacy set <path> sync|local-only|ignore
 Upserts an exact host-local path marking. It doesn't write a dotfile or
 delete rows. An `ignore` marking prints a line naming
 `hyp purge --ignored`, which deletes what was already recorded in
-every ignored folder.
+ignored folders, with [one exception](#hyp-purge) for deleted folders.
 
 ```sh
 hyp privacy set ./private-research local-only
@@ -1749,8 +1749,10 @@ hyp privacy list [--json]
 ```
 
 Lists host-local path and client policy plus the new-folder prompt
-preference. It can't globally enumerate `.hypignore` files; use
-`hyp privacy show PATH` for a specific path.
+preference. It also lists deleted folders that keep the class of their
+`.hypignore`, such as a clone or worktree you never marked yourself. It can't
+globally enumerate `.hypignore` files; use `hyp privacy show PATH` for a
+specific path.
 
 ```sh
 hyp privacy list --json
@@ -1778,7 +1780,7 @@ undo that write, run `hyp privacy unignore` from your home directory.
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
 and `hyp privacy show [path]` to report without writing. The receipt names
 `hyp purge --ignored` to delete what was already recorded in ignored
-folders.
+folders, with [one exception](#hyp-purge) for deleted folders.
 
 ```sh
 hyp privacy ignore ./customer-data
@@ -1867,6 +1869,10 @@ failed or that the files remain.
 
 The `<path>`, `--ignored`, and `--all` targets purge locally only. They never
 contact a sink or HypAware Cloud and can't retract exported copies.
+
+`--ignored` leaves the chats of a deleted folder whose `.hypignore` said
+`ignore`, unless another marking covers them. To delete those too, run
+`hyp purge <path>` with the folder's path.
 
 ```sh
 hyp purge --session SESSION_ID
