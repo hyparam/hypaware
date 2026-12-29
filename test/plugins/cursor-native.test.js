@@ -243,6 +243,9 @@ test('a refused session names its cause: format, schema, workspace file or no fo
       [{ _v: 19, workspaceIdentifier: { id: 'x' } }, 'native_editor_format'],
       [{ workspaceIdentifier: { id: 'x', configPath: { path: '/work/app.code-workspace' } } }, 'native_workspace_file'],
       [{ workspaceIdentifier: { id: 'x' } }, 'native_workspace_missing'],
+      // Only a path that is there counts as a workspace file.
+      ...[null, false, 0, '', {}, { path: null }, { path: '' }, { path: 7 }, { path: [] }, { path: {} }].map(configPath =>
+        [{ workspaceIdentifier: { id: 'x', configPath } }, 'native_workspace_missing']),
       [{ workspaceIdentifier: undefined }, 'native_workspace_missing'],
       [{ workspaceIdentifier: { uri: { path: 'relative' } } }, 'native_metadata_shape'],
       [{ workspaceIdentifier: { uri: { path: 7 } } }, 'native_metadata_shape'],

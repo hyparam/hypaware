@@ -162,7 +162,8 @@ async function cliMetadata(dir, id) {
 function editorMetadata(db, id, dbPath) {
   const row = db.prepare(`SELECT json_extract(value,'$._v') AS version,
     json_extract(value,'$.workspaceIdentifier.uri.path') AS cwd,
-    json_type(value,'$.workspaceIdentifier.configPath') AS workspace_file,
+    json_type(value,'$.workspaceIdentifier.configPath.path')='text'
+      AND json_extract(value,'$.workspaceIdentifier.configPath.path')<>'' AS workspace_file,
     json_extract(value,'$.conversationCheckpointLastUpdatedAt') AS checkpoint,
     json_extract(value,'$.lastUpdatedAt') AS updated,
     json_extract(value,'$.createdAt') AS created
