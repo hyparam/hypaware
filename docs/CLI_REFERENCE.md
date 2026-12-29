@@ -1749,8 +1749,10 @@ hyp privacy list [--json]
 ```
 
 Lists host-local path and client policy plus the new-folder prompt
-preference. It can't globally enumerate `.hypignore` files; use
-`hyp privacy show PATH` for a specific path.
+preference. It also lists deleted folders that keep the class of their
+`.hypignore`, such as a clone or worktree you never marked yourself. It can't
+globally enumerate `.hypignore` files; use `hyp privacy show PATH` for a
+specific path.
 
 ```sh
 hyp privacy list --json
