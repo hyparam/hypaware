@@ -246,6 +246,7 @@ test('a refused session names its cause: format, schema, workspace file or no fo
       [{ _v: 19, workspaceIdentifier: { id: 'x' } }, 'native_editor_format'],
       [{ workspaceIdentifier: { id: 'x', configPath: { path: '/work/app.code-workspace' } } }, 'native_workspace_file'],
       [{ workspaceIdentifier: { id: 'x' } }, 'native_workspace_missing'],
+      [{ workspaceIdentifier: { id: 'empty-window' } }, 'native_no_folder_open'],
       // Only a path that is there counts as a workspace file.
       ...[null, false, 0, '', {}, { path: null }, { path: '' }, { path: 7 }, { path: [] }, { path: {} }].map(configPath =>
         [{ workspaceIdentifier: { id: 'x', configPath } }, 'native_workspace_missing']),
@@ -373,6 +374,37 @@ test('empty editor chats without a folder count nowhere, however many there are'
     for await (const item of createCursorBackfillProvider({ ...f.opts, unread }).run(/** @type {any} */ ({ env: {}, sweep: true, log: { info() {}, warn() {} } }))) assert.equal('value' in item, false)
     assert.deepEqual(unread, { chats: 0, read: 0, listed: true })
     assert.deepEqual(unreadStatus(unread, undefined), { error: undefined })
+  } finally { await f.cleanup() }
+})
+
+test('chats held with no folder open count nowhere, and hide no other refusal', async () => {
+  const f = await fixture('editor')
+  try {
+    const good = JSON.parse(String(f.db.prepare('SELECT value FROM cursorDiskKV WHERE key=?').get('composerData:' + f.session.id)?.value))
+    f.db.exec('DELETE FROM composerHeaders')
+    const add = (workspaceIdentifier) => {
+      const id = randomUUID()
+      f.db.prepare('INSERT INTO composerHeaders VALUES(?,?)').run(id, Date.now())
+      f.db.prepare('INSERT INTO cursorDiskKV VALUES(?,?)').run('composerData:' + id, JSON.stringify({ ...good, workspaceIdentifier }))
+    }
+    const unread = { chats: 0, read: 0, listed: true }
+    const run = async (ctx) => {
+      const lines = []
+      for await (const item of createCursorBackfillProvider({ ...f.opts, unread }).run(/** @type {any} */ ({ env: {}, log: { info() {}, warn() {} }, ...ctx }))) {
+        assert.equal('value' in item, false)
+        if (item.type === 'event' && item.event === 'import_incomplete') lines.push(item.attributes?.lines)
+      }
+      return lines
+    }
+    for (let i = 0; i < 8; i++) add({ id: 'empty-window' })
+    await run({ sweep: true })
+    assert.deepEqual(unread, { chats: 0, read: 0, listed: true })
+    assert.deepEqual(unreadStatus(unread, undefined), { error: undefined })
+    assert.deepEqual(await run({ dryRun: true }), [])
+    add({ id: 'x' })
+    await run({ sweep: true })
+    assert.deepEqual(unread, { chats: 1, read: 0, listed: true })
+    assert.deepEqual(await run({ dryRun: true }), [['1 chat could not be read whole. HypAware tries it again by itself:', '  1  Cursor saved no folder for it (native_workspace_missing)']])
   } finally { await f.cleanup() }
 })
 

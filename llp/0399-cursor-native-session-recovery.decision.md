@@ -114,8 +114,9 @@ limit was not reached. An import limited to one folder says none of this,
 because a refused session may have no folder. A refused session is dated
 by its last activity and counts from the start of the import window on, also
 past its end, because it can hold older messages. Not counted: ignored
-sessions, those without turns, and those in progress that changed within the
-last hour. When no session at all could be read, and there are at least three,
+sessions, those held with no folder open, which no folder rule can be asked for,
+those without turns, and those in progress that changed within the last hour.
+When no session at all could be read, and there are at least three,
 the source reports it as its error, because that is what an unknown new format
 looks like. That also holds when a store did not open, which a scheduled run
 only logs.

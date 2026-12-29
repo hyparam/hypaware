@@ -6,7 +6,7 @@ import { readBackfillPolicy } from '../../../../src/core/config/backfill_policy.
 import { refreshSessionIgnores, sessionIgnoreLoadError } from '../../../../src/core/control/session_ignore_store.js'
 import { AI_GATEWAY_MESSAGES_DATASET, projectedExchangeItem, resolveWindow } from '../../../../src/core/backfill/scan_util.js'
 import { listCursorSessions, safeError } from './native.js'
-import { unreadLines } from './unread.js'
+import { LEFT_OUT, unreadLines } from './unread.js'
 import { createCursorDecoder } from './native_decoder.js'
 
 /** @import { BackfillContribution, AiGatewayProjectedExchange, JsonObject } from '../../../../hypaware-plugin-kernel-types.js' */
@@ -106,7 +106,7 @@ export function createCursorBackfillProvider(opts = {}) {
         let read = 0
         const sessions = await listCursorSessions({ ...opts, env: opts.env ?? ctx.env, onError: (err, chat) => {
           if (!chat) storeErrors.add(safeError(err).message)
-          else if (safeError(err).message !== 'native_no_turns' && chat.updatedAt >= (window.sinceMs ?? 0) && admission.mentions(chat)) unread.set(chat.id, safeError(err).message)
+          else if (!LEFT_OUT.has(safeError(err).message) && chat.updatedAt >= (window.sinceMs ?? 0) && admission.mentions(chat)) unread.set(chat.id, safeError(err).message)
           selectionErrors.add(safeError(err).message)
           ctx.log.warn('cursor.recovery.incomplete', { component: 'plugin.cursor', operation: 'recovery.select', status: 'incomplete', error_kind: safeError(err).message })
         } }, window)
@@ -157,10 +157,9 @@ export function createCursorBackfillProvider(opts = {}) {
             ctx.log.info('cursor.recovery.read', { component: 'plugin.cursor', operation: 'recovery.read', frontend: session.frontend, turns: snapshot.exchanges.length, status: 'ok' })
           } catch (err) {
             const code = safeError(err).message
-            // Nothing is missing from a chat without turns, and one that changed
-            // within the hour is most likely still running.
+            // One that changed within the hour is most likely still running.
             const running = code === 'native_in_progress' && Date.now() - session.updatedAt < 3600000
-            if (code !== 'native_no_turns' && !running) unread.set(session.id, code)
+            if (!LEFT_OUT.has(code) && !running) unread.set(session.id, code)
             ctx.log.warn('cursor.recovery.incomplete', { component: 'plugin.cursor', operation: 'recovery.read', status: 'incomplete', error_kind: safeError(err).message })
             yield { type: 'event', event: 'cursor.recovery.incomplete', attributes: { error_kind: safeError(err).message } }
           } finally { activeRecoveries.delete(session.id) }
