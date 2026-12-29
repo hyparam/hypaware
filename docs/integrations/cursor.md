@@ -39,7 +39,7 @@ hyp backfill cursor
 ```
 
 HypAware reads a Cursor chat whole or not at all. When chats could not be read
-whole, both commands end with their number and one line for each reason. See
+whole, both commands end with their number and the reasons. See
 [Cursor chats are missing](../TROUBLESHOOTING.md#cursor-chats-are-missing).
 
 ## Cursor Cloud agents (beta)

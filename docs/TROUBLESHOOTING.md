@@ -88,9 +88,10 @@ that root using [direct recovery](integrations/ollama.md#stop-and-resume-ollama-
 
 HypAware reads a Cursor chat whole or not at all. When the last scheduled import
 could not read some chats, `hyp status` says how many it read whole and how many
-it did not, if it read at least one and could list all chats. It says
-`none of <N> chats could be read whole, so prompts and replies are missing` when
-it could read none and at least three were refused. To see the reasons:
+it did not, if it read at least one and could list all chats. When it could read
+none and at least three were refused, it says
+`none of <N> chats could be read whole, so prompts and replies are missing`,
+unless it shows another error of the Cursor source. To see the reasons:
 
 ```sh
 hyp backfill cursor --dry-run
@@ -98,7 +99,7 @@ hyp backfill cursor --dry-run
 
 | Reason | What to do |
 | --- | --- |
-| `stopped, or still running in Cursor` | HypAware reads the chat once Cursor has saved it as completed. |
+| `stopped, or still running in Cursor` | HypAware tries again with each scheduled import, for chats within the days that import looks back. A stopped chat may stay that way. |
 | `Cursor saved no folder for it` | HypAware cannot tell which folder the chat belongs to. For new chats, open a folder in Cursor first. |
 | `opened from a workspace file, so its folder is not known` | For new chats, open the folder itself in Cursor, not the workspace file. |
 | `saved in a form this version of HypAware does not know` | Cursor may have changed its format. Upgrade HypAware. |
