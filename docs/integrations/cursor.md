@@ -38,6 +38,10 @@ hyp backfill cursor --dry-run
 hyp backfill cursor
 ```
 
+HypAware reads a Cursor chat whole or not at all. When chats could not be read
+whole, both commands end with their number and one line for each reason. See
+[Cursor chats are missing](../TROUBLESHOOTING.md#cursor-chats-are-missing).
+
 ## Cursor Cloud agents (beta)
 
 The Cloud collector runs inside a Cursor-managed Linux VM. It records the
