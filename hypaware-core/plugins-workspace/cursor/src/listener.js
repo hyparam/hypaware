@@ -17,18 +17,19 @@ import { cursorCwd, projectCursorHook } from './projector.js'
 import { findCursorSession, safeError, CursorReadError } from './native.js'
 import { createCursorDecoder } from './native_decoder.js'
 import { cursorAdmission } from './recovery.js'
+import { unreadStatus } from './unread.js'
 import { CURSOR_CLOUD_EVENTS, projectCursorCloudHook, redactCursorCloud, startCursorCloudRecovery } from './cloud.js'
 import { cursorCloudConnectionCurrent } from './cloud-state.js'
 
 /** @import { CursorReadOptions } from '../../../../hypaware-core/plugins-workspace/cursor/src/types.js' */
-/** @import { CursorCloudSource } from '../../../../hypaware-core/plugins-workspace/cursor/src/types.js' */
+/** @import { CursorCloudSource, CursorUnread } from '../../../../hypaware-core/plugins-workspace/cursor/src/types.js' */
 
 /** @import { PluginActivationContext, StartedSource, AiGatewayProjectedExchange } from '../../../../hypaware-plugin-kernel-types.js' */
 
 const MAX_BYTES = 1024 * 1024
 const MAX_REQUESTS = 4
 
-/** @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string>, readOptions?: CursorReadOptions, recoveryDelayMs?: number, decoderIdleMs?: number, activeRecoveries?: Set<string>, cloud?: CursorCloudSource }} deps */
+/** @param {{ localOnlyListPath?: string, ignoredSessions?: Set<string>, readOptions?: CursorReadOptions, recoveryDelayMs?: number, decoderIdleMs?: number, activeRecoveries?: Set<string>, unread?: CursorUnread, cloud?: CursorCloudSource }} deps */
 export function createStartCursorSource(deps = {}) {
   /** @param {PluginActivationContext} ctx @returns {Promise<StartedSource>} */
   return async (ctx) => {
@@ -376,9 +377,10 @@ export function createStartCursorSource(deps = {}) {
     return {
       async status() {
         const recovery = cloudRecovery?.status()
+        const { summary, error } = unreadStatus(deps.unread, lastError)
         return {
-          state: recovery?.cloud_state === 'degraded' ? 'degraded' : 'ready', rowsWritten: counts.rows_written + (recovery?.api_rows_written ?? 0), lastError: sessionIgnoreLoadError(ignoredSessions) ?? recovery?.cloud_error ?? lastError,
-          details: { ...counts, ...recoveryCounts, pending_recovery: pending.size, listen_host: bound.host, listen_port: bound.port, control_routes: [SESSION_IGNORE_ROUTE],
+          state: recovery?.cloud_state === 'degraded' ? 'degraded' : 'ready', rowsWritten: counts.rows_written + (recovery?.api_rows_written ?? 0), lastError: sessionIgnoreLoadError(ignoredSessions) ?? recovery?.cloud_error ?? error,
+          details: { ...(summary ? { summary_line: summary } : {}), ...counts, ...recoveryCounts, pending_recovery: pending.size, listen_host: bound.host, listen_port: bound.port, control_routes: [SESSION_IGNORE_ROUTE],
             active_requests: active, last_event_at: lastEventAt ?? null,
             coverage: 'native_sessions_and_file_observations', frontend: 'native_store', usage_supported: true,
             history_recovery: 'native_store', response_identity: 'native_turn_step',

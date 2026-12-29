@@ -72,4 +72,6 @@ export interface BackfillProviderResult {
    * length: why an ok run with nothing scanned could not import at all.
    */
   note?: string
+  /** The lines of the first `import_incomplete` event: what an ok run could not read. */
+  incomplete?: string[]
 }

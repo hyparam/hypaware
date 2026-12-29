@@ -41,11 +41,13 @@ export async function activate(ctx) {
   const localPolicyPath = localOnlyListPath(readObservabilityEnv(ctx.env).stateDir)
   const ignoredSessions = new SessionIgnoreSet(readObservabilityEnv(ctx.env).stateDir, ctx.log)
   const activeRecoveries = new Set()
+  // Written by the scheduled sweep, read by the source's status.
+  const unread = { chats: 0, read: 0, listed: true }
   const cloudConfigured = await fs.lstat(cursorCloudConnectionPath(ctx.paths.stateDir)).then(() => true, error => {
     if (error.code === 'ENOENT') return false
     throw error
   })
-  if (!cloudConfigured) ctx.backfills.register(createCursorBackfillProvider({ env: ctx.env, localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries, config: ctx.config }))
+  if (!cloudConfigured) ctx.backfills.register(createCursorBackfillProvider({ env: ctx.env, localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries, unread, config: ctx.config }))
   ctx.sources.register({
     name: CLIENT_NAME,
     plugin: PLUGIN_NAME,
@@ -54,7 +56,7 @@ export async function activate(ctx) {
     async start(sourceCtx) {
       const connection = cloudConfigured ? await readCursorCloudConnection(ctx.paths.stateDir) : undefined
       if (cloudConfigured && !connection) throw new CursorCloudError('cloud_disconnected')
-      return createStartCursorSource({ localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries,
+      return createStartCursorSource({ localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries, unread,
         ...(connection ? { cloud: { connection, stateDir: ctx.paths.stateDir } } : {}),
       })(sourceCtx)
     },

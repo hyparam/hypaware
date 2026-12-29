@@ -18,8 +18,24 @@ export interface CursorMessage extends AiGatewayProjectedMessage {
   attributes?: { cursor: { generation_id: string, identity_source: string } }
 }
 
+/** A refused chat, with what its record still says. `updatedAt` is NaN when nothing dates it. */
+export interface CursorRefusedChat {
+  id: string
+  cwd?: unknown
+  updatedAt: number
+}
+
+/** What the last scheduled run could not read whole. Held in memory only. */
+export interface CursorUnread {
+  chats: number
+  read: number
+  /** False when a store did not open or the limit was reached, so chats are missing in both numbers. */
+  listed: boolean
+}
+
 export interface CursorReadOptions {
-  onError?: (error: Error) => void
+  /** Without a chat, the store itself could not be listed. */
+  onError?: (error: Error, chat?: CursorRefusedChat) => void
   env?: NodeJS.ProcessEnv
   homeDir?: string
   platform?: NodeJS.Platform
