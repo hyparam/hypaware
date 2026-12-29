@@ -17,7 +17,7 @@ import {
   resolveAntigravityAppDataDir,
 } from './config.js'
 import { withIsUserInput } from '../../ai-gateway/src/is_user_input.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { projectAntigravityConversation } from './projector.js'
 import { listAntigravityConversations, statConversationTranscript } from './summaries_db.js'
 import { loadWatermarkState, saveWatermarkState } from './watermark.js'
@@ -63,7 +63,6 @@ const DEFAULT_VARIANT = /** @type {AntigravityVariantOptions} */ ({
  */
 export async function startAntigravitySource(ctx, opts = {}) {
   const variant = { ...DEFAULT_VARIANT, ...(opts.variant ?? {}) }
-  const deriveRepo = opts.deriveRepo ?? deriveRepoFromCwd
   const setIntervalFn = opts.setIntervalFn ?? setInterval
   const clearIntervalFn = opts.clearIntervalFn ?? clearInterval
 
@@ -130,8 +129,7 @@ export async function startAntigravitySource(ctx, opts = {}) {
       const tickDevRunId = randomUUID()
       /** @type {AntigravityWatermarkState} */
       const nextWatermarks = {}
-      /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-      const repoCache = new Map()
+      const deriveRepo = createRepoLookup(opts.deriveRepo)
       let watermarksChanged = false
 
       for (const summary of listed.summaries) {
@@ -163,7 +161,6 @@ export async function startAntigravitySource(ctx, opts = {}) {
           resolver,
           ignoredSessions,
           deriveRepo,
-          repoCache,
         })
 
         // Materialize as each conversation projects, so a first tick over a

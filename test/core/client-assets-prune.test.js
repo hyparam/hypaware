@@ -8,6 +8,7 @@
 // org-driven half (a reconciler attach pass) instead, because only a boot has
 // plugins that can fail to activate.
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -1501,17 +1502,3 @@ test('a scoped run leaves a shared dest another client still contributes', async
   assert.equal(await exists(dest), false, 'retired everywhere is still removed')
   assert.match(fourth.stdout, /removed retired skill 'hypaware-privacy'/)
 })
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}

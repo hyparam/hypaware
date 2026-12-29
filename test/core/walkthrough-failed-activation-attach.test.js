@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -135,15 +136,6 @@ async function bootFixtures(label) {
   })
   attachCalls().length = 0
   return { home, hypHome, configPath, boot }
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
 }
 
 /**

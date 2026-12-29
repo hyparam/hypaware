@@ -432,6 +432,8 @@ async function runProvider(args) {
               await progress.file(yielded.attributes)
               continue
             }
+            // A provider counts over all folders, so its lines would not be of this one.
+            if (folder !== undefined && yielded.event === 'import_incomplete') continue
             handleEvent({ provider: provider.name, devRunId, event: yielded, log, result })
             continue
           }
@@ -936,6 +938,9 @@ function handleEvent(args) {
   if (event.event === 'import_unavailable' && typeof event.attributes?.note === 'string') {
     result.note ??= event.attributes.note.slice(0, MAX_NOTE_LENGTH)
   }
+  if (event.event === 'import_incomplete' && Array.isArray(event.attributes?.lines)) {
+    result.incomplete ??= event.attributes.lines.slice(0, 20).map((line) => String(line).slice(0, MAX_NOTE_LENGTH))
+  }
   log.info(`backfill.event.${event.event}`, {
     [Attr.COMPONENT]: 'backfill',
     [Attr.DEV_RUN_ID]: devRunId,
@@ -1369,6 +1374,7 @@ function renderRunResults(args) {
             rows_skipped: r.rows_skipped,
             ...(r.error ? { error: r.error } : {}),
             ...(r.note ? { note: r.note } : {}),
+            ...(r.incomplete ? { incomplete: r.incomplete } : {}),
           })),
         },
         null,
@@ -1383,6 +1389,7 @@ function renderRunResults(args) {
     stdout.write(`    items_seen=${r.items_seen}  sessions=${r.sessions_seen}  rows_written=${r.rows_written}  rows_skipped=${r.rows_skipped}\n`)
     if (r.error) stdout.write(`    error: ${r.error}\n`)
     if (r.note) stdout.write(`    note: ${r.note}\n`)
+    for (const line of r.incomplete ?? []) stdout.write(`    ${line}\n`)
   }
 }
 

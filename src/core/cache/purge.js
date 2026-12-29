@@ -32,7 +32,8 @@ import { Attr, getLogger } from '../observability/index.js'
  *    purge may remove any data, `local-only` and synced included.
  *  - `{ kind: 'session', id }`, one session's rows. `session_id` is the
  *    partition key (LLP 0030); the predicate still scans every partition
- *    because the on-disk cache is partitioned by source, not session.
+ *    because the on-disk cache is partitioned by source, not session. With
+ *    `nodeIds`, the graph nodes of those ids go in the same pass.
  *  - `{ kind: 'ignored', resolver }`, every row whose `cwd` currently
  *    resolves to `ignore` from either source (dotfile or machine-local entry,
  *    LLP 0103), the review skill's bulk step.
@@ -296,7 +297,8 @@ function buildPredicate(target, purgedCwds, retainedAliases, deps) {
       return {
         columns: ['session_id', 'cwd', 'org', 'node_id', 'src_id', 'dst_id'],
         predicate: (row) => {
-          if (row.session_id !== target.id && row.node_id !== nodeId && row.src_id !== nodeId && row.dst_id !== nodeId) return false
+          if (row.session_id !== target.id && row.node_id !== nodeId && row.src_id !== nodeId && row.dst_id !== nodeId
+            && !target.nodeIds?.has(/** @type {string} */ (row.node_id))) return false
           if (target.org !== undefined && (row.org ?? '') !== target.org) return false
           noteCwd(row)
           return true

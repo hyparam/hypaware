@@ -502,6 +502,34 @@ test('runBackfill prints the note in both its human and JSON output', async () =
   assert.equal('note' in byName.tester, false, 'a provider that yielded no note gets no key')
 })
 
+test('runBackfill prints what an import could not read, first event only, in its human and JSON output', async () => {
+  /** @param {CommandRunContext} ctx */
+  const register = (ctx) => ctx.backfills.register({
+    name: 'partial', plugin: '@test/plugin', datasets: ['ds'],
+    async *run() {
+      yield { type: 'event', event: 'import_incomplete', attributes: { lines: ['2 chats:', '2  reason'] } }
+      yield { type: 'event', event: 'import_incomplete', attributes: { lines: ['later'] } }
+    },
+  })
+  const human = makeCtx()
+  register(human.ctx)
+  assert.equal(await runBackfill(['partial'], human.ctx), 0)
+  assert.match(human.out.join(''), /partial {2}\[ok\]\n.*\n {4}2 chats:\n {4}2 {2}reason\n$/)
+
+  // The provider counts over all folders, so an import of one folder leaves it out.
+  const scoped = makeCtx()
+  register(scoped.ctx)
+  assert.equal(await runBackfill(['partial', '--folder', '/work'], scoped.ctx), 0)
+  assert.doesNotMatch(scoped.out.join(''), /chats|reason/)
+
+  const json = makeCtx()
+  register(json.ctx)
+  assert.equal(await runBackfill(['partial', 'tester', '--json'], json.ctx), 0)
+  const [partial, tester] = JSON.parse(json.out.join('')).providers
+  assert.deepEqual(partial.incomplete, ['2 chats:', '2  reason'])
+  assert.equal('incomplete' in tester, false)
+})
+
 test('runBackfillProvider reports a failed result for an unknown provider', async () => {
   const { ctx, appended } = makeCtx()
   const result = await runBackfillProvider({ ctx, provider: 'ghost', dryRun: false })

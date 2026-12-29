@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -13,19 +14,6 @@ import { readClientSyncEntries } from '../../src/core/usage-policy/client_sync.j
 /** @param {string} hypHome */
 function seedPathFor(hypHome) {
   return centralSeedPath(path.join(hypHome, 'hypaware'))
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 /** @param {string} [stdinText] */

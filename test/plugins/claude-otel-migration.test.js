@@ -13,6 +13,7 @@
  * @ref LLP 0262#migration [tests]: one command migrates a proxy-attached machine, and the CA purge is offered, never forced
  */
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
@@ -161,19 +162,6 @@ async function seedProxyAttach(r) {
     caCertPath: ca.certPath,
   })
   return ca
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {unknown} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 test('processor attach writes an executable CLI hook and respects explicit binary overrides', async (t) => {

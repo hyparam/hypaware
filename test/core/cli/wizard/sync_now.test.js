@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough, Writable } from 'node:stream'
@@ -19,19 +20,6 @@ import {
 // first-sync review window, and hands the user a real `hyp sync` rather than a
 // sentence naming it. What it must never do is release anything itself, or
 // claim a sync happened that did not.
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** A deadline far enough out that no clock skew makes it stale. */
 const DEADLINE = Date.now() + 6 * 60 * 60_000

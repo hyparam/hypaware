@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -14,15 +15,6 @@ import { gascityInitPreset } from '../../hypaware-core/plugins-workspace/gascity
 
 // `init` writes the user-owned local layer; the overwrite guard is the
 // non-destructive half of #111. @ref LLP 0031#local-layer-writers [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 async function makeHome() {
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-init-guard-'))

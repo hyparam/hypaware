@@ -215,33 +215,6 @@ export async function readFirstSyncRelease({ stateDir }) {
 }
 
 /**
- * Remove the hold marker, ending the review window before its deadline.
- *
- * The deadline is a promise about the *latest* moment the first sync can
- * happen, not the earliest: a user who has finished reviewing (or who never
- * wanted the wait) can end the window by running `hyp sync` and confirming
- * an explicit prompt. That confirmation is the consent
- * [LLP 0069](../../../llp/0069-local-only-dir-selection.spec.md) R6 protects;
- * what R6 forbids is a *silent* first forward, which nothing here can cause.
- *
- * Legacy removal primitive. Confirmed and organization releases use
- * releaseFirstSyncHold so local evidence survives. Other callers can discard
- * a marker without creating a claim about consent.
- *
- * @ref LLP 0101#no-release [implements]: the confirmed `hyp sync` is the one user path that ends the window early
- * @param {{ stateDir: string, fs?: typeof fsp }} opts
- * @returns {Promise<boolean>} true when a marker was removed, false when none was present
- */
-export async function clearFirstSyncHold({ stateDir, fs = fsp }) {
-  try {
-    await fs.unlink(firstSyncHoldMarkerPath(stateDir))
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
  * Read the live first-sync hold deadline, or `null` when no hold applies.
  * Never throws.
  *

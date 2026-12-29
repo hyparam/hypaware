@@ -22,6 +22,7 @@
  * Asserted on captured spans, because prose about telemetry proves nothing.
  */
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -31,15 +32,6 @@ import { runQueryRefresh } from '../../src/core/commands/query.js'
 
 const FLUSH_ERROR =
   'cache-iceberg: partition field "session_id" is new - adding a partition field is spec evolution and requires an explicit migration'
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * A refresh ctx over two datasets, `alpha` then `beta`. Each hook can be

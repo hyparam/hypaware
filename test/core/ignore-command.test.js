@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,20 +20,6 @@ import { createCommandRegistry } from '../../src/core/registry/commands.js'
 // capture (LLP 0049 #cli). The tests run the real command bodies against a
 // real temp tree, so idempotency and `--check` reporting are exercised
 // end-to-end through the same registry the dispatcher uses.
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** @param {string} name */
 function getCommand(name) {

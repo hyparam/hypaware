@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -18,15 +19,6 @@ import { WIZARD_STEP_LABELS, wizardItinerary } from '../../../../src/core/cli/wi
 // from being a silent one.
 // @ref LLP 0201#gate [tests]:
 // @ref LLP 0201#narrate [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 async function makeHome() {
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-express-'))

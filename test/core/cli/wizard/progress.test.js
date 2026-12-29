@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -18,15 +19,6 @@ import { render } from '../../../../src/core/cli/tui/render.js'
 // the fork itself never carries a counter because the pathway that fixes the
 // total is exactly what the fork is asking for.
 // @ref LLP 0135#progress [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 async function tmpHome() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-wizard-progress-'))

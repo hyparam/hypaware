@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -12,15 +13,6 @@ import { runConfigurePhase } from '../../../../src/core/cli/wizard/configure.js'
 // and the phase continues with the rest.
 // @ref LLP 0131#drop-on-failure [tests]:
 // @ref LLP 0131#attended-only [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * A fake `ctx.commands.run` recording every invocation. `plan` maps a

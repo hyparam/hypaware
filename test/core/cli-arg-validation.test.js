@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -49,20 +50,6 @@ const UNKNOWN_SHORT_FLAG = '-Z'
  */
 const SHORT_FLAG_LENIENT = new Set(['sql', 'grep'])
 const HYP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hyp-arg-validation-'))
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 function visibleCoreCommands() {
   const registry = createCommandRegistry()
