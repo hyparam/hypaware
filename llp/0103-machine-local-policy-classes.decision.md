@@ -6,6 +6,7 @@
 **Author:** Phil / Claude
 **Date:** 2026-07-13
 **Related:** LLP 0049, LLP 0050, LLP 0069, LLP 0071, LLP 0100, LLP 0106
+**Extended-by:** LLP 0655 (an entry can hold the class a deleted folder's `.hypignore` gave it)
 
 > The machine-local list ([LLP 0071](./0071-machine-local-exclusion-list.decision.md))
 > stops being local-only-only: each entry names a **class**, `ignore` |

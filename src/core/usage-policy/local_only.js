@@ -1,9 +1,11 @@
 // @ts-check
 
+import { existsSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
 import { compareStrings } from '../util/compare_strings.js'
+import { withFileLock } from '../util/file_lock.js'
 import { atomicWriteJson, readFileIfExists } from '../util/fs_atomic.js'
 import { usagePolicyPath } from '../runtime/paths.js'
 
@@ -63,17 +65,23 @@ export function localOnlyListPath(stateDir) {
  * Normalize a raw entry list into the canonical on-disk form: absolute dirs
  * (`path.resolve`), one entry per `dir` (a later duplicate wins over an
  * earlier one, so callers can express "upsert" as append + normalize), sorted
- * by `dir`.
+ * by `dir`. A remembered marker is kept apart from a person's own entry for
+ * the same folder, so neither replaces the other.
  *
- * @param {readonly { dir: string, class: UsageClass }[]} entries
+ * @param {readonly LocalOnlyEntry[]} entries
  * @returns {LocalOnlyEntry[]}
  */
 function normalizeEntries(entries) {
-  const byDir = new Map()
-  for (const entry of entries) byDir.set(path.resolve(entry.dir), entry.class)
-  return [...byDir.entries()]
-    .map(([dir, cls]) => ({ dir, class: cls }))
-    .sort((a, b) => compareStrings(a.dir, b.dir))
+  /** @type {Map<string, LocalOnlyEntry>} */
+  const own = new Map()
+  /** @type {Map<string, LocalOnlyEntry>} */
+  const remembered = new Map()
+  for (const entry of entries) {
+    const dir = path.resolve(entry.dir)
+    if (entry.from) remembered.set(dir, { dir, class: entry.class, from: entry.from })
+    else own.set(dir, { dir, class: entry.class })
+  }
+  return [...own.values(), ...remembered.values()].sort((a, b) => compareStrings(a.dir, b.dir))
 }
 
 /**
@@ -116,11 +124,31 @@ function parseListShape(parsed) {
  * unreadable or unparseable file throws {@link LocalOnlyListUnreadableError}
  * rather than silently resolving to empty.
  *
+ * Returns the entries that count now: a remembered marker is left out while
+ * its folder is there.
+ *
  * @ref LLP 0103 [implements]: the class-per-entry reader, migrate-on-read for version 1
  * @param {{ stateDir: string, fs?: typeof fsp }} opts
  * @returns {Promise<LocalOnlyEntry[]>}
  */
 export async function readLocalOnlyEntries({ stateDir, fs = fsp }) {
+  return (await readAllEntries({ stateDir, fs })).filter(entryCounts)
+}
+
+/**
+ * @ref LLP 0655#rule [implements]: a remembered marker counts only while its folder is gone
+ * @param {LocalOnlyEntry} entry
+ * @returns {boolean}
+ */
+export function entryCounts(entry) {
+  return !entry.from || !existsSync(entry.dir)
+}
+
+/**
+ * @param {{ stateDir: string, fs?: typeof fsp }} opts
+ * @returns {Promise<LocalOnlyEntry[]>}
+ */
+async function readAllEntries({ stateDir, fs = fsp }) {
   const filePath = localOnlyListPath(stateDir)
   let raw
   try {
@@ -149,7 +177,7 @@ export async function readLocalOnlyEntries({ stateDir, fs = fsp }) {
  * half-written list.
  *
  * @ref LLP 0103 [implements]: the class-per-entry writer, version-2 on-disk shape
- * @param {{ stateDir: string, entries: readonly { dir: string, class: UsageClass }[], fs?: typeof fsp }} opts
+ * @param {{ stateDir: string, entries: readonly LocalOnlyEntry[], fs?: typeof fsp }} opts
  * @returns {Promise<LocalOnlyEntry[]>}
  */
 export async function writeLocalOnlyEntries({ stateDir, entries, fs }) {
@@ -159,6 +187,61 @@ export async function writeLocalOnlyEntries({ stateDir, entries, fs }) {
   const file = { version: LOCAL_ONLY_LIST_VERSION, entries: normalized }
   await atomicWriteJson(filePath, file, fs ? { fs } : undefined)
   return normalized
+}
+
+/**
+ * Read, change and write the list under its lock, so two processes cannot
+ * lose each other's entry. `change` sees every entry, also the remembered
+ * markers that do not count now. Nothing is written when nothing changed.
+ *
+ * @ref LLP 0655#lock [implements]: the one way the product changes the list
+ * @param {{ stateDir: string, change: (entries: LocalOnlyEntry[]) => LocalOnlyEntry[] }} opts
+ * @returns {Promise<void>}
+ */
+export async function updateLocalOnlyEntries({ stateDir, change }) {
+  await withFileLock(`${localOnlyListPath(stateDir)}.lock`, async () => {
+    const entries = await readAllEntries({ stateDir })
+    const next = normalizeEntries(change(entries))
+    if (JSON.stringify(next) !== JSON.stringify(entries)) await writeLocalOnlyEntries({ stateDir, entries: next })
+  })
+}
+
+/**
+ * Markers the resolvers of this process have met and the list does not have
+ * yet, by list path and folder. The resolver is synchronous and cannot wait
+ * for the lock, so it leaves them here and the daemon writes them.
+ *
+ * @type {Map<string, Map<string, UsageClass>>}
+ */
+const metMarkers = new Map()
+
+/**
+ * @param {string} listPath
+ * @returns {Map<string, UsageClass>}
+ */
+export function metMarkersFor(listPath) {
+  let met = metMarkers.get(listPath)
+  if (!met) metMarkers.set(listPath, met = new Map())
+  return met
+}
+
+/**
+ * Write the markers this process has met since the last call. Each is
+ * dropped once written: kept, it would undo a class a person sets later.
+ *
+ * @ref LLP 0655#remember [implements]: only the daemon writes what its resolvers met
+ * @param {{ stateDir: string }} opts
+ * @returns {Promise<void>}
+ */
+export async function rememberMetMarkers({ stateDir }) {
+  const met = metMarkersFor(localOnlyListPath(stateDir))
+  if (met.size === 0) return
+  const batch = [...met]
+  await updateLocalOnlyEntries({
+    stateDir,
+    change: (entries) => [...entries, ...batch.map(([dir, cls]) => ({ dir, class: cls, from: /** @type {const} */ ('hypignore') }))],
+  })
+  for (const [dir, cls] of batch) if (met.get(dir) === cls) met.delete(dir)
 }
 
 /**

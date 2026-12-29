@@ -11,7 +11,7 @@ import { canonicalSpellings } from './canonical.js'
 import { createVolumeCaseProbe, foldPath, hashPath, sameDirectoryOnDisk } from './fold.js'
 import { folderAskEnforcedFromRaw, folderAskPathBeside } from './folder_ask.js'
 import { parseHypignore } from './format.js'
-import { LocalOnlyListUnreadableError } from './local_only.js'
+import { LocalOnlyListUnreadableError, metMarkersFor } from './local_only.js'
 
 /**
  * @import { ListScope, LocalOnlyEntry, ResolveResult, UsageClass, UsagePolicyResolver } from '../../../src/core/usage-policy/types.js'
@@ -141,6 +141,8 @@ const LOCAL_ONLY_LIST_VERSION_V2 = 2
  * @param {string} [deps.localOnlyListPath] absolute path of the machine-local
  *   `local-only` list (`localOnlyListPath(stateDir)`, LLP 0071); omitted =>
  *   the resolver behaves exactly as it did before the list existed
+ * @param {boolean} [deps.rememberedMarkers] false leaves out the remembered
+ *   markers of deleted folders (LLP 0655 #purge)
  * @param {(dir: string) => boolean} [deps.caseInsensitiveVolume] per-volume
  *   case-sensitivity verdict for an entry's directory; defaults to
  *   {@link createVolumeCaseProbe}, which is inert (constant `false`, no
@@ -156,13 +158,15 @@ export function createUsagePolicyResolver({
   now = Date.now,
   ttlMs = CACHE_TTL_MS,
   localOnlyListPath,
+  rememberedMarkers = true,
   caseInsensitiveVolume,
   logEvent,
 } = {}) {
   /** @type {Map<string, { result: ResolveResult, expiresAt: number }>} */
   const cache = new Map()
-  /** @type {{ scopes: ListScope[], expiresAt: number } | null} */
+  /** @type {{ scopes: ListScope[], remembered: Map<string, UsageClass>, expiresAt: number } | null} */
   let listCache = null
+  const met = localOnlyListPath ? metMarkersFor(localOnlyListPath) : null
   // Digest of the list-file bytes every live memo above was derived from;
   // `null` until this resolver has read the list once.
   /** @type {string | null} */
@@ -199,11 +203,12 @@ export function createUsagePolicyResolver({
     // the list memo first, so the markings a switch to `ask` wrote just
     // before the mode are matched here rather than a list read before them.
     const ask = askOn(at)
+    const list = localOnlyListPath ? getList(at) : null
     /** @type {ResolveResult | null} */
     let result = null
     for (const spelling of canonicalSpellings(key, { realpathSync })) {
-      const dotfileResult = walk(spelling)
-      const listResult = localOnlyListPath ? matchList(spelling, at) : null
+      const dotfileResult = walk(spelling, list?.remembered)
+      const listResult = list ? matchList(spelling, list.scopes) : null
       const merged = mostRestrictive(dotfileResult, listResult)
       result = result === null ? merged : mostRestrictive(result, merged)
     }
@@ -258,15 +263,26 @@ export function createUsagePolicyResolver({
   }
 
   /**
+   * The nearest marker wins, and the remembered marker of a folder that is
+   * gone stands where the file stood. So an entry further down, or a marker
+   * further up, does to it exactly what it did to the file.
+   *
+   * @ref LLP 0655#rule [implements]: a folder that is gone answers with the class its marker had
    * @param {string} startDir
+   * @param {Map<string, UsageClass>} [remembered] absent when no list is configured
    * @returns {ResolveResult}
    */
-  function walk(startDir) {
+  function walk(startDir, remembered) {
     let dir = startDir
     while (true) {
       const candidate = path.join(dir, HYPIGNORE_FILENAME)
+      const known = met?.get(dir) ?? remembered?.get(dir)
       if (existsSync(candidate)) {
-        const parsed = parseHypignore(safeRead(candidate))
+        const body = safeRead(candidate)
+        const parsed = parseHypignore(body ?? '')
+        // A marker that could not be read is not remembered: during a delete
+        // it can vanish between the look and the read.
+        if (met && body !== null && known !== parsed.class) met.set(dir, parsed.class)
         // Carry `warn` only on a fail-safe clamp, so a plain `ignore` result
         // stays `{ class, governedBy, declared }` with no `warn` key.
         return {
@@ -275,6 +291,9 @@ export function createUsagePolicyResolver({
           declared: parsed.declared,
           ...(parsed.warn ? { warn: parsed.warn } : {}),
         }
+      }
+      if (rememberedMarkers && known !== undefined && !existsSync(dir)) {
+        return { class: known, governedBy: /** @type {string} */ (localOnlyListPath), declared: known }
       }
       const parent = path.dirname(dir)
       if (parent === dir) break // reached the filesystem root
@@ -285,18 +304,18 @@ export function createUsagePolicyResolver({
   }
 
   /**
-   * Read a governing `.hypignore`, failing safe to an empty body (which the
-   * format parses as `ignore`) when the file exists but cannot be read: an
-   * uninterpretable privacy signal must suppress, never record.
+   * Read a governing `.hypignore`, or `null` when the file exists but cannot
+   * be read. The caller treats that as an empty body (which the format parses
+   * as `ignore`): an uninterpretable privacy signal must suppress, never record.
    *
    * @param {string} file
-   * @returns {string}
+   * @returns {string | null}
    */
   function safeRead(file) {
     try {
       return String(readFileSync(file, 'utf8'))
     } catch {
-      return ''
+      return null
     }
   }
 
@@ -329,11 +348,11 @@ export function createUsagePolicyResolver({
    * @ref LLP 0050#normalization [implements]: an entry governs through any spelling the volume folds together
    * @ref LLP 0103 [implements]: the entry's own class governs, not a hardcoded `local-only`
    * @param {string} cwd absolute, already `path.resolve`d
-   * @param {number} at current clock reading (ms)
+   * @param {readonly ListScope[]} scopes
    * @returns {ResolveResult | null} `null` when nothing in the list governs `cwd`
    */
-  function matchList(cwd, at) {
-    const governing = selectGoverning(cwd, getListScopes(at), reportFold)
+  function matchList(cwd, scopes) {
+    const governing = selectGoverning(cwd, scopes, reportFold)
     if (governing === null) return null
     return {
       class: governing.entry.class,
@@ -401,16 +420,24 @@ export function createUsagePolicyResolver({
    * directory (symlink-resolved, then folded) and the case verdict for the
    * volume it lives on, computed once per TTL window along with the parse. So
    * resolving many `cwd`s in one window costs one `realpath` and one fold per
-   * entry rather than one per entry per `cwd`.
+   * entry rather than one per entry per `cwd`. Remembered markers are only
+   * looked up by path, so they cost neither.
    *
    * @param {number} at
-   * @returns {ListScope[]}
+   * @returns {{ scopes: ListScope[], remembered: Map<string, UsageClass> }}
    */
-  function getListScopes(at) {
-    if (listCache && listCache.expiresAt > at) return listCache.scopes
-    const scopes = readListEntriesSync().map((entry) => listScope(entry, probeVolume, { realpathSync }))
-    listCache = { scopes, expiresAt: at + ttlMs }
-    return scopes
+  function getList(at) {
+    if (listCache && listCache.expiresAt > at) return listCache
+    /** @type {ListScope[]} */
+    const scopes = []
+    /** @type {Map<string, UsageClass>} */
+    const remembered = new Map()
+    for (const entry of readListEntriesSync()) {
+      if (entry.from) remembered.set(entry.dir, entry.class)
+      else scopes.push(listScope(entry, probeVolume, { realpathSync }))
+    }
+    listCache = { scopes, remembered, expiresAt: at + ttlMs }
+    return listCache
   }
 
   /**
@@ -468,6 +495,7 @@ export function createUsagePolicyResolver({
       return (/** @type {LocalOnlyEntry[]} */ (parsed.entries)).map((entry) => ({
         dir: path.resolve(entry.dir),
         class: entry.class,
+        from: entry.from,
       }))
     }
     throw new LocalOnlyListUnreadableError(filePath)

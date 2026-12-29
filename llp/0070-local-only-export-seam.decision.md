@@ -2,7 +2,7 @@
 
 **Type:** Decision
 **Status:** Accepted
-**Extended-by:** LLP 0503 (content masking follows withholding at the shared export read)
+**Extended-by:** LLP 0503 (content masking follows withholding at the shared export read), LLP 0655 (a deleted folder keeps its class)
 **Systems:** Sinks, Cache
 **Author:** Phil / Claude
 **Date:** 2026-07-06
