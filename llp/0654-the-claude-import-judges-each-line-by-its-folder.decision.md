@@ -1,17 +1,18 @@
-# LLP 0654: The Claude import judges each line by its own folder
+# LLP 0654: The Claude import judges each line by its own folder, the Codex import each turn
 
 **Type:** Decision
 **Status:** Draft
 **Systems:** Sources, Plugins, Usage-Policy
 **Author:** HypForge
 **Date:** 2026-12-27
-**Extends:** LLP 0050 (§Backfill filters ignored sessions; for Claude transcripts the unit is the line)
+**Extends:** LLP 0050 (§Backfill filters ignored sessions; for Claude transcripts the unit is the line, for Codex rollouts the turn)
 **Related:** LLP 0032, LLP 0049, LLP 0556, LLP 0624, LLP 0642
 
 > A Claude chat can change its folder, and Claude Code names a folder on each
 > line of the transcript. The import applies the usage policy to each line by
 > that folder: ignored lines are left out, local-only lines are stored and not
-> sent, open lines are stored under their own folder.
+> sent, open lines are stored under their own folder. Codex names a folder for each
+> turn and for a call, and its import follows the same rule ([below](#codex)).
 
 ## The rule {#rule}
 
@@ -63,6 +64,49 @@ A chat that names no such folder loses nothing but a last result
 The repository columns belong to the session. A line has them when its folder is at or
 below the root path of that repository, and else they are empty. This compares paths
 only, so a clone inside the repository gets the columns of the outer one.
+
+## Codex {#codex}
+
+Codex names a folder for each turn, and a call can name one to work in. In our own
+chats the turn's folder almost never changed, and about 3,700 of 24,600 calls worked
+in another folder than their turn's. So the turn takes the place of the line:
+
+- **A turn goes by its folder, and from a call that works in a stricter folder to the
+  end of the turn by that one.** What the person typed, what the assistant wrote and
+  called, and the results follow it. A turn that names no folder goes by the strictest
+  one the chat has named so far, the one in its header included.
+- **Text from elsewhere goes by the strictest folder the chat has named so far:** a
+  summary, everything Codex does not mark as sent by the person (LLP 0642 #codex), and
+  the output of a running command that a later call asks for (`wait`, `write_stdin`,
+  also from inside a script). So does the chat's name. Nothing before a visit is held
+  back for it.
+- **A script can keep a value for a later one.** A turn that loads a value which was
+  kept in a closed folder goes by the strictest folder from there on.
+- **The path and the repository of the folder the chat began in** are on the messages of
+  that folder only, so a turn in a folder below it has no repository columns.
+
+The limits, beside those of the Claude import that a turn has too:
+
+- The text of a call is searched, not parsed. A path or a `cd` inside a command does not
+  count. A work folder or the name of a kept value counts only when it stands as plain
+  text in quotes right after `workdir`, `store(` or `load(`, without a dollar sign in it.
+  And an example that a call only quotes can hold back a turn.
+- What a script keeps from a running command it asks counts by the turn of that script.
+- Text goes by the place where it stands in the file. A call before its turn's context, a
+  prompt between two turns or a result in a later turn goes by the turn it is read with.
+  So does a summary that stands as an answer without Codex's mark, and a poll in another
+  form than the ones above.
+- While new folders wait for an answer (`hyp privacy folders ask`), a folder nobody
+  answered for counts as ignored here too: one command there holds back the rest of its
+  turn.
+- What the assistant writes in a later turn goes by that turn, also when it repeats
+  something from the visit.
+- Each rollout is judged by the folders it names itself. A subagent has its own.
+- A folder-limited import takes a chat in the parts it is imported in, and only those with
+  a message in that folder.
+- The base instructions of a chat stand on all its rows, whatever their folder.
+- Older versions of Codex do not mark what the person sent. In such a chat, prompts
+  after a visit go by the strictest folder too.
 
 ## Limits {#limits}
 
