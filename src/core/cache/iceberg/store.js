@@ -717,6 +717,18 @@ export async function listLiveDataFiles(tablePath, opts) {
 }
 
 /**
+ * The sources of the scans that run at this moment, by table and metadata
+ * file. A metadata file never changes, so scans that start on the same one
+ * read the same snapshot, and one decoded copy of its file lists serves them
+ * all. A commit, a purge or an expiry writes a new file, so a scan that starts
+ * later never joins an older state. The last scan that ends lets the source
+ * go: nothing is held between scans.
+ *
+ * @type {Map<string, { scans: number, source: Promise<ScannableDataSource> }>}
+ */
+const runningSources = new Map()
+
+/**
  * Streaming counterpart to `readRowsFromTable`. Yields rows one at a
  * time so callers (in particular `QueryStorageService.readRows`) never
  * materialize the full table in memory.
@@ -772,48 +784,64 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
   const includeLegacy = opts?.includeLegacy !== false
   const { resolver, lister } = await getLocalIO()
   const url = tableUrlForDir(tablePath)
-  const metadata = opts?.metadata ?? (await loadLatestFileCatalogMetadata({ tableUrl: url, resolver, lister })).metadata
+  const latest = opts?.metadata ? undefined : await loadLatestFileCatalogMetadata({ tableUrl: url, resolver, lister })
+  const metadata = opts?.metadata ?? /** @type {NonNullable<typeof latest>} */ (latest).metadata
   if (metadata['current-snapshot-id'] === undefined || !metadata.snapshots?.length) return
-  const source = await icebergDataSource({ tableUrl: url, metadata, resolver, lister })
-  // A table that has never been flushed under the seq-column schema carries no
-  // seq field: every row is implicitly null-seq, so the seq is read as `null`
-  // and the `includeLegacy` policy decides it.
-  const hasSeqColumn = source.columns.includes(INGEST_SEQ_COLUMN.name)
-  // Incremental count-only reads may request no payload columns. Preserve
-  // that empty projection even on legacy tables without seq; the cursor is
-  // forced below when present. Ordinary reads retain [] meaning all columns.
-  let projected = columns && (columns.length > 0 || filtering) ? columns : source.columns
-  if (filtering && hasSeqColumn && !projected.includes(INGEST_SEQ_COLUMN.name)) {
-    projected = [...projected, INGEST_SEQ_COLUMN.name]
+  const key = latest && `${url}\0${metadata['table-uuid']}\0${latest.metadataFileName}`
+  let running = key === undefined ? undefined : runningSources.get(key)
+  if (!running) {
+    running = { scans: 0, source: icebergDataSource({ tableUrl: url, metadata, resolver, lister }) }
+    if (key !== undefined) runningSources.set(key, running)
   }
-  // @ref LLP 0040#storage-api-extension [implements]: the `seq > x` file skip
-  // the section asks for, gated as the header explains. Without it an idle
-  // sink tick decoded every column of every file just to discard each row at
-  // the check below.
-  //
-  // Never conjoined with a `whereIn`. icebird's `remapFilterColumns` drops the
-  // WHOLE filter for a data file missing any column the filter names, so on a
-  // file written before the seq column existed the lookup clause would be
-  // dropped along with the seq clause. `since` is re-checked on every yielded
-  // row below and survives that; the lookup's row fallback relies on the
-  // source's WHERE enforcement. Keep the same pruning gate for both readers.
-  const pushSince = filtering && hasSeqColumn && !includeLegacy && opts?.whereIn === undefined
-  const where = andExpr(
-    whereInExpr(source, opts?.whereIn),
-    pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
-  )
-  for await (const resolved of scanResolvedRows(source, projected, where)) {
-    if (filtering) {
-      const seq = hasSeqColumn ? seqValue(resolved[INGEST_SEQ_COLUMN.name]) : null
-      if (seq === null) {
-        // Legacy (pre-upgrade) row: new on a fresh sink, already-exported once a
-        // durable watermark exists.
-        if (!includeLegacy) continue
-      } else if (seq <= /** @type {bigint} */ (since)) {
-        continue
-      }
+  running.scans++
+  try {
+    const source = await running.source
+    // A table that has never been flushed under the seq-column schema carries no
+    // seq field: every row is implicitly null-seq, so the seq is read as `null`
+    // and the `includeLegacy` policy decides it.
+    const hasSeqColumn = source.columns.includes(INGEST_SEQ_COLUMN.name)
+    // Incremental count-only reads may request no payload columns. Preserve
+    // that empty projection even on legacy tables without seq; the cursor is
+    // forced below when present. Ordinary reads retain [] meaning all columns.
+    let projected = columns && (columns.length > 0 || filtering) ? columns : source.columns
+    if (filtering && hasSeqColumn && !projected.includes(INGEST_SEQ_COLUMN.name)) {
+      projected = [...projected, INGEST_SEQ_COLUMN.name]
     }
-    yield resolved
+    // @ref LLP 0040#storage-api-extension [implements]: the `seq > x` file skip
+    // the section asks for, gated as the header explains. Without it an idle
+    // sink tick decoded every column of every file just to discard each row at
+    // the check below.
+    //
+    // Never conjoined with a `whereIn`. icebird's `remapFilterColumns` drops the
+    // WHOLE filter for a data file missing any column the filter names, so on a
+    // file written before the seq column existed the lookup clause would be
+    // dropped along with the seq clause. `since` is re-checked on every yielded
+    // row below and survives that; the lookup's row fallback relies on the
+    // source's WHERE enforcement. Keep the same pruning gate for both readers.
+    const pushSince = filtering && hasSeqColumn && !includeLegacy && opts?.whereIn === undefined
+    const where = andExpr(
+      whereInExpr(source, opts?.whereIn),
+      pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
+    )
+    for await (const resolved of scanResolvedRows(source, projected, where)) {
+      if (filtering) {
+        const seq = hasSeqColumn ? seqValue(resolved[INGEST_SEQ_COLUMN.name]) : null
+        if (seq === null) {
+          // Legacy (pre-upgrade) row: new on a fresh sink, already-exported once a
+          // durable watermark exists.
+          if (!includeLegacy) continue
+        } else if (seq <= /** @type {bigint} */ (since)) {
+          continue
+        }
+      }
+      yield resolved
+    }
+  } catch (err) {
+    // Whoever comes after a failure, this scan's own retry first, reads for itself.
+    if (key !== undefined && runningSources.get(key) === running) runningSources.delete(key)
+    throw err
+  } finally {
+    if (--running.scans === 0 && key !== undefined && runningSources.get(key) === running) runningSources.delete(key)
   }
 }
 
