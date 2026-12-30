@@ -229,6 +229,13 @@ A message or a name that is stored already is not taken back by a later visit. W
 a chat in a `sync` folder reads an ordinary file from another folder, what it read is
 recorded and can be synced with that chat.
 
+**A Codex chat can change its folder too.** Its history import goes by the folder of
+each turn. When a command names a stricter folder to work in, as plain text, the rest
+of that turn goes by that folder. A `cd` inside the command or a computed path does
+not count. A summary that Codex marks as one, and output that the import recognizes as
+coming from an earlier command, go by the strictest folder the chat has named so far.
+The chat's name goes by the strictest folder in the whole recording.
+
 On a host connected to HypAware Cloud, folders you have not marked sync
 without asking. You can instead make new folders wait for your answer:
 
@@ -256,10 +263,11 @@ that keep no history on disk cannot be caught up.
 A chat that records no folder is not recorded at all while `ask` is on. That
 covers raw API traffic through the proxy, Ollama, and any session whose folder
 HypAware could not work out. There is no question for these and no per-folder
-answer to give: to record them again, run `hyp privacy folders sync`. If your
-`ask` setting dates from an older version, where it was only a question, the
-daemon marks the folders you already record as `sync` the first time it starts
-on this version, so they keep being collected.
+answer to give: to record them again, run `hyp privacy folders sync`. Chats you
+have in the Cursor editor with no folder open are not recorded in either
+setting. If your `ask` setting dates from an older version, where it was only a
+question, the daemon marks the folders you already record as `sync` the first
+time it starts on this version, so they keep being collected.
 
 Turning `ask` on keeps the folders this host already records: each is
 marked `sync` at that moment, and `hyp privacy list` shows them. Your home
@@ -295,6 +303,9 @@ not yours, so local markings and `.hypignore` never classify them either;
 `hyp session ignore` and export settings still apply.
 
 > **Caution:** **A session is classed by its own directory, not by what it reads.**
+> A Claude Code or Codex chat can change its folder: what it writes in a `sync`
+> folder can be recorded and synced, even if the chat began in an `ignore` or
+> `local-only` one.
 > Local SQL, search and the activity graph normally hide local-only rows from a
 > caller that can sync. A graph node or edge is judged by the folders it was
 > built from: it is hidden if any of them is `local-only` or ignored, and a
@@ -384,19 +395,18 @@ working directory with `hyp privacy ignore <dir>` instead. The Claude listener
 deletes ignored sessions' spooled bodies unread. Use `hyp session unignore` to
 resume and `hyp session status` to check the result.
 
-Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Goose, Crush, and Mastra Code
-exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/` and survive
-restarts. **Cursor exclusions are currently in memory only and must be
-reapplied after a recorder restart.** OpenClaw and Hermes do not support this
-session control; use directory markings or disable their capture integrations.
+Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Cursor, Goose, Crush, and
+Mastra Code exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/`
+and survive restarts. OpenClaw and Hermes do not support this session control;
+use directory markings or disable their capture integrations.
 
 Claude (including Desktop transcripts), Codex, OpenCode, Pi, Droid, Grok Build,
-Goose, Crush, and Mastra Code backfill honor saved exclusions, including manual
-imports in a separate process. Saving must succeed before a persistent recorder
-reports success. If its exclusion store is unreadable or corrupt, capture and
-transcript imports pause while AI requests still forward. Commands and source
-status report the error. Repair the saved state and restart HypAware before
-relying on capture again.
+Cursor, Goose, Crush, and Mastra Code backfill honor saved exclusions, including
+manual imports in a separate process. Saving must succeed before a persistent
+recorder reports success. If its exclusion store is unreadable or corrupt,
+capture and transcript imports pause while AI requests still forward. Commands
+and source status report the error. Repair the saved state and restart HypAware
+before relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
 exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
