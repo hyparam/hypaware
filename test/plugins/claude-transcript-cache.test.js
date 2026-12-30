@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 
 import { createTranscriptLoader } from '../../hypaware-core/plugins-workspace/claude/src/transcript-cache.js'
 import { loadTranscript, transcriptEntryFromRow } from '../../hypaware-core/plugins-workspace/claude/src/transcripts.js'
@@ -230,9 +231,9 @@ test('files over the retained budget are evicted once idle, and reload correctly
 
 /**
  * Record where each read of a transcript starts, and let a test act while one
- * is being opened.
+ * is being opened, or hold it back until the returned promise is through.
  *
- * @param {(filePath: string) => void} [onOpen]
+ * @param {(filePath: string) => Promise<unknown> | void} [onOpen]
  */
 function watchReads(onOpen) {
   const patchable = /** @type {any} */ (fs)
@@ -241,8 +242,9 @@ function watchReads(onOpen) {
   const reads = []
   patchable.createReadStream = (/** @type {any[]} */ ...args) => {
     reads.push(`${path.basename(args[0])}@${args[1].start}`)
-    onOpen?.(args[0])
-    return real(...args)
+    const held = onOpen?.(args[0])
+    if (!held) return real(...args)
+    return Readable.from((async function* () { await held; yield* real(...args) })())
   }
   return { reads, restore: () => { patchable.createReadStream = real } }
 }
@@ -270,6 +272,74 @@ test('a large session makes room before it is read, not after', async () => {
     assert.deepEqual(watch.reads, [`${SESSION}.jsonl@0`, 'other-session.jsonl@0', `${SESSION}.jsonl@0`],
       'the first session was already let go when the second was opened')
   } finally {
+    watch.restore()
+    await env.cleanup()
+  }
+})
+
+test('making room spares the whole session of another load under way', async () => {
+  const env = await stage()
+  const first = { projectsDir: env.dir, sessionId: SESSION, transcriptPath: env.file }
+  const second = { projectsDir: env.dir, sessionId: 'other-session', transcriptPath: path.join(env.dir, 'other-session.jsonl') }
+  await fsp.writeFile(first.transcriptPath, line('u-1', LARGE, 1) + '\n')
+  await fsp.writeFile(second.transcriptPath, line('u-9', LARGE, 9) + '\n')
+  const subDir = path.join(env.dir, SESSION, 'subagents')
+  await fsp.mkdir(subDir, { recursive: true })
+  await fsp.writeFile(path.join(subDir, 'agent-1.jsonl'), line('u-sub-1', 'sub one', 3) + '\n')
+  const { size } = await fsp.stat(first.transcriptPath)
+  const loader = createTranscriptLoader({ maxRetainedBytes: 8 * 1024 * 1024 })
+  await loader.load(first)
+  await fsp.appendFile(first.transcriptPath, line('u-2', 'two', 2) + '\n')
+  // Hold the first read of each session's main file.
+  const holds = new Map([first, second].map(({ transcriptPath }) => [transcriptPath, { opened: Promise.withResolvers(), through: Promise.withResolvers() }]))
+  const watch = watchReads((filePath) => {
+    const hold = holds.get(filePath)
+    hold?.opened.resolve(undefined)
+    if (watch.reads.filter((read) => read.startsWith(path.basename(filePath))).length === 1) return hold?.through.promise
+  })
+  try {
+    const growing = loader.load(first)
+    await Promise.race([holds.get(first.transcriptPath)?.opened.promise, growing])
+    const other = loader.load(second)
+    await Promise.race([holds.get(second.transcriptPath)?.opened.promise, other])
+    // Both drops happen while the first session is being read: the one before
+    // the large read, and the one at the end of that load. Ask after each.
+    const again = loader.load(first)
+    holds.get(second.transcriptPath)?.through.resolve(undefined)
+    assert.deepEqual((await other).map((e) => e.provider_uuid), ['u-9'])
+    const late = loader.load(first)
+    holds.get(first.transcriptPath)?.through.resolve(undefined)
+    for (const load of [growing, again, late]) assert.deepEqual((await load).map((e) => e.provider_uuid), ['u-1', 'u-2', 'u-sub-1'])
+    assert.deepEqual(watch.reads, [`${SESSION}.jsonl@${size}`, 'other-session.jsonl@0'],
+      'all loads of the first session share one copy, and its subagent file is not read again')
+  } finally {
+    for (const { through } of holds.values()) through.resolve(undefined)
+    watch.restore()
+    await env.cleanup()
+  }
+})
+
+test('two large sessions loaded at once are each read once', async () => {
+  const env = await stage()
+  const [one, other] = ['one-session', 'other-session'].map((sessionId) => ({ projectsDir: env.dir, sessionId, transcriptPath: path.join(env.dir, `${sessionId}.jsonl`) }))
+  for (const { transcriptPath } of [one, other]) await fsp.writeFile(transcriptPath, line('u-1', LARGE, 1) + '\n')
+  // Neither fits, and neither has consumed a byte when the other makes room.
+  const loader = createTranscriptLoader({ maxRetainedBytes: 1024 * 1024 })
+  const bothOpen = Promise.withResolvers()
+  const through = Promise.withResolvers()
+  const watch = watchReads(() => {
+    if (watch.reads.length === 2) bothOpen.resolve(undefined)
+    if (watch.reads.length <= 2) return through.promise
+  })
+  try {
+    const loads = [loader.load(one), loader.load(other)]
+    await Promise.race([bothOpen.promise, ...loads])
+    loads.push(loader.load(one), loader.load(other))
+    through.resolve(undefined)
+    assert.deepEqual((await Promise.all(loads)).map((entries) => entries.length), [1, 1, 1, 1])
+    assert.deepEqual(watch.reads.sort(), ['one-session.jsonl@0', 'other-session.jsonl@0'])
+  } finally {
+    through.resolve(undefined)
     watch.restore()
     await env.cleanup()
   }

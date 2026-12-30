@@ -75,8 +75,9 @@ test('the lines of one session are let go before the next session loads', async 
       await new Promise((resolve) => setImmediate(resolve))
       collectGarbage()
       held.push(loaded.some((ref) => ref.deref() !== undefined))
-      const entries = [{ provider_uuid: `u-${sessionId}`, role: 'assistant', content, contentKey: matchKey('assistant', content) }]
-      loaded.push(new WeakRef(entries))
+      const unmatched = { provider_uuid: `u-other-${sessionId}`, role: 'user', content: [] }
+      const entries = [{ provider_uuid: `u-${sessionId}`, role: 'assistant', content, contentKey: matchKey('assistant', content) }, unmatched]
+      loaded.push(new WeakRef(entries), new WeakRef(unmatched))
       return entries
     },
   })
