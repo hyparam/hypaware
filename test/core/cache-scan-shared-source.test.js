@@ -87,12 +87,17 @@ test('a scan that starts after a commit sees it, while an older scan still runs'
   assert.deepEqual(rest.sort(), ['a', 'b', 'c'], 'the older scan ends on the state it began with')
 })
 
-test('a scan that is given up does not disturb the others', async (t) => {
-  const { table } = await staged(t)
+test('a scan that is given up does not disturb the others, nor keep the source', async (t) => {
+  const { table, seen } = await staged(t)
+  await ids(scanRowsFromTable(table, ['part_id']))
+  const alone = seen.opened.splice(0).length
   const left = scanRowsFromTable(table, ['part_id'])
   const given = left.next().then(() => left.return(undefined))
   assert.deepEqual(await ids(scanRowsFromTable(table, ['part_id'])), ['a', 'b', 'c'])
   await given
+  seen.opened.length = 0
+  await ids(scanRowsFromTable(table, ['part_id']))
+  assert.equal(seen.opened.length, alone, 'the one given up does not keep the source')
 })
 
 test('after a failed read the next scan reads for itself, also while an older scan still runs', async (t) => {

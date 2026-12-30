@@ -722,7 +722,9 @@ export async function listLiveDataFiles(tablePath, opts) {
  * read the same snapshot, and one decoded copy of its file lists serves them
  * all. A commit, a purge or an expiry writes a new file, so a scan that starts
  * later never joins an older state. The last scan that ends lets the source
- * go: nothing is held between scans.
+ * go: nothing is held between scans. A caller that starts a scan and neither
+ * finishes nor returns it keeps the source for good, so step one by hand only
+ * with a `return()` in a `finally`; `for await` does that by itself.
  *
  * @type {Map<string, { scans: number, source: Promise<ScannableDataSource> }>}
  */
