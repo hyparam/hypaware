@@ -50,6 +50,5 @@ missing version must not make an older one look like the newest.
 - When the link and the look at the second file both fail, it is not known
   whether the object was stored. The error is returned.
 - A kill can leave one small `.tmp` file. Nothing in the client removes it.
-- A table that already has an empty metadata file stays blocked until somebody
-  deletes that file.
+- This does not repair a table that is blocked already.
 - A write without `ifNoneMatch` replaces the file in place, as before.
