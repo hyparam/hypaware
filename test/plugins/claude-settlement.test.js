@@ -6,6 +6,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 
 import { createClaudeSettlementEnricher } from '../../hypaware-core/plugins-workspace/claude/src/settle.js'
 import { loadTranscript, loadTranscriptFile, matchKey } from '../../hypaware-core/plugins-workspace/claude/src/transcripts.js'
@@ -52,6 +54,40 @@ test('enricher upgrades a fallback row to native transcript identity', async () 
     const attrs = /** @type {any} */ (out.attributes)
     assert.equal(attrs?.gateway?.identity_source, undefined, 'fallback marker is cleared')
     assert.equal(attrs?.claude?.match_key, undefined, 'spent match_key is removed')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('the lines of one session are let go before the next session loads', async () => {
+  const env = await stageEnv()
+  v8.setFlagsFromString('--expose-gc')
+  const collectGarbage = vm.runInNewContext('gc')
+  v8.setFlagsFromString('--no-expose-gc')
+  /** @type {WeakRef<object>[]} */
+  const loaded = []
+  /** @type {boolean[]} */
+  const held = []
+  const content = [{ type: 'text', text: 'the answer is 42' }]
+  const transcriptLoader = /** @type {any} */ ({
+    load: async (/** @type {{ sessionId: string }} */ { sessionId }) => {
+      // A WeakRef keeps its object until the current job has ended.
+      await new Promise((resolve) => setImmediate(resolve))
+      collectGarbage()
+      held.push(loaded.some((ref) => ref.deref() !== undefined))
+      const entries = [{ provider_uuid: `u-${sessionId}`, role: 'assistant', content, contentKey: matchKey('assistant', content) }]
+      loaded.push(new WeakRef(entries))
+      return entries
+    },
+  })
+  try {
+    const enricher = createClaudeSettlementEnricher({ homeDir: env.homeDir, stateFile: env.stateFile, transcriptLoader })
+    const rows = ['sess-1', 'sess-2', 'sess-3'].map((session_id) => fallbackRow({
+      session_id, role: 'assistant', content_text: 'the answer is 42', match_key: matchKey('assistant', content),
+    }))
+    const out = /** @type {any[]} */ (await enricher.settle(rows, settleCtx()))
+    assert.deepEqual(out.map((row) => row.provider_uuid), ['u-sess-1', 'u-sess-2', 'u-sess-3'])
+    assert.deepEqual(held, [false, false, false])
   } finally {
     await env.cleanup()
   }

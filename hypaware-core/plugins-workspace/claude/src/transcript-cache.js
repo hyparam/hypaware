@@ -91,7 +91,7 @@ export function createTranscriptLoader(opts) {
    * @param {Parameters<typeof loadTranscript>[0]} loadOpts
    */
   async function load(loadOpts) {
-    const entries = await loadTranscript(loadOpts, readCachedFile)
+    const entries = await loadTranscript(loadOpts, (filePath, out) => readCachedFile(filePath, out, loadOpts.sessionId))
     evict()
     return entries
   }
@@ -102,8 +102,9 @@ export function createTranscriptLoader(opts) {
    *
    * @param {string} filePath
    * @param {TranscriptEntry[]} out
+   * @param {string} sessionId  the session being loaded
    */
-  async function readCachedFile(filePath, out) {
+  async function readCachedFile(filePath, out, sessionId) {
     let state = files.get(filePath)
     if (!state) {
       state = { ino: -1n, size: 0, mtimeNs: 0n, consumed: 0, entries: [], tail: [], lastUsedMs: 0, chain: Promise.resolve() }
@@ -112,7 +113,7 @@ export function createTranscriptLoader(opts) {
     // The proxy fires exchange finalizations without awaiting, so two
     // loads of one session overlap: serialize per file so appended
     // bytes are consumed exactly once.
-    const turn = state.chain.then(() => advance(filePath, /** @type {TranscriptFileState} */ (state)))
+    const turn = state.chain.then(() => advance(filePath, /** @type {TranscriptFileState} */ (state), sessionId))
     state.chain = turn.then(() => undefined, () => undefined)
     await turn
     state.lastUsedMs = now()
@@ -127,8 +128,9 @@ export function createTranscriptLoader(opts) {
    *
    * @param {string} filePath
    * @param {TranscriptFileState} state
+   * @param {string} sessionId
    */
-  async function advance(filePath, state) {
+  async function advance(filePath, state, sessionId) {
     let stat
     try {
       // Distinct Windows file IDs can round to the same JavaScript number.
@@ -160,7 +162,11 @@ export function createTranscriptLoader(opts) {
     state.tail = []
     const toParse = size - state.consumed
     const parsed = toParse >= COLD_PARSE_GATE_BYTES
-      ? await coldGate(() => parseAppended(filePath, state, size))
+      ? await coldGate(() => {
+        // Before the parse, or two large sessions are held at once.
+        evict(toParse, (other) => other === filePath || other.includes(sessionId))
+        return parseAppended(filePath, state, size)
+      })
       : await parseAppended(filePath, state, size)
     if (!parsed.ok) {
       // A short read must not look like a complete one: leaving the
@@ -235,9 +241,13 @@ export function createTranscriptLoader(opts) {
    * sessions must not accumulate without bound), always sparing the
    * single most-recent file so the active session cannot thrash itself
    * straight out of its own cache.
+   *
+   * @param {number} [incoming]  bytes about to be parsed
+   * @param {(filePath: string) => boolean} [spared]  the files of the session
+   *   being loaded, which the same load still reads
    */
-  function evict() {
-    let retained = 0
+  function evict(incoming = 0, spared) {
+    let retained = incoming
     for (const state of files.values()) retained += state.consumed
     if (retained <= maxRetainedBytes) return
     const idleBefore = now() - EVICT_IDLE_MS
@@ -245,7 +255,7 @@ export function createTranscriptLoader(opts) {
     for (const pass of ['idle', 'hard']) {
       for (const [filePath, state] of byAge) {
         if (retained <= maxRetainedBytes) return
-        if (!files.has(filePath)) continue
+        if (!files.has(filePath) || spared?.(filePath)) continue
         if (pass === 'idle' && state.lastUsedMs >= idleBefore) continue
         if (files.size === 1) return
         retained -= state.consumed

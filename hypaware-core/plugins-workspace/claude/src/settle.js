@@ -160,7 +160,7 @@ export function createClaudeSettlementEnricher(opts) {
         // an agentic batch the tool rows' match keys already forced the load.
         if (indices.some((i) => readMatchKey(rows[i].attributes) || wantsProvenance(rows[i]))) {
           try {
-            const entries = await transcriptLoader.load({
+            index = await loadIndex(transcriptLoader, {
               projectsDir,
               sessionId,
               transcriptPath: sessionRecord?.transcript_path,
@@ -172,7 +172,6 @@ export function createClaudeSettlementEnricher(opts) {
               // scans the 3p container roots wherever it reads a transcript.
               homeDir: opts.homeDir,
             })
-            index = indexTranscriptEntries(entries)
           } catch {
             index = undefined
             transcriptUnreadable = true
@@ -901,6 +900,17 @@ function readClaudeAttr(attributes, key) {
 /** @param {unknown} attributes */
 function readMatchKey(attributes) {
   return readClaudeAttr(attributes, 'match_key')
+}
+
+/**
+ * In a function of its own, so that the lines of one session are not still
+ * held by the caller's frame while the next session loads.
+ *
+ * @param {TranscriptLoader} loader
+ * @param {Parameters<TranscriptLoader['load']>[0]} opts
+ */
+async function loadIndex(loader, opts) {
+  return indexTranscriptEntries(await loader.load(opts))
 }
 
 /**

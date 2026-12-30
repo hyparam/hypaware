@@ -228,6 +228,75 @@ test('files over the retained budget are evicted once idle, and reload correctly
   }
 })
 
+/**
+ * Record where each read of a transcript starts, and let a test act while one
+ * is being opened.
+ *
+ * @param {(filePath: string) => void} [onOpen]
+ */
+function watchReads(onOpen) {
+  const patchable = /** @type {any} */ (fs)
+  const real = patchable.createReadStream
+  /** @type {string[]} */
+  const reads = []
+  patchable.createReadStream = (/** @type {any[]} */ ...args) => {
+    reads.push(`${path.basename(args[0])}@${args[1].start}`)
+    onOpen?.(args[0])
+    return real(...args)
+  }
+  return { reads, restore: () => { patchable.createReadStream = real } }
+}
+
+/** A line large enough that its parse takes the cold-parse gate. */
+const LARGE = 'x'.repeat(5 * 1024 * 1024)
+
+test('a large session makes room before it is read, not after', async () => {
+  const env = await stage()
+  const first = { projectsDir: env.dir, sessionId: SESSION, transcriptPath: env.file }
+  const second = { projectsDir: env.dir, sessionId: 'other-session', transcriptPath: path.join(env.dir, 'other-session.jsonl') }
+  await fsp.writeFile(first.transcriptPath, line('u-1', LARGE, 1) + '\n')
+  await fsp.writeFile(second.transcriptPath, line('u-9', LARGE, 9) + '\n')
+  const loader = createTranscriptLoader({ maxRetainedBytes: 8 * 1024 * 1024 })
+  /** @type {ReturnType<typeof loader.load> | undefined} */
+  let during
+  const watch = watchReads((filePath) => {
+    if (filePath === second.transcriptPath) during ??= loader.load(first)
+  })
+  try {
+    await loader.load(first)
+    const other = await loader.load(second)
+    assert.deepEqual(other.map((e) => e.provider_uuid), ['u-9'])
+    assert.deepEqual((await during)?.map((e) => e.provider_uuid), ['u-1'])
+    assert.deepEqual(watch.reads, [`${SESSION}.jsonl@0`, 'other-session.jsonl@0', `${SESSION}.jsonl@0`],
+      'the first session was already let go when the second was opened')
+  } finally {
+    watch.restore()
+    await env.cleanup()
+  }
+})
+
+test('making room for a session spares its own subagent files', async () => {
+  const env = await stage()
+  const opts = { projectsDir: env.dir, sessionId: SESSION, transcriptPath: env.file }
+  const subDir = path.join(env.dir, SESSION, 'subagents')
+  await fsp.mkdir(subDir, { recursive: true })
+  await fsp.writeFile(env.file, line('u-1', LARGE, 1) + '\n')
+  await fsp.writeFile(path.join(subDir, 'agent-1.jsonl'), line('u-sub-1', 'sub one', 2) + '\n')
+  let clock = 0
+  const loader = createTranscriptLoader({ maxRetainedBytes: 1024 * 1024, now: () => ++clock })
+  const watch = watchReads()
+  try {
+    await loader.load(opts)
+    const again = await loader.load(opts)
+    assert.deepEqual(again.map((e) => e.provider_uuid), ['u-1', 'u-sub-1'])
+    assert.deepEqual(watch.reads, [`${SESSION}.jsonl@0`, 'agent-1.jsonl@0', `${SESSION}.jsonl@0`],
+      'only the file over the budget is read again')
+  } finally {
+    watch.restore()
+    await env.cleanup()
+  }
+})
+
 test('a complete final line with no trailing newline is returned, exactly like the uncached reader', async () => {
   const env = await stage()
   try {
