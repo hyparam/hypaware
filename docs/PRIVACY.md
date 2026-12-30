@@ -229,6 +229,13 @@ A message or a name that is stored already is not taken back by a later visit. W
 a chat in a `sync` folder reads an ordinary file from another folder, what it read is
 recorded and can be synced with that chat.
 
+**A Codex chat can change its folder too.** Its history import goes by the folder of
+each turn. When a command names a stricter folder to work in, as plain text, the rest
+of that turn goes by that folder. A `cd` inside the command or a computed path does
+not count. A summary that Codex marks as one, and output that the import recognizes as
+coming from an earlier command, go by the strictest folder the chat has named so far.
+The chat's name goes by the strictest folder in the whole recording.
+
 On a host connected to HypAware Cloud, folders you have not marked sync
 without asking. You can instead make new folders wait for your answer:
 
@@ -296,9 +303,9 @@ not yours, so local markings and `.hypignore` never classify them either;
 `hyp session ignore` and export settings still apply.
 
 > **Caution:** **A session is classed by its own directory, not by what it reads.**
-> A Claude Code chat can change its folder: what it writes in a `sync` folder can
-> be recorded and synced, even if the chat began in an `ignore` or `local-only`
-> one.
+> A Claude Code or Codex chat can change its folder: what it writes in a `sync`
+> folder can be recorded and synced, even if the chat began in an `ignore` or
+> `local-only` one.
 > Local SQL, search and the activity graph normally hide local-only rows from a
 > caller that can sync. A graph node or edge is judged by the folders it was
 > built from: it is hidden if any of them is `local-only` or ignored, and a
