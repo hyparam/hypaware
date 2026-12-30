@@ -27,9 +27,44 @@ import {
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 
 /**
- * @import { CommandRunContext } from '../../../../hypaware-plugin-kernel-types.js'
+ * @import { CommandRunContext, PluginActivationContext } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { SessionEndpointResolution, SessionIdResolution, SessionMutationOutcome, SessionStatusOutcome, SessionStatusReport } from './types.js'
  */
+
+/**
+ * @param {PluginActivationContext} ctx
+ * @param {string} pluginName
+ */
+export function registerSessionCommands(ctx, pluginName) {
+  if (ctx.commands.get('session ignore')) return
+  for (const command of [
+    {
+      name: 'session ignore',
+      summary: 'Stop recording this AI session on every local recorder (saved until explicitly unignored)',
+      usage: 'hyp session ignore [session-id] [--json]',
+      run: runSessionIgnore,
+    },
+    {
+      name: 'session unignore',
+      summary: 'Resume recording this AI session',
+      usage: 'hyp session unignore [session-id] [--json]',
+      run: runSessionUnignore,
+    },
+    {
+      name: 'session status',
+      summary: 'Report whether this AI session is being dropped right now (fails closed)',
+      usage: 'hyp session status [session-id] [--json]',
+      run: runSessionStatus,
+    },
+  ]) {
+    ctx.commands.register({
+      ...command,
+      plugin: pluginName,
+      category: 'capture-movement',
+      audience: 'everyday',
+    })
+  }
+}
 
 const CONTROL_PATH = '/_hypaware/ignore/session'
 

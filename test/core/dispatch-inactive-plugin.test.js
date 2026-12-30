@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -47,19 +48,6 @@ async function stageBundledPlugin({ workspaceDir, name, commands, activateBody }
   )
   const body = activateBody ?? ''
   await fs.writeFile(path.join(dir, 'index.js'), `export async function activate(ctx) {\n${body}\n}\n`)
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 test('dispatch miss on an inactive bundled plugin command reports unavailable + repair, not unknown', async () => {

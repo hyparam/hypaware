@@ -233,7 +233,7 @@ function conversationRows(sessionId) {
       parentUuid: null,
       type: 'user',
       version: '1.2.3',
-      cwd: '/ignored-by-projector',
+      cwd: '/work/repo-a',
       message: { role: 'user', content: 'list the files' },
       timestamp: '2026-05-20T10:00:00.000Z',
     },
@@ -1201,6 +1201,12 @@ async function writeForkSession(env) {
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fork', content: 'the fork finished' }] },
       timestamp: '2026-05-20T10:00:00.006Z',
     },
+    // The import takes a result once a reply follows it (LLP 0654).
+    {
+      sessionId: 'sess-fork', uuid: 'p-reply', parentUuid: 'p-result', type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      timestamp: '2026-05-20T10:00:02.000Z',
+    },
   ])
   await writeSubagent(env, 'repo-a', 'sess-fork', 'afork1', [
     {
@@ -1434,11 +1440,12 @@ test('recovers git_remote from the record cwd when the record predates git captu
     // it carries no git_remote/head_sha/repo_root. The record's cwd differs
     // from the transcript line's cwd to prove derivation keys on `record.cwd`
     // (the `record?.cwd ?? transcriptCwd` precedence), not the transcript line.
+    // The line is in that repository, so its rows get the columns (LLP 0654).
     const filePath = await writeTranscript(
       env,
       '-Users-phil-workspace-repo-canon',
       'sess-canon',
-      rowsWithCwd('sess-canon', '/transcript/line/cwd')
+      rowsWithCwd('sess-canon', '/Users/phil/workspace/repo-canon/src')
     )
     await appendSessionContext(env.stateFile, {
       session_id: 'sess-canon',
@@ -1589,6 +1596,14 @@ test('transcript toolUseResult is promoted onto the backfilled row', async () =>
         toolUseResult,
         timestamp: '2026-05-20T10:00:06.000Z',
       },
+      {
+        sessionId: 'sess-tur',
+        uuid: 'u-asst-2',
+        parentUuid: 'u-result-1',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+        timestamp: '2026-05-20T10:00:07.000Z',
+      },
     ])
     const provider = createClaudeBackfillProvider({ homeDir: env.homeDir, stateFile: env.stateFile })
     const [item] = await collectItems(provider.run(runContext().ctx))
@@ -1651,6 +1666,14 @@ test('transcript origin and promptSource are promoted onto the backfilled row', 
         promptSource: 'system',
         message: { role: 'user', content: '<task-notification>agent done</task-notification>' },
         timestamp: '2026-10-20T10:00:07.000Z',
+      },
+      {
+        sessionId: 'sess-origin',
+        uuid: 'u-reply',
+        parentUuid: 'u-notify',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+        timestamp: '2026-10-20T10:00:08.000Z',
       },
     ])
     const provider = createClaudeBackfillProvider({ homeDir: env.homeDir, stateFile: env.stateFile })

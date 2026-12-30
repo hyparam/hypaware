@@ -5,6 +5,7 @@
  * including the client-specific references, from the same source directory
  */
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -38,20 +39,6 @@ async function filesUnder(dir) {
 async function skillDir(client) {
   const manifest = JSON.parse(await fs.readFile(path.join(workspace, client, 'hypaware.plugin.json'), 'utf8'))
   return manifest.contributes.client.skill_dir
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {unknown} chunk */
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 test('client skills install places every shared skill file under each client skill_dir', async (t) => {

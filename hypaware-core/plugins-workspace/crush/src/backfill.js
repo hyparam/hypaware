@@ -34,7 +34,7 @@ import {
 import { openCrushDb } from './crush_db.js'
 import { createDiscoveryState, discoverDatabases } from './discovery.js'
 import { CrushDbError } from './errors.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { isExcluded } from './source.js'
 import { projectedTitle, readStoredTitles, settleTitleTime } from './title_time.js'
@@ -144,17 +144,7 @@ async function* runCrushBackfill(ctx, opts, resolver) {
   // Read-only view for ownership and ignore-policy emptying outside a sweep.
   const known = watermark ?? runner?.watermark ?? readCrushWatermark(stateDir)
 
-  /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-  const repoCache = new Map()
-  const deriveRepo = (/** @type {string | undefined} */ cwd) => {
-    const key = cwd ?? ''
-    let derived = repoCache.get(key)
-    if (!derived) {
-      derived = deriveRepoFromCwd(cwd)
-      repoCache.set(key, derived)
-    }
-    return derived
-  }
+  const deriveRepo = createRepoLookup()
   const discovered = new Set(discovery.databases.map(db => db.dbPath))
   /** @type {Map<string, string>} session id to the database that claimed it this run */
   const owner = new Map()

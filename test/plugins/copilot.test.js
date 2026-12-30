@@ -22,15 +22,15 @@ import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js
 const log = { info() {}, warn() {}, error() {}, debug() {} }
 const descriptor = /** @type {any} */ ({ name: 'copilot', plugin: '@hypaware/copilot', attachProbe: { format: 'json', settings_file: '.copilot/hypaware.json', marker_key: '_hypaware' } })
 
-/** @param {string} [harness] */
-async function setup(harness = 'local') {
+/** @param {string} [harness] @param {number} [now] */
+async function setup(harness = 'local', now = Date.now()) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-test-'))
   const root = path.join(home, 'Code')
   const cwd = path.join(home, 'project')
   const env = { HOME: home, HYP_HOME: path.join(home, '.hyp'), HYP_CONFIG: path.join(home, 'config.json'), COPILOT_HOME: path.join(home, '.copilot') }
   const config = { user_data_dirs: [root] }
   await fs.writeFile(env.HYP_CONFIG, JSON.stringify({ version: 2, plugins: [{ name: '@hypaware/copilot', config }] }))
-  const fixture = await copilotFixture({ root, cwd, id: 'session-' + harness, harness })
+  const fixture = await copilotFixture({ root, cwd, id: 'session-' + harness, harness, now })
   await attachCopilot({ env, config, version: '1' })
   const ignoredSessions = new SessionIgnoreSet(path.join(home, 'state'), log)
   const health = { stores: 0, selected: 0, read: 0, unchanged: 0, dropped: 0, incomplete: 0 }
@@ -58,7 +58,8 @@ async function setup(harness = 'local') {
 }
 
 for (const harness of ['local', 'agent-host']) test(`${harness}: WAL source projection, repeated turns, per-response usage, unchanged reads and late parents`, async () => {
-  const f = await setup(harness)
+  const now = Date.now()
+  const f = await setup(harness, now)
   try {
     assert.ok((await fs.stat(f.file + '-wal')).size > 0)
     const first = await f.scan()
@@ -78,13 +79,13 @@ for (const harness of ['local', 'agent-host']) test(`${harness}: WAL source proj
     assert.equal((await f.scan()).items.length, 0)
     assert.equal(f.health.read, 0)
     assert.equal(f.health.unchanged, 5)
-    f.insert({ span_id: 'late-parent', operation_name: 'invoke_agent', start_time_ms: Date.now() - 100000, end_time_ms: Date.now() }, { 'gen_ai.input.messages': [{ role: 'user', parts: [{ type: 'text', content: 'Late parent' }] }] })
+    f.insert({ span_id: 'late-parent', operation_name: 'invoke_agent', start_time_ms: now - 100000, end_time_ms: now }, { 'gen_ai.input.messages': [{ role: 'user', parts: [{ type: 'text', content: 'Late parent' }] }] })
     const late = await f.scan()
     assert.equal(late.rows.length, 1)
     assert.equal(late.rows[0].content_text, 'Late parent')
     const manual = await f.scan({ ...f.ctx, sweep: false })
     assert.equal(manual.rows.length, 7)
-    const bounded = await f.scan({ ...f.ctx, sweep: false, since: new Date(Date.now() - 10000).toISOString() })
+    const bounded = await f.scan({ ...f.ctx, sweep: false, since: new Date(now - 10000).toISOString() })
     assert.equal(bounded.rows.length, 6)
   } finally { await f.cleanup() }
 })

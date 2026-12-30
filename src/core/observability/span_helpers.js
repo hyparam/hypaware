@@ -165,48 +165,7 @@ export async function* withSpanIterator(name, attrs, fn, opts = {}) {
  * @ref LLP 0021#span-helpers [implements]: fresh root span (no parent) for boots / top-level commands
  */
 export async function runRoot(name, attrs, fn, opts = {}) {
-  const tracer = getTracer(opts.component ?? 'kernel')
-  const sanitized = buildAttrs(attrs)
-  return context.with(ROOT_CONTEXT, () => (
-    tracer.startActiveSpan(name, { attributes: sanitized, root: true }, async (span) => {
-      try {
-        const result = await fn(span)
-        // Read the same declared status `withSpan` does. `markSpanStatus` is
-        // exported from the package's public observability surface and takes
-        // a span, not a frame, so a caller cannot tell which helper opened
-        // the one it was handed; honoring it in only one of the two would
-        // make it silently inert on every boot and top-level command span.
-        const status = declaredStatuses.get(span) ?? sanitized.status
-        if (typeof status !== 'string' || status === 'ok') {
-          span.setStatus({ code: SpanStatusCode.OK })
-        } else {
-          span.setStatus({ code: SpanStatusCode.ERROR, message: String(status) })
-        }
-        return result
-      } catch (error) {
-        const { err, message } = reportable(error)
-        try {
-          span.recordException(err)
-        } catch { /* as in `withSpan`: unreadable, and the status still says what */ }
-        span.setStatus({ code: SpanStatusCode.ERROR, message })
-        // As in `withSpan`, and for the same reason: the bag stamped
-        // `status: 'ok'` at open, so a query filtering on the attribute rather
-        // than the status code counts this failure as a success
-        // (hyparam/hypaware#2342). In both helpers, because a caller cannot
-        // tell which one opened the span it holds.
-        span.setAttribute('status', 'failed')
-        // And the same `error_kind` rule: the bag's value is the default for
-        // a failure nothing named, not an overrule of the kind a body wrote
-        // before throwing (hyparam/hypaware#2364).
-        if (span.attributes.error_kind === undefined) {
-          span.setAttribute('error_kind', 'unhandled_exception')
-        }
-        throw err
-      } finally {
-        span.end()
-      }
-    })
-  ))
+  return context.with(ROOT_CONTEXT, () => withSpan(name, attrs, fn, opts))
 }
 
 /**

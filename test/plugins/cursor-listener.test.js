@@ -317,6 +317,43 @@ test('native recovery retries failed writes, survives restart, and serializes wi
   } finally { native.close(); await f.cleanup() }
 })
 
+test('status carries the line about unread chats, and drops the bare code of one', async () => {
+  const unread = { chats: 0, read: 0, listed: true }
+  const f = await fixture({ recoveryDelayMs: 5, unread })
+  const native = await cursorNativeFixture(path.dirname(f.readOptions.editorDb), f.root, 'editor')
+  try {
+    native.writeRoot(undefined, 'aborted')
+    await f.post(envelope(f.root, { conversation_id: native.session.id, hook_event_name: 'sessionEnd' }))
+    await waitFor(async () => (await f.source.status?.())?.lastError === 'native_in_progress')
+    assert.equal('summary_line' in ((await f.source.status?.())?.details ?? {}), false)
+    Object.assign(unread, { chats: 1, read: 5 })
+    const status = await f.source.status?.()
+    assert.equal(status?.lastError, undefined)
+    assert.match(String(status?.details?.summary_line), /^Cursor: 5 of 6 chats read whole, 1 not\./)
+  } finally { native.close(); await f.cleanup() }
+})
+
+test('a chat held with no folder open is left out by the live reader, with no retry and no error', async () => {
+  const f = await fixture({ recoveryDelayMs: 5 })
+  const native = await cursorNativeFixture(path.dirname(f.readOptions.editorDb), f.root, 'editor')
+  try {
+    const change = (path, value) => native.db.prepare('UPDATE cursorDiskKV SET value=json_set(value,?,json(?)) WHERE key=?')
+      .run(path, JSON.stringify(value), 'composerData:' + native.session.id)
+    change('$.workspaceIdentifier', { id: 'empty-window' })
+    // With turns, and then before anything was said in it.
+    for (const seen of [1, 2]) {
+      await f.post(envelope(f.root, { conversation_id: native.session.id, hook_event_name: 'sessionEnd' }))
+      await waitFor(async () => f.events.filter((event) => event === 'cursor.recovery.left_out').length === seen)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      const status = await f.source.status?.()
+      assert.deepEqual([status?.details?.native_failures, status?.details?.pending_recovery, status?.lastError], [0, 0, undefined])
+      assert.equal(f.events.filter((event) => event === 'cursor.recovery.left_out').length, seen)
+      change('$.conversationState', '~')
+    }
+    assert.equal(f.rows.length, 0)
+  } finally { native.close(); await f.cleanup() }
+})
+
 test('live native recovery attributes the hook version only to its matching generation', async () => {
   for (const generation of ['native-generation', 'different-generation', undefined]) {
     const f = await fixture({ recoveryDelayMs: 30 })

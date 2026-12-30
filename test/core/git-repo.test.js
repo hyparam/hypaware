@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { deriveRepoFromCwd } from '../../hypaware-core/plugins-workspace/claude/src/git_repo.js'
+import { createRepoLookup, deriveRepoFromCwd, redactRemoteUserinfo } from '../../src/core/backfill/git_repo.js'
 
 /**
  * Unit tests for the backfill-time repo recovery helper. The git runner is
@@ -81,4 +81,25 @@ test('returns empty for an absent cwd without invoking git', async () => {
   assert.deepEqual(await deriveRepoFromCwd(undefined, exec), {})
   assert.deepEqual(await deriveRepoFromCwd('', exec), {})
   assert.equal(called, false)
+})
+
+test('redactRemoteUserinfo strips credential userinfo from an https remote only', () => {
+  assert.equal(
+    redactRemoteUserinfo('https://x-access-token:ghs_SECRET@github.com/acme/repo.git'),
+    'https://github.com/acme/repo.git'
+  )
+  assert.equal(redactRemoteUserinfo('git@github.com:acme/repo.git'), 'git@github.com:acme/repo.git')
+  assert.equal(redactRemoteUserinfo(undefined), undefined)
+})
+
+test('one pair of probes per directory per pass, including concurrent lookups', async () => {
+  const { exec, calls } = gitStub({ config: 'https://example.org/a' })
+  const lookup = createRepoLookup(cwd => deriveRepoFromCwd(cwd, exec))
+  const first = lookup('/a')
+  assert.equal(lookup('/a'), first)
+  await lookup('/b')
+  assert.equal(await lookup('/a'), await first)
+  assert.equal(calls.length, 4)
+  await createRepoLookup(cwd => deriveRepoFromCwd(cwd, exec))('/a')
+  assert.equal(calls.length, 6)
 })

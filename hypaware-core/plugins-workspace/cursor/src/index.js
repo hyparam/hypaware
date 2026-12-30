@@ -8,7 +8,7 @@ import { SessionIgnoreSet } from '../../../../src/core/control/session_ignore_st
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
 import { ensureAiGatewayStorageContracts } from '../../ai-gateway/src/storage_contracts.js'
-import { runSessionIgnore, runSessionStatus, runSessionUnignore } from '../../ai-gateway/src/session_command.js'
+import { registerSessionCommands } from '../../ai-gateway/src/session_command.js'
 import { registerSkills } from '../../../skills/index.js'
 import { attachCursorHooks } from './attach.js'
 import { cursorListenPort, validateCursorConfig } from './config.js'
@@ -41,11 +41,13 @@ export async function activate(ctx) {
   const localPolicyPath = localOnlyListPath(readObservabilityEnv(ctx.env).stateDir)
   const ignoredSessions = new SessionIgnoreSet(readObservabilityEnv(ctx.env).stateDir, ctx.log)
   const activeRecoveries = new Set()
+  // Written by the scheduled sweep, read by the source's status.
+  const unread = { chats: 0, read: 0, listed: true }
   const cloudConfigured = await fs.lstat(cursorCloudConnectionPath(ctx.paths.stateDir)).then(() => true, error => {
     if (error.code === 'ENOENT') return false
     throw error
   })
-  if (!cloudConfigured) ctx.backfills.register(createCursorBackfillProvider({ env: ctx.env, localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries, config: ctx.config }))
+  if (!cloudConfigured) ctx.backfills.register(createCursorBackfillProvider({ env: ctx.env, localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries, unread, config: ctx.config }))
   ctx.sources.register({
     name: CLIENT_NAME,
     plugin: PLUGIN_NAME,
@@ -54,13 +56,13 @@ export async function activate(ctx) {
     async start(sourceCtx) {
       const connection = cloudConfigured ? await readCursorCloudConnection(ctx.paths.stateDir) : undefined
       if (cloudConfigured && !connection) throw new CursorCloudError('cloud_disconnected')
-      return createStartCursorSource({ localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries,
+      return createStartCursorSource({ localOnlyListPath: localPolicyPath, ignoredSessions, activeRecoveries, unread,
         ...(connection ? { cloud: { connection, stateDir: ctx.paths.stateDir } } : {}),
       })(sourceCtx)
     },
   })
 
-  registerSessionCommands(ctx)
+  registerSessionCommands(ctx, PLUGIN_NAME)
   registerCursorCloudCommands(ctx)
   registerSkills(ctx, PLUGIN_NAME, CLIENT_NAME)
 
@@ -123,36 +125,4 @@ export async function activate(ctx) {
       )
     },
   })
-}
-
-/** @param {PluginActivationContext} ctx */
-function registerSessionCommands(ctx) {
-  if (ctx.commands.get('session ignore')) return
-  for (const command of [
-    {
-      name: 'session ignore',
-      summary: 'Stop recording this AI session on every local recorder (in-memory, until the daemon restarts)',
-      usage: 'hyp session ignore [session-id] [--json]',
-      run: runSessionIgnore,
-    },
-    {
-      name: 'session unignore',
-      summary: 'Resume recording this AI session',
-      usage: 'hyp session unignore [session-id] [--json]',
-      run: runSessionUnignore,
-    },
-    {
-      name: 'session status',
-      summary: 'Report whether this AI session is being dropped right now (fails closed)',
-      usage: 'hyp session status [session-id] [--json]',
-      run: runSessionStatus,
-    },
-  ]) {
-    ctx.commands.register({
-      ...command,
-      plugin: PLUGIN_NAME,
-      category: 'capture-movement',
-      audience: 'everyday',
-    })
-  }
 }

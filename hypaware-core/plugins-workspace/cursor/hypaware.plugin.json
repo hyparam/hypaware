@@ -54,7 +54,7 @@
         "name": "session ignore",
         "category": "capture-movement",
         "audience": "everyday",
-        "summary": "Stop recording this AI session on every local recorder (in-memory, until the daemon restarts)"
+        "summary": "Stop recording this AI session on every local recorder (saved until explicitly unignored)"
       },
       {
         "name": "session unignore",

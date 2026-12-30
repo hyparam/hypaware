@@ -2767,6 +2767,8 @@ export interface AiGatewayProjectedMessage {
    * the field exists to fix (LLP 0194).
    */
   provider?: string
+  /** The folder this message goes by, when it is not the exchange's (LLP 0654). */
+  cwd?: string
   entrypoint?: string
   user_type?: string
   permission_mode?: string
@@ -3322,7 +3324,8 @@ export interface BackfillEvent {
    * `import_unavailable` with a string `attributes.note` tells the person
    * the import could not run (a missing CLI, say) rather than found nothing:
    * the runner keeps the first such note, capped, for the setup and
-   * `hyp backfill` output.
+   * `hyp backfill` output. `import_incomplete` with `attributes.lines` says
+   * what an import that did run could not read; `hyp backfill` prints it.
    */
   event: string
   /** Optional structured attributes. */

@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -8,11 +9,6 @@ import path from 'node:path'
 
 import { runPluginUpdate } from '../../src/core/commands/plugin.js'
 import { pluginLockPath } from '../../src/core/plugin_install/paths.js'
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
-}
 
 /**
  * A healthy local-dir lock row for `name`.

@@ -20,9 +20,10 @@ import {
   withTurnOrigin,
 } from './transcripts.js'
 import { createSessionContextReader, pickLatestMatching } from './session_context.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { deriveRepoFromCwd } from '../../../../src/core/backfill/git_repo.js'
 import { anthropicMessageAttributes } from './anthropic.js'
-import { createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'
+import { deriveIsUserInput } from '../../ai-gateway/src/is_user_input.js'
+import { CLASS_RANK, createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'
 import {
   AI_GATEWAY_MESSAGES_DATASET,
   errMessage,
@@ -492,18 +493,18 @@ async function* runClaudeBackfill(args) {
         continue
       }
 
-      const windowed = filterByWindow(sessionEntries, window)
       const record = pickLatestMatching(sessionRecords, { sessionId, transcriptPath: filePath })
 
-      // @ref LLP 0050 [implements]: capture-seam drop for backfill. Skip an
-      // ignored session BEFORE projecting/writing it, else `hyp backfill` would
-      // silently re-import the exact sessions ignored live (LLP 0049#requirements
-      // R1). The cwd precedence mirrors projectedExchangeFromEntries (the
-      // hook-written record wins, else the first transcript line's cwd), so the
-      // session is tested on the same cwd the row would have carried.
-      const sessionCwd = record?.cwd ?? windowed.find((entry) => entry.cwd)?.cwd
-      const sessionPolicy = sessionCwd ? resolver.resolve(sessionCwd) : null
-      if (sessionPolicy?.class === 'ignore') {
+      // @ref LLP 0050 [implements]: capture-seam drop for backfill, before
+      // projecting or writing (LLP 0049#requirements R1).
+      // @ref LLP 0654#rule [implements]: each line by its own folder, decided on the whole session, before the window cuts it
+      const { strictest, waiting } = nameLineFolders(sessionEntries, resolver, record?.cwd)
+      /** @param {TranscriptEntry} entry */
+      const isIgnored = (entry) => !!entry.cwd && resolver.resolve(entry.cwd).class === 'ignore'
+      const windowed = filterByWindow(sessionEntries, window)
+      const ignored = windowed.find(isIgnored)
+      if (ignored?.cwd) {
+        const sessionPolicy = resolver.resolve(ignored.cwd)
         // A fail-safe clamp (declared token unimplemented) escalates to warn
         // so an operator can tell it from an intended ignore (R3 SHOULD).
         log[sessionPolicy.warn ? 'warn' : 'info']('claude.backfill.usage_policy_drop', {
@@ -515,10 +516,11 @@ async function* runClaudeBackfill(args) {
           status: 'ok',
           ...(sessionPolicy.warn ? { warn: sessionPolicy.warn } : {}),
         })
-        continue
       }
-      // @ref LLP 0624#scoped [implements]: a folder-limited import skips another folder's session before projecting it
-      if (ctx.folder && !(sessionCwd && isEqualOrDescendant(path.resolve(sessionCwd), ctx.folder))) continue
+      const taken = new Set(windowed.filter((entry) => !waiting.has(entry) && !isIgnored(entry)))
+      // @ref LLP 0624#scoped [implements]: a folder-limited import skips a session with no line in that folder before projecting it
+      const { folder } = ctx
+      if (folder ? ![...taken].some(({ cwd }) => cwd && isEqualOrDescendant(path.resolve(cwd), folder)) : taken.size === 0) continue
 
       // Claude Desktop writes its sessions into THIS transcript tree, tagged
       // `entrypoint: "claude-desktop"`. Importing them because they happen to
@@ -567,14 +569,16 @@ async function* runClaudeBackfill(args) {
         record,
         agentMeta,
         deriveRepo: deriveRepoCached,
+        taken,
       })
       if (!exchange) continue
 
       // @ref LLP 0556#updates: title records have no timestamp and must be
       // read from the whole file, including records outside the message window.
+      // @ref LLP 0654#carried [implements]: a name speaks of the whole chat
       let title
       let titleRevision = 0
-      for (const entry of sessionEntries) {
+      for (const entry of strictest && resolver.resolve(strictest).class === 'ignore' ? [] : sessionEntries) {
         if (!entry.session_title) continue
         titleRevision++
         if (entry.session_title_kind === 'custom-title' || title?.kind !== 'custom-title') {
@@ -585,6 +589,7 @@ async function* runClaudeBackfill(args) {
         updatedAt: new Date((fingerprint ?? await transcriptFingerprint(filePath)).mtimeMs).toISOString(),
         revision: String(title.revision),
       }) : false
+      if (titleCaptured) exchange.messages[exchange.messages.length - 1].cwd = strictest
 
       sessionsProjected += 1
       messagesProjected += exchange.messages.length
@@ -713,6 +718,76 @@ function groupBySession(entries) {
   return bySession
 }
 
+/** Tools that return what a subagent or a background task said, wherever that ran. */
+const CARRYING_TOOLS = new Set(['Agent', 'Task', 'TaskOutput', 'BashOutput'])
+/** Where Claude Code saves the output of a background task, and a result too long for the chat. */
+const SAVED_OUTPUT = /[\\/](tasks[\\/][^\\/\s]+\.output\b|tool-results[\\/])/
+
+/**
+ * Give every line of a session the folder it goes by, in its `cwd`: the one it
+ * names, or the strictest of the session for text that Claude Code brings in
+ * from elsewhere. `waiting` holds the results that have no reply yet.
+ *
+ * @ref LLP 0654#rule [implements]
+ * @param {TranscriptEntry[]} entries in time order
+ * @param {UsagePolicyResolver} resolver
+ * @param {string | undefined} fallback for a line that names no folder
+ * @returns {{ strictest: string | undefined, waiting: Set<TranscriptEntry> }}
+ */
+function nameLineFolders(entries, resolver, fallback) {
+  /** @param {string | undefined} a @param {string | undefined} b @returns {string | undefined} `a`, unless `b` is stricter */
+  const stricter = (a, b) => !a || (b && b !== a && CLASS_RANK[resolver.resolve(b).class] > CLASS_RANK[resolver.resolve(a).class]) ? b : a
+  /** @type {string | undefined} */
+  let strictest
+  /** @type {Map<unknown, { carries: boolean, line: TranscriptEntry }>} */
+  const calls = new Map()
+  for (const entry of entries) {
+    entry.cwd ??= fallback
+    strictest = stricter(strictest, entry.cwd)
+    for (const { id, name, input } of blocksOf(entry, 'tool_use')) {
+      const { file_path, command } = isPlainObject(input) ? input : {}
+      calls.set(id, { carries: CARRYING_TOOLS.has(String(name)) || SAVED_OUTPUT.test(`${file_path} ${command}`), line: entry })
+    }
+  }
+  /** @type {Set<TranscriptEntry>} */
+  const waiting = new Set()
+  // The next assistant line, and the next one of another message.
+  /** @type {TranscriptEntry | undefined} */
+  let next
+  /** @type {TranscriptEntry | undefined} */
+  let nextMessage
+  for (const entry of entries.toReversed()) {
+    if (entry.role === 'assistant') {
+      if (next?.messageId !== entry.messageId) nextMessage = next
+      next = entry
+    }
+    if (entry.role !== 'user') continue
+    const results = blocksOf(entry, 'tool_result')
+    if (results.length === 0 && !isTyped(entry)) entry.cwd = stricter(entry.cwd, strictest)
+    for (const block of results) {
+      // After a `cd` the result can still name the old folder, and so can another
+      // call of the same message. The reply has the new one.
+      // @ref LLP 0654#results [implements]
+      const call = calls.get(block.tool_use_id)
+      const reply = next?.messageId && next.messageId === call?.line.messageId ? nextMessage : next
+      entry.cwd = !call || call.carries ? stricter(entry.cwd, strictest) : stricter(stricter(entry.cwd, call.line.cwd), reply?.cwd)
+      if (!reply) waiting.add(entry)
+    }
+  }
+  return { strictest, waiting }
+}
+
+/** @param {TranscriptEntry} entry @param {string} type @returns {Record<string, unknown>[]} */
+function blocksOf({ content }, type) {
+  return Array.isArray(content) ? content.filter((block) => isPlainObject(block) && block.type === type) : []
+}
+
+/** Did the person send this line? Claude Code marks those. @param {TranscriptEntry} entry */
+function isTyped(entry) {
+  const { role, is_compact_summary, is_sidechain } = entry
+  return deriveIsUserInput({ role, is_compact_summary, is_sidechain, attributes: withTurnOrigin(undefined, entry) }) === true
+}
+
 /**
  * Project one session's entries into an `AiGatewayProjectedExchange`.
  * Returns `undefined` when no entry carries a usable message (so the
@@ -726,11 +801,13 @@ function groupBySession(entries) {
  *   agentMeta: Map<string, { tool_use_id: string, fork?: boolean }>,
  *   deriveRepo: (cwd: string | undefined) => Promise<{ git_remote?: string, repo_root?: string }>,
  *   usageCarrier?: 'first' | 'last',
- * }} args
+ *   taken?: Set<TranscriptEntry>,
+ * }} args `taken` are the entries to project, each under the folder it names;
+ *   without it all are, under the folder of the session
  * @returns {Promise<AiGatewayProjectedExchange | undefined>}
  */
 export async function projectedExchangeFromEntries(args) {
-  const { sessionId, entries, clientName, record, agentMeta, deriveRepo, usageCarrier = 'last' } = args
+  const { sessionId, entries, clientName, record, agentMeta, deriveRepo, usageCarrier = 'last', taken } = args
   /** @type {AiGatewayProjectedMessage[]} */
   const messages = []
   /** @type {string | undefined} */
@@ -739,6 +816,7 @@ export async function projectedExchangeFromEntries(args) {
   let startedAtMs
   /** @type {string | undefined} */
   let transcriptCwd
+  let position = 0
   // Usage is a response-level (per API message) figure that Claude Code
   // duplicates onto every block line of an assistant turn. By default record
   // the last block per API message id so usage is stamped on only one block:
@@ -755,12 +833,18 @@ export async function projectedExchangeFromEntries(args) {
     // Capture before the message filter: cwd rides every transcript line, not
     // only the ones that project to a message, and it's the only repo signal a
     // pre-0032 session carries.
-    if (!transcriptCwd && entry.cwd) transcriptCwd = entry.cwd
+    if (!transcriptCwd && entry.cwd && taken?.has(entry) !== false) transcriptCwd = entry.cwd
     // A line with no API message id is its own single-block message → keep its
     // usage; otherwise only the selected block of the message carries it.
     const stampUsage = !entry.messageId || usageIndexByMessageId.get(entry.messageId) === index
     const message = projectedMessageFromEntry(entry, agentMeta, stampUsage)
     if (!message) continue
+    if (taken) {
+      // The place in the session does not depend on what is left out.
+      message.message_index = position++
+      if (!taken.has(entry)) continue
+      message.cwd = entry.cwd
+    }
     messages.push(message)
     if (!clientVersion && entry.client_version) clientVersion = entry.client_version
     if (entry.timestampMs !== undefined && (startedAtMs === undefined || entry.timestampMs < startedAtMs)) {

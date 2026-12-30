@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,20 +23,6 @@ import { createCommandRegistry } from '../../src/core/registry/commands.js'
 
 const QUESTION = 'This will create ~/.hypignore and exclude projects under your home directory from recording and history imports. To exclude just one project, run `hyp privacy ignore /path/to/project`. Continue? [y/N] '
 const WARNING = 'warning: this created ~/.hypignore, which excludes projects under your home directory from recording and history imports. To undo it, run `hyp privacy unignore` from your home directory. To exclude just one project, run `hyp privacy ignore /path/to/project`.\n'
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** @returns {CommandRegistration} */
 function ignoreCommand() {

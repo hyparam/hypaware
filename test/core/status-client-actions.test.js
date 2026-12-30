@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -43,11 +44,6 @@ async function writeMarkers(hypHome, byKind) {
   const dir = path.join(hypHome, 'hypaware', 'state')
   await fs.mkdir(dir, { recursive: true })
   await fs.writeFile(path.join(dir, 'client-actions.json'), JSON.stringify(byKind, null, 2) + '\n')
-}
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
 }
 
 /** @param {ClientActionReport[]} actions */

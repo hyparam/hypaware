@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fsSync from 'node:fs'
@@ -23,15 +24,6 @@ import { wizardItinerary } from '../../src/core/cli/wizard/steps.js'
 // @ref LLP 0532#refusal [tests]: a refusal skips only Claude's attach; the other clients are byte-identical
 
 const SETTINGS_SEED = '{\n  "theme": "dark"\n}\n'
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * A temp home with a seeded Claude settings file, the real Claude adapter

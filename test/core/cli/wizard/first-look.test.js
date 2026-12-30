@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -11,15 +12,6 @@ import { AUTO_REFRESH_FAILURE_MESSAGE } from '../../../../src/core/query/sql.js'
 // runs, and that it can never fail a finished install. The block's layout
 // is covered by test/core/query-overview.test.js.
 // @ref LLP 0135#first-look [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 const PROVIDER_ROWS = [
   { provider: 'anthropic', model: 'claude-opus-5', input_tokens: 200, cached_tokens: 4000, output_tokens: 42 },
