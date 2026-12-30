@@ -1,6 +1,7 @@
 // @ts-check
 
 import { Buffer } from 'node:buffer'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,6 +14,72 @@ import { compareStrings } from 'hypaware/core/util'
  */
 
 export const BLOB_STORE_KIND = 'local-fs'
+
+/** What `link` answers on a disk without hard links. EISDIR is libuv's name for it on Windows. */
+const NO_HARD_LINKS = ['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EISDIR']
+
+/**
+ * Create `dest` with its whole content, or fail with EEXIST. The bytes go into
+ * a second file, and a hard link then gives them the name. On a disk without
+ * hard links (exFAT, some network mounts) they are written under the name itself.
+ *
+ * @ref LLP 0658#whole-object [implements]: a name that decides a commit appears only with its content
+ * @param {string} dest
+ * @param {Uint8Array} bytes
+ */
+async function createObject(dest, bytes) {
+  // Readers of a table take no `.tmp`, and the server's cleanup removes it.
+  const staged = path.join(path.dirname(dest), `${randomUUID()}.tmp`)
+  try {
+    await createFile(staged, bytes, { sync: true })
+    if (await linkNew(staged, dest)) return
+  } finally {
+    await fs.rm(staged, { force: true }).catch(() => {})
+  }
+  // No sync: readers see the name already, and a sync that fails would take it back.
+  await createFile(dest, bytes, { sync: false })
+}
+
+/**
+ * Link `staged` to `dest`. False when the disk has no hard links.
+ *
+ * @param {string} staged
+ * @param {string} dest
+ */
+async function linkNew(staged, dest) {
+  try {
+    await fs.link(staged, dest)
+    return true
+  } catch (err) {
+    // On NFS a link that was made can be reported as failed (link(2), BUGS).
+    if ((await fs.stat(staged)).nlink > 1) return true
+    if (NO_HARD_LINKS.includes(String(/** @type {NodeJS.ErrnoException} */ (err).code))) return false
+    throw err
+  }
+}
+
+/**
+ * Write a new file and take it away again when the write fails. `wx` makes sure
+ * that the file taken away is the one this call made.
+ *
+ * @param {string} file
+ * @param {Uint8Array} bytes
+ * @param {{ sync: boolean }} opts
+ */
+async function createFile(file, bytes, { sync }) {
+  const handle = await fs.open(file, 'wx', 0o600)
+  try {
+    try {
+      await handle.writeFile(bytes)
+      if (sync) await handle.sync()
+    } finally {
+      await handle.close()
+    }
+  } catch (err) {
+    await fs.rm(file, { force: true }).catch(() => {})
+    throw err
+  }
+}
 
 /**
  * Resolve the BlobStore base directory at activation time.
@@ -112,15 +179,8 @@ export function createLocalFsBlobStore({ baseDir }) {
       await fs.mkdir(dir, { recursive: true, mode: 0o700 })
       const bytes = await materializeBody(input.body)
       if (input.ifNoneMatch === '*') {
-        // Conditional create: use O_EXCL so a concurrent writer cannot
-        // race past us. node:fs/promises maps O_EXCL via `flag: 'wx'`.
         try {
-          const handle = await fs.open(dest, 'wx', 0o600)
-          try {
-            await handle.writeFile(bytes)
-          } finally {
-            await handle.close()
-          }
+          await createObject(dest, bytes)
         } catch (err) {
           if (err && /** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
             const wrapped = /** @type {Error & { errorKind?: string, key?: string }} */ (
@@ -235,7 +295,12 @@ export function createLocalFsBlobStore({ baseDir }) {
                 continue
               }
               if (!entry.isFile()) continue
-              const stat = await fs.stat(full)
+              const stat = await fs.stat(full).catch((err) => {
+                // The second file of a write that ended since the readdir.
+                if (err.code === 'ENOENT' && full.endsWith('.tmp')) return null
+                throw err
+              })
+              if (!stat) continue
               const rel = path.relative(root, full).split(path.sep).join('/')
               if (prefix.length > 0 && !rel.startsWith(stripTrailingSlash(prefix))) continue
               results.push({

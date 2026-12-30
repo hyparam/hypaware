@@ -12,6 +12,9 @@
 published makes WHICH directory the sweep was pointed at load-bearing, so a
 cursor whose `tableDir` resolves outside its partition is now rejected at the
 reader and names no live generation at all)
+**Extended-by:** [LLP 0658](./0658-local-fs-creates-an-object-whole.decision.md)
+(#no-link-no-cache: the `local-fs` blob store creates an object by a link too,
+and writes under the name itself only on a disk without hard links)
 
 > The intrinsic cache has no catalog service, no lock file, and no lease. A
 > conditional Iceberg commit (`ifNoneMatch: '*'`) publishes by staging the
