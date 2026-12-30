@@ -18,6 +18,8 @@ import { projectOpenCodeSnapshot } from '../../hypaware-core/plugins-workspace/o
 import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
 import { createSourceWithholdResolver } from '../../src/core/cache/source-withhold.js'
 import { runBackfillProvider } from '../../src/core/commands/backfill.js'
+import { SessionIgnoreSet, loadSessionForkFingerprints, writeSessionForkFingerprint } from '../../src/core/control/session_ignore_store.js'
+import { createUsagePolicyResolver } from '../../src/core/usage-policy/index.js'
 import {
   createBackfillMaterializerRegistry,
   createBackfillRegistry,
@@ -1697,5 +1699,218 @@ test('transcript origin and promptSource are promoted onto the backfilled row', 
     assert.equal(byId.get('u-asst')?.origin, undefined)
   } finally {
     await env.cleanup()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// A long session, handed on in parts
+// ---------------------------------------------------------------------------
+
+const LONG = 'sess-long'
+
+/**
+ * Eight messages: a prompt from another folder, two tool calls with their
+ * results, a subagent's two lines between them, and a last reply.
+ *
+ * @param {string} [entrypoint]
+ */
+function longSession(entrypoint) {
+  /** @param {string} name @param {Record<string, unknown>} rest */
+  const line = (name, rest) => ({ sessionId: LONG, uuid: name, entrypoint, cwd: '/work/open', ...rest })
+  /** @param {string} name @param {unknown[]} content @param {Record<string, unknown>} [rest] */
+  const said = (name, content, rest) => line(name, { type: 'assistant', message: { role: 'assistant', id: `msg-${name}`, content, usage: { input_tokens: 1, output_tokens: 1 } }, ...rest })
+  /** @param {string} name @param {string} id */
+  const result = (name, id) => line(name, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'text' }] } })
+  const agent = { isSidechain: true, agentId: 'a1' }
+  return [
+    line('first', { type: 'user', cwd: '/work/first', origin: { kind: 'human' }, message: { role: 'user', content: 'go' } }),
+    said('call-1', [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]),
+    said('side-1', [{ type: 'text', text: 'aside' }], agent),
+    result('result-1', 't1'),
+    said('call-2', [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }]),
+    result('result-2', 't2'),
+    said('side-2', [{ type: 'text', text: 'aside again' }], agent),
+    said('last', [{ type: 'text', text: 'done' }]),
+    line('title', { type: 'ai-title', aiTitle: 'a name' }),
+  ].map((row, i) => ({ ...row, timestamp: new Date(Date.UTC(2026, 4, 20, 10, 0, i)).toISOString() }))
+}
+
+/**
+ * One run in the runner's order: each item becomes rows before the next is read.
+ *
+ * @param {{ homeDir: string, stateFile: string }} env
+ * @param {number | undefined} messagesPerPart
+ * @param {Partial<BackfillRunContext>} [overrides]
+ * @param {Partial<Parameters<typeof createClaudeBackfillProvider>[0]>} [options]
+ */
+async function importInParts(env, messagesPerPart, overrides, options) {
+  const provider = createClaudeBackfillProvider({ ...env, messagesPerPart, ...options })
+  const materializer = aiGatewayBackfillMaterializer()
+  const ctx = /** @type {any} */ ({ log: captureLog().log, env: {}, storage: {}, runToken: {} })
+  let items = 0
+  /** @type {Record<string, unknown>[]} */
+  const rows = []
+  for await (const yielded of provider.run({ ...runContext().ctx, ...overrides })) {
+    if (yielded.type === 'event') continue
+    items++
+    rows.push(...await materializer.materialize(/** @type {BackfillItem} */ (yielded), ctx))
+  }
+  return { items, rows }
+}
+
+/**
+ * A runner whose storage finds what it stored before, as the real one does.
+ *
+ * @param {{ homeDir: string }} env
+ * @param {BackfillContribution} provider
+ * @param {(writes: number, rows: Record<string, unknown>[]) => void} onWrite called before each write
+ */
+function stageStoredRunner(env, provider, onWrite) {
+  const { ctx, appended, materializers } = stageRunner(env, provider)
+  materializers.register(aiGatewayBackfillMaterializer())
+  const storage = /** @type {any} */ (ctx.storage)
+  storage.discoverCachePartitions = async () => [{ dataset: DATASET_NAME, partition: {}, path: 'p', epoch: 1 }]
+  storage.readRows = async function* () { yield* [...appended] }
+  storage.readSpooledRows = async function* () {}
+  const append = storage.appendRows
+  let writes = 0
+  storage.appendRows = async (/** @type {any[]} */ ...args) => {
+    onWrite(++writes, args[2])
+    return append(...args)
+  }
+  const run = () => runBackfillProvider({ ctx, provider: 'claude', dryRun: false, devRunId: 'parts', sweep: true })
+  return { appended, run }
+}
+
+test('a session in parts gives the rows of the whole session', async () => {
+  const env = await stageEnv()
+  const owners = new Map([['claude-desktop', { client: 'claude-desktop', plugin: '@hypaware/claude-desktop', configured: true }]])
+  const resolver = createUsagePolicyResolver({
+    existsSync: (p) => p === path.resolve('/work/first/.hypignore'),
+    readFileSync: () => 'ignore\n',
+  })
+  try {
+    for (const entrypoint of ['cli', 'claude-desktop']) {
+      const lines = longSession(entrypoint)
+      await writeRawTranscript(env, 'repo-a', 'one.jsonl', lines)
+      // The same session in a second file is an item of its own, as before.
+      await writeRawTranscript(env, 'repo-a', 'two.jsonl', lines.slice(3))
+      for (const policy of [undefined, resolver]) {
+        const whole = await importInParts(env, undefined, { entrypointOwners: owners }, { resolver: policy })
+        assert.equal(whole.items, 2)
+        assert.equal(whole.rows[0].message_index, policy ? 1 : 0, 'a session need not start at 0')
+        assert.equal(whole.rows[0].client_name, entrypoint === 'cli' ? 'claude' : 'claude-desktop')
+        assert.deepEqual(whole.rows.filter((row) => row.part_type === 'tool_result').map((row) => row.tool_name), ['Bash', 'Read', undefined, 'Read'])
+        for (const size of [1, 2, 3, 5]) {
+          const parts = await importInParts(env, size, { entrypointOwners: owners }, { resolver: policy })
+          assert.ok(parts.items > 2)
+          assert.deepEqual(parts.rows, whole.rows, `${entrypoint}, ${size} messages in a part`)
+        }
+      }
+    }
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('a folder-limited import and a dry run get a session whole', async () => {
+  const env = await stageEnv()
+  try {
+    await writeTranscript(env, 'repo-a', LONG, longSession())
+    assert.equal((await importInParts(env, 2)).items, 5)
+    assert.equal((await importInParts(env, 2, { folder: path.resolve('/work/open') })).items, 1)
+    assert.equal((await importInParts(env, 2, { dryRun: true })).items, 1)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('an import that stops after the first part is completed by the next, and then only new lines are written', async () => {
+  const env = await stageEnv()
+  try {
+    const file = await writeTranscript(env, 'repo-a', LONG, longSession())
+    const whole = await importInParts(env, undefined)
+    const provider = createClaudeBackfillProvider({ ...env, messagesPerPart: 2 })
+    const { appended, run } = stageStoredRunner(env, provider, (writes) => { if (writes === 2) throw new Error('stopped') })
+
+    assert.equal((await run()).ok, false)
+    assert.equal(appended.length, 2)
+    assert.equal((await run()).ok, true)
+    assert.deepEqual(appended, whole.rows)
+
+    await fs.appendFile(file, JSON.stringify({ ...longSession()[7], uuid: 'later', timestamp: '2026-05-20T11:00:00.000Z' }) + '\n')
+    await run()
+    assert.deepEqual(appended.slice(whole.rows.length).map((row) => [row.message_id, row.previous_message_id, row.message_index]), [['later', ['last'], 8]])
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('a session stops when its rules change between two parts, and a later sweep completes it', async () => {
+  const FIRST = path.resolve('/work/first')
+  const VISITED = path.resolve('/work/visited')
+  const copied = '0000000c-0000-4000-8000-000000000001'
+  // Only the first part names VISITED and holds the copied line. The title goes by FIRST.
+  const lines = longSession().map((row) => row.uuid === 'call-1' ? { ...row, uuid: copied, cwd: VISITED } : row)
+  // A later file with the same copied line and a reply of its own.
+  const copy = conversationRows('sess-copy').map((row, i) => ({ ...row, uuid: i ? 'copy-goes-on' : copied }))
+  /** @param {SessionIgnoreSet} ignores @param {string} id */
+  const ignore = (ignores, id) => {
+    ignores.add(id)
+    assert.ok(writeSessionForkFingerprint(ignores.stateDir, id, { head: [copied], own: [copied], ownStart: 0 }))
+    return () => ignores.delete(id)
+  }
+  /** @type {Array<[string, Record<string, string>, (change: { ignores: SessionIgnoreSet, marks: Map<string, string> }) => () => void, string?]>} */
+  const changes = [
+    ['the session', {}, ({ ignores }) => ignore(ignores, LONG)],
+    ['the session it was copied from', {}, ({ ignores }) => ignore(ignores, 'sess-parent')],
+    ['the mark alone', {}, ({ ignores }) => { ignores.add(LONG); return () => ignores.delete(LONG) }],
+    // The mark is there before the run, only the fingerprint comes in between.
+    ['the fingerprint alone', {}, ({ ignores }) => ignore(ignores, 'sess-parent'), 'sess-parent'],
+    ['a folder, to ignore', {}, ({ marks }) => { marks.set(VISITED, 'ignore'); return () => marks.delete(VISITED) }],
+    ['a folder, to local-only', {}, ({ marks }) => { marks.set(VISITED, 'local-only'); return () => marks.delete(VISITED) }],
+    ['a folder, to a looser class', { [FIRST]: 'local-only', [VISITED]: 'local-only' }, ({ marks }) => { marks.delete(FIRST); return () => marks.set(FIRST, 'local-only') }],
+  ]
+  for (const [name, before, change, marked] of changes) {
+    const env = await stageEnv()
+    try {
+      await writeTranscript(env, 'repo-a', LONG, lines)
+      await writeTranscript(env, 'repo-b', 'sess-other', conversationRows('sess-other'))
+      await writeTranscript(env, 'repo-c', 'sess-copy', copy)
+      const marks = new Map(Object.entries(before))
+      const ignores = new SessionIgnoreSet(path.join(env.homeDir, 'ignores'))
+      if (marked) ignores.add(marked)
+      const options = {
+        // The importer reads the store itself, as in a process beside the recorder.
+        ignoredSessions: new SessionIgnoreSet(ignores.stateDir),
+        resolver: createUsagePolicyResolver({
+          ttlMs: 0,
+          existsSync: (p) => marks.has(path.dirname(p)) && path.basename(p) === '.hypignore',
+          readFileSync: (p) => marks.get(path.dirname(String(p))) ?? '',
+        }),
+      }
+      /** @param {Record<string, unknown>[]} rows @param {string} id */
+      const of = (rows, id) => rows.filter((row) => row.session_id === id)
+      const whole = (await importInParts(env, undefined, {}, options)).rows
+
+      const provider = createClaudeBackfillProvider({ ...env, ...options, messagesPerPart: 2 })
+      /** @type {(() => void) | undefined} */
+      let undo
+      const { appended, run } = stageStoredRunner(env, provider, (_, rows) => {
+        if (rows[0].session_id === LONG) undo ??= change({ ignores, marks })
+      })
+      assert.equal((await run()).ok, true)
+      assert.deepEqual(of(appended, LONG), of(whole, LONG).slice(0, 2), `${name}: no further part`)
+      assert.deepEqual(of(appended, 'sess-other'), of(whole, 'sess-other'), `${name}: the next file is imported`)
+      const own = of(appended, 'sess-copy').some((row) => row.message_id === 'copy-goes-on')
+      assert.equal(own, loadSessionForkFingerprints(ignores.stateDir).length === 0, `${name}: the copy in a later file goes by the new list`)
+
+      undo?.()
+      assert.equal((await run()).ok, true)
+      assert.deepEqual(of(appended, LONG), of(whole, LONG), `${name}: the rest arrives once, with its links`)
+      assert.equal((await run()).scanned, 0, `${name}: and the file is not read again`)
+    } finally {
+      await env.cleanup()
+    }
   }
 })
