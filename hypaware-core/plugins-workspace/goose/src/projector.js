@@ -1,6 +1,6 @@
 // @ts-check
 
-import { deriveRepoFromCwd } from './git_repo.js'
+import { deriveRepoFromCwd } from '../../../../src/core/backfill/git_repo.js'
 import { createUsagePolicyResolver } from '../../../../src/core/usage-policy/index.js'
 import { projectedExchangeItem } from '../../../../src/core/backfill/scan_util.js'
 import { captureSessionTitle } from '../../../../src/core/backfill/session_title.js'

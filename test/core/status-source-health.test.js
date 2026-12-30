@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -58,11 +59,6 @@ function writeSnapshot(stateRoot, health) {
     sources: [{ name: 'github', plugin: '@hypaware/github', state: 'started', health }],
     sinks: [],
   }))
-}
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
 }
 
 /** @param {HypAwareStatusReport} report */

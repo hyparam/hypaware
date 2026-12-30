@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -45,19 +46,6 @@ async function makeHome() {
  */
 async function writeRawStatus(runDir, value) {
   await fs.writeFile(path.join(runDir, 'status.json'), JSON.stringify(value))
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 /**

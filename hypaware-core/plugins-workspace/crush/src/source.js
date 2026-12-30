@@ -26,7 +26,7 @@ import { Attr, withSpan } from '../../../../src/core/observability/index.js'
 import { isPartitionMutationBusy } from '../../../../src/core/util/mutation_guard.js'
 import { readObservabilityEnv } from '../../../../src/core/observability/env.js'
 import { createUsagePolicyResolver, localOnlyListPath } from '../../../../src/core/usage-policy/index.js'
-import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND } from '../../../../src/core/backfill/scan_util.js'
+import { AI_GATEWAY_MESSAGES_DATASET, PROJECTED_EXCHANGE_KIND, commitProjectedBatch } from '../../../../src/core/backfill/scan_util.js'
 import { markerName, refreshSessionIgnores, sessionIgnoreLoadError } from '../../../../src/core/control/session_ignore_store.js'
 import { groupThousands } from '../../../../src/core/util/format_number.js'
 import { compareStrings } from '../../../../src/core/util/compare_strings.js'
@@ -40,7 +40,7 @@ import {
 import { openCrushDb } from './crush_db.js'
 import { MAX_DATABASES, createDiscoveryState, discoverDatabases, fileSig } from './discovery.js'
 import { CrushDbError } from './errors.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { readCrushWatermark, writeCrushWatermark } from './watermark.js'
 
@@ -322,17 +322,7 @@ async function pollOnce(runner, ctx) {
   const releases = []
   /** @type {Map<string, string>} */
   const claimedBy = new Map()
-  /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-  const repoCache = new Map()
-  const deriveRepo = (/** @type {string | undefined} */ cwd) => {
-    const key = cwd ?? ''
-    let derived = repoCache.get(key)
-    if (!derived) {
-      derived = deriveRepoFromCwd(cwd)
-      repoCache.set(key, derived)
-    }
-    return derived
-  }
+  const deriveRepo = createRepoLookup()
   /** @type {{ db: CrushDatabase, prior: CrushDbWatermark | undefined, before: string, after: string | null, changes?: CrushChanges, baseline?: CrushDbWatermark, ignored: boolean, held: boolean, heldNewRows: boolean, dbError: boolean }[]} */
   const visited = []
   let admitted = 0
@@ -563,10 +553,17 @@ async function pollOnce(runner, ctx) {
       }
     }
 
-    /** @type {{ written: number, failed?: { err: unknown, sessionId: string | null } }} */
-    let committed = { written: 0 }
+    let committed
     try {
-      committed = await commitCrushBatch(ctx, batch, markCommitted)
+      committed = await commitProjectedBatch(ctx.storage, batch, markCommitted, (err, count) => {
+        ctx.log.warn('crush.batch_reconcile_failed', {
+          component: 'crush',
+          operation: 'crush.poll',
+          status: 'retrying',
+          error_kind: errorKind(err),
+          sessions_in_batch: count,
+        })
+      })
     } finally {
       for (const release of releases) {
         try {
@@ -636,7 +633,7 @@ async function pollOnce(runner, ctx) {
       if (!tickError) throw flushErr
     }
 
-    const broken = failure ?? committed.failed
+    const broken = failure ?? (committed.failed && { err: committed.failed.err, sessionId: committed.failed.entry?.session_id ?? null })
     if (broken) {
       const staged = batch.filter(entry => entry.snapshot)
       ctx.log.warn('crush.session_reconcile_failed', {
@@ -880,59 +877,6 @@ function snapshotTarget(ctx) {
     throw new Error('crush capture requires local snapshot reconciliation support')
   }
   return { columns: dataset.schema?.columns ?? [] }
-}
-
-/**
- * Commit the tick's batch and mark each session it settled. Entries with no
- * snapshot are already settled. The snapshots go to the cache in one
- * `reconcileRowsBatch` call; when that fails, or the storage has no batch
- * call, they are retried one at a time, so a session that cannot commit
- * holds back only itself and the sessions after it.
- *
- * @ref LLP 0527#batched-reconcile [implements]: one cache commit per partition per tick.
- * @param {PluginActivationContext} ctx
- * @param {CrushBatchEntry[]} batch
- * @param {(entry: CrushBatchEntry) => void} markCommitted
- * @returns {Promise<{ written: number, failed?: { err: unknown, sessionId: string | null } }>}
- */
-export async function commitCrushBatch(ctx, batch, markCommitted) {
-  /** @type {(CrushBatchEntry & { snapshot: NonNullable<CrushBatchEntry['snapshot']> })[]} */
-  const pending = []
-  for (const entry of batch) {
-    if (entry.snapshot) pending.push(/** @type {any} */ (entry))
-    else markCommitted(entry)
-  }
-  if (!pending.length) return { written: 0 }
-  const storage = ctx.storage
-  if (storage.reconcileRowsBatch) {
-    try {
-      const written = await storage.reconcileRowsBatch(AI_GATEWAY_MESSAGES_DATASET, pending[0].snapshot.columns,
-        pending.map(({ snapshot: { rows, scope } }) => ({ rows, scope })))
-      for (const entry of pending) markCommitted(entry)
-      return { written }
-    } catch (err) {
-      if (!storage.reconcileRows) return { written: 0, failed: { err, sessionId: null } }
-      ctx.log.warn('crush.batch_reconcile_failed', {
-        component: 'crush',
-        operation: 'crush.poll',
-        status: 'retrying',
-        error_kind: errorKind(err),
-        sessions_in_batch: pending.length,
-      })
-    }
-  }
-  const reconcileRows = /** @type {NonNullable<typeof storage.reconcileRows>} */ (storage.reconcileRows)
-  let written = 0
-  for (const entry of pending) {
-    const { rows, scope, columns } = entry.snapshot
-    try {
-      written += await reconcileRows(AI_GATEWAY_MESSAGES_DATASET, columns, rows, scope)
-    } catch (err) {
-      return { written, failed: { err, sessionId: entry.session_id } }
-    }
-    markCommitted(entry)
-  }
-  return { written }
 }
 
 /** @param {unknown} err @returns {string} */

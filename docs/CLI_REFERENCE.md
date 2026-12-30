@@ -554,8 +554,12 @@ hyp report publish hypaware-report-2026-08-01-to-2026-08-31 --kind usage-review 
 hyp report list [--local] [--kind <kind>] [--period <period>] [--limit <n>] [--before <publishedAt>] [--org <org>] [--json] [--remote <target>]
 ```
 
-Lists the newest reports visible to the selected organization, then this
-host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
+Lists the newest reports you can open in the selected organization: the team's,
+your own personal ones, and, if you are an organization admin, any for admins.
+Other members' personal reports are never in this list. An admin who knows the
+kind, period and ID of one marked for its member and the admins can still open
+it, with [`hyp report get <kind> <period> <id>`](#hyp-report-get). After those
+come this host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
 them) in their own section, newest first by `report.md` mtime, at most 100
 with the rest counted. A host with nothing saved prints no section.
 `--local` prints the saved section alone, with no remote read, and takes none
@@ -629,7 +633,8 @@ prints fetches that page without spelling out how it was published.
 hyp report get usage-review 2026-W34 REPORT_ID --output ./usage-review.html
 ```
 
-Replace `REPORT_ID` with the ID from `hyp report list`.
+For a report that `hyp report list` shows, replace `REPORT_ID` with the ID it
+prints.
 
 A recommendation's page is read by id with
 [`hyp recommendation get`](#hyp-recommendation-get).
@@ -641,8 +646,21 @@ hyp report delete <kind> <period> <id> [--yes] [--org <org>] [--remote <target>]
 ```
 
 **Warning:** This operation permanently deletes the report and its artifacts
-for every member of the organization. It prompts on a
-terminal. A non-interactive call without `--yes` refuses with exit code `2`.
+for everyone who can open it. It prompts on a terminal. A non-interactive call
+without `--yes` refuses with exit code `2`.
+
+Who can delete a report depends on who it is for, in the words of
+[`hyp report list`](#hyp-report-list):
+
+- `For the team`: the member who made or published it, and organization admins.
+- `For admins`: organization admins.
+- `For you and your admins`: the member it is for. An organization admin can
+  delete it only after that member was removed from the organization and has not
+  been added back or signed in again since. If an invite to the organization, or
+  a domain it claimed, still covers the email address they last signed in with,
+  an admin cannot delete it. Nor can an admin if the member was removed before
+  the server began to record removals.
+- `Only you`: the member it is for, and nobody else in the organization.
 
 ```sh
 hyp report delete usage-review 2026-W34 REPORT_ID
@@ -1707,7 +1725,7 @@ hyp privacy set <path> sync|local-only|ignore
 Upserts an exact host-local path marking. It doesn't write a dotfile or
 delete rows. An `ignore` marking prints a line naming
 `hyp purge --ignored`, which deletes what was already recorded in
-every ignored folder.
+ignored folders, with [one exception](#hyp-purge) for deleted folders.
 
 ```sh
 hyp privacy set ./private-research local-only
@@ -1733,8 +1751,10 @@ hyp privacy list [--json]
 ```
 
 Lists host-local path and client policy plus the new-folder prompt
-preference. It can't globally enumerate `.hypignore` files; use
-`hyp privacy show PATH` for a specific path.
+preference. It also lists deleted folders that keep the class of their
+`.hypignore`, such as a clone or worktree you never marked yourself. It can't
+globally enumerate `.hypignore` files; use `hyp privacy show PATH` for a
+specific path.
 
 ```sh
 hyp privacy list --json
@@ -1762,7 +1782,7 @@ undo that write, run `hyp privacy unignore` from your home directory.
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
 and `hyp privacy show [path]` to report without writing. The receipt names
 `hyp purge --ignored` to delete what was already recorded in ignored
-folders.
+folders, with [one exception](#hyp-purge) for deleted folders.
 
 ```sh
 hyp privacy ignore ./customer-data
@@ -1851,6 +1871,10 @@ failed or that the files remain.
 
 The `<path>`, `--ignored`, and `--all` targets purge locally only. They never
 contact a sink or HypAware Cloud and can't retract exported copies.
+
+`--ignored` leaves the chats of a deleted folder whose `.hypignore` said
+`ignore`, unless another marking covers them. To delete those too, run
+`hyp purge <path>` with the folder's path.
 
 ```sh
 hyp purge --session SESSION_ID

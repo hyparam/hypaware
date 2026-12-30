@@ -3324,7 +3324,8 @@ export interface BackfillEvent {
    * `import_unavailable` with a string `attributes.note` tells the person
    * the import could not run (a missing CLI, say) rather than found nothing:
    * the runner keeps the first such note, capped, for the setup and
-   * `hyp backfill` output.
+   * `hyp backfill` output. `import_incomplete` with `attributes.lines` says
+   * what an import that did run could not read; `hyp backfill` prints it.
    */
   event: string
   /** Optional structured attributes. */

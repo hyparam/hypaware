@@ -20,7 +20,7 @@ import {
   withTurnOrigin,
 } from './transcripts.js'
 import { createSessionContextReader, pickLatestMatching } from './session_context.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { deriveRepoFromCwd } from '../../../../src/core/backfill/git_repo.js'
 import { anthropicMessageAttributes } from './anthropic.js'
 import { deriveIsUserInput } from '../../ai-gateway/src/is_user_input.js'
 import { CLASS_RANK, createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'

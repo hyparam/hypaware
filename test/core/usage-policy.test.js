@@ -10,6 +10,7 @@ import {
   findRepoRoot,
   LocalOnlyListUnreadableError,
 } from '../../src/core/usage-policy/index.js'
+import { metMarkersFor } from '../../src/core/usage-policy/local_only.js'
 
 // --- format.js: parseHypignore -------------------------------------------
 
@@ -238,6 +239,8 @@ test('resolve: removing a .hypignore is honored once the TTL elapses (unignore)'
 // --- matcher.js: local-only list as a second source (LLP 0070/0071) ------
 
 const LIST_PATH = '/state/usage-policy/local-only.json'
+// Every test here has a file system of its own under this one path.
+test.beforeEach(() => metMarkersFor(LIST_PATH).clear())
 
 /** @param {string[]} dirs */
 function listFile(dirs) {

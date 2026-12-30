@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -13,19 +14,6 @@ import { runPickerFinale } from '../../src/core/cli/walkthrough.js'
 // on the last screen of onboarding bury the step's one fact under output the
 // user did not choose and cannot act on. The install counts are left out too:
 // they describe the packaging, not anything the user picked.
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /** @param {string} prefix */
 async function tmpEnv(prefix) {

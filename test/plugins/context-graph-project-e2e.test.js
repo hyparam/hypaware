@@ -48,9 +48,9 @@ const COLUMNS = /** @type {const} */ ([
   { name: 'content_text', type: 'STRING', nullable: true },
   { name: 'message_created_at', type: 'STRING', nullable: true },
   // `attributes` is a real (always-present) column the contract's shared aux
-  // filter reads to exclude Claude harness aux rows (LLP 0026). JSON arrives
-  // as a string here, exactly like `tool_args`.
-  { name: 'attributes', type: 'STRING', nullable: true },
+  // filter reads to exclude Claude harness aux rows (LLP 0026). Typed as the
+  // real dataset types it, so an object comes back an object and a text a text.
+  { name: 'attributes', type: 'JSON', nullable: true },
 ])
 
 const ROWS = [
@@ -78,7 +78,7 @@ const AUX_ROW = {
   user_id: 'u1', model: 'aux-model', tool_name: 'Read', tool_args: '{"file_path":"/repo/secret.py"}',
   part_type: 'tool_call', role: 'assistant', content_text: null,
   message_created_at: '2026-06-01T00:02:00.000Z',
-  attributes: '{"claude":{"aux_kind":"security_monitor"}}',
+  attributes: { claude: { aux_kind: 'security_monitor' } },
 }
 
 /**
@@ -137,7 +137,8 @@ test('projectGraph excludes retained Claude aux rows from the graph', async () =
   // The gateway now retains harness aux exchanges (tagged
   // attributes.claude.aux_kind) instead of dropping them (LLP 0026). They
   // must not mint graph nodes/edges. Seed the same two real rows plus one
-  // aux row whose keys are all distinct. Counts must stay 5/4.
+  // aux row whose keys are all distinct, as the cache holds it and as text.
+  // Counts must stay 5/4.
   await withSeededGateway(async ({ registry, storage }) => {
     const contract = createAiGatewayGraphContract({ nodeId, edgeId, makeRowBuilders })
     /** @type {string[]} */
@@ -164,7 +165,35 @@ test('projectGraph excludes retained Claude aux rows from the graph', async () =
       includeLocalOnly: true,
     })
     assert.equal(auxNode.rows.length, 0, 'aux-tagged traffic mints no graph node')
-  }, [...ROWS, AUX_ROW])
+  }, [...ROWS, AUX_ROW, { ...AUX_ROW, attributes: JSON.stringify(AUX_ROW.attributes) }])
+})
+
+// @ref LLP 0595#shared-scan [tests]: the filter's two forms agree on every shape the column can have
+test('the aux filter answers the same in SQL and in JavaScript', async () => {
+  const aux = { claude: { aux_kind: 'security_monitor' } }
+  /** @type {Array<[string, unknown, boolean]>} */
+  const cases = [
+    ['aux object', aux, false],
+    ['aux text', JSON.stringify(aux), false],
+    ['object without the key', { claude: { client_name: 'claude' } }, true],
+    ['object with the key elsewhere', { note: { aux_kind: 'x' } }, true],
+    ['object with an empty kind', { claude: { aux_kind: '' } }, true],
+    ['null', null, true],
+    ['broken text', '{"claude":{"aux_kind":', true],
+    ['text that is no object', '"aux_kind"', true],
+    ['list', [{ aux_kind: 'x' }], true],
+  ]
+  await withSeededGateway(async ({ registry, storage }) => {
+    const { rowFilter } = createAiGatewayGraphContract({ nodeId, edgeId, makeRowBuilders })
+    const read = (/** @type {string} */ where) => executeQuerySql({ query: `SELECT session_id, attributes FROM ai_gateway_messages${where}`, registry, storage, refresh: 'always', includeLocalOnly: true })
+    const all = await read('')
+    const kept = cases.filter(([, , keeps]) => keeps).map(([name]) => name).sort()
+    assert.deepEqual(all.rows.filter((r) => rowFilter.keep(r)).map((r) => r.session_id).sort(), kept, 'keep()')
+    const pushed = await read(` WHERE (${rowFilter.sql})`)
+    assert.deepEqual(pushed.rows.map((r) => r.session_id).sort(), kept, 'the SQL form')
+    // What this test rests on: the cache gives an object back as an object.
+    assert.equal(typeof all.rows.find((r) => r.session_id === 'aux object')?.attributes, 'object')
+  }, cases.map(([name, attributes]) => ({ ...AUX_ROW, session_id: name, attributes })))
 })
 
 test('projectGraph keeps a row whose attributes are not a JSON object', async () => {

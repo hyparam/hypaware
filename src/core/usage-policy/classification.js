@@ -1,5 +1,6 @@
 // @ts-check
 
+import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -8,7 +9,7 @@ import { readObservabilityEnv } from '../observability/env.js'
 import { syncDestinationName } from '../remote/builtin_remotes.js'
 import { readSinkOrigins } from '../remote/gateway_seed.js'
 import { createUsagePolicyResolver, isUnanswered, scopeGoverns } from './matcher.js'
-import { localOnlyListPath, readLocalOnlyEntries, writeLocalOnlyEntries } from './local_only.js'
+import { localOnlyListPath, rememberMetMarkers, updateLocalOnlyEntries } from './local_only.js'
 import { DEFAULT_FOLDER_ASK_MODE, readFolderAskModeSafe, readFolderAskStateSafe, writeFolderAskMode } from './folder_ask.js'
 
 /**
@@ -341,15 +342,15 @@ export async function switchFolderAskMode({ stateDir, mode, recordedFolders, hom
   // an `ask` an older version wrote, where folders were still collected.
   // @ref LLP 0626#rule [implements]: an unstamped `ask` gets the keep step exactly as a switch from `sync` does
   if (mode === 'ask' && !(await readFolderAskStateSafe({ stateDir })).enforced) {
-    const keep = foldersToKeep(await recordedFolders(), { listPath: localOnlyListPath(stateDir), homeDir })
-    if (keep.length > 0) {
-      const entries = await readLocalOnlyEntries({ stateDir })
-      await writeLocalOnlyEntries({
-        stateDir,
-        entries: [...entries, ...keep.map((dir) => ({ dir, class: /** @type {const} */ ('full') }))],
-      })
-      marked = keep.length
-    }
+    const folders = await recordedFolders()
+    await updateLocalOnlyEntries({
+      stateDir,
+      change: (entries) => {
+        const keep = foldersToKeep(folders, { listPath: localOnlyListPath(stateDir), homeDir })
+        marked = keep.length
+        return [...entries, ...keep.map((dir) => ({ dir, class: /** @type {const} */ ('full') }))]
+      },
+    })
   }
   await writeFolderAskMode({ stateDir, mode })
   return { mode, marked }
@@ -423,4 +424,33 @@ export async function adoptLegacyFolderAsk({ stateDir, recordedFolders, homeDir 
   if (state.mode !== 'ask' || state.enforced) return null
   const { marked } = await switchFolderAskMode({ stateDir, mode: 'ask', recordedFolders, ...(homeDir ? { homeDir } : {}) })
   return marked
+}
+
+/**
+ * Remember the marker of every folder the cache holds chats for, and forget
+ * the markers somebody took out. For a marked project nobody has opened
+ * since this version was installed: without it, nothing meets its marker
+ * before the folder is deleted.
+ *
+ * Forgetting happens here and not when the daemon writes: a delete that is
+ * under way takes the marker out before the folder.
+ *
+ * @ref LLP 0655#start [implements]: one pass at each daemon start
+ * @param {{ stateDir: string, recordedFolders: () => Promise<ReadonlyArray<string>>, stopped: () => boolean }} args
+ * @returns {Promise<void>}
+ */
+export async function rememberRecordedMarkers({ stateDir, recordedFolders, stopped }) {
+  await updateLocalOnlyEntries({
+    stateDir,
+    change: (entries) => entries.filter((e) => !e.from || !existsSync(e.dir) || existsSync(path.join(e.dir, '.hypignore'))),
+  })
+  const resolver = createUsagePolicyResolver({ localOnlyListPath: localOnlyListPath(stateDir) })
+  let count = 0
+  for (const folder of await recordedFolders()) {
+    // Give the daemon a turn now and then: this runs beside its start.
+    if (++count % 100 === 0) await new Promise((resolve) => setImmediate(resolve))
+    if (stopped()) return
+    if (path.isAbsolute(folder)) resolver.resolve(folder)
+  }
+  await rememberMetMarkers({ stateDir })
 }

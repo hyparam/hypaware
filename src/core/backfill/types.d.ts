@@ -1,4 +1,4 @@
-import type { PluginName } from '../../../hypaware-plugin-kernel-types.d.ts'
+import type { ColumnSpec, PluginName } from '../../../hypaware-plugin-kernel-types.js'
 
 /**
  * The client that owns a transcript `entrypoint` value, plus whether its
@@ -15,3 +15,9 @@ export interface EntrypointOwner {
 
 /** Transcript `entrypoint` value to its owning client. */
 export type EntrypointOwners = Map<string, EntrypointOwner>
+
+export interface ProjectedSnapshot {
+  rows: Record<string, unknown>[]
+  scope: { where: Record<string, string>, key: string }
+  columns: ColumnSpec[]
+}

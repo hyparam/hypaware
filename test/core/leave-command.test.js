@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -19,19 +20,6 @@ import { centralSeedPath, resolveCentralLayerPath } from '../../src/core/config/
 /** @param {string} home */
 function stateRootFor(home) {
   return path.join(home, 'hypaware')
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    write(/** @type {unknown} */ chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 async function makeDispatchOpts() {

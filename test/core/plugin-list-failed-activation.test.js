@@ -8,6 +8,7 @@
 // reads a third source, `ctx.failedPlugins`, and scopes what it says to this
 // boot.
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -17,11 +18,6 @@ import path from 'node:path'
 import { runPluginList } from '../../src/core/commands/plugin.js'
 import { discoverBundledPlugins } from '../../src/core/runtime/bundled.js'
 import { writeLock } from '../../src/core/plugin_install/lock.js'
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
-}
 
 /**
  * @param {string} name

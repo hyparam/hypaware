@@ -8,6 +8,7 @@
  * @ref LLP 0534#notice [tests]
  */
 
+import { makeBuf as buf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -45,14 +46,6 @@ async function stage() {
     { kind: /** @type {const} */ ('agent'), name: 'hypaware-analyst', client, dest: path.join(root, `.${client}`, 'agents', 'hypaware-analyst.md') },
   ]))
   return { env, record, cleanup: () => fs.rm(root, { recursive: true, force: true }) }
-}
-
-function buf() {
-  let value = ''
-  return {
-    write(/** @type {string} */ chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
 }
 
 /** @param {Awaited<ReturnType<typeof collectHypAwareStatus>>} report */

@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -34,11 +35,6 @@ async function makeHome() {
 /** @param {string} hypHome */
 function env(hypHome) {
   return { ...process.env, HYP_HOME: hypHome, HYP_CONFIG: '' }
-}
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
 }
 
 test('no hold marker: the deadline is null and text/JSON stay quiet', async () => {

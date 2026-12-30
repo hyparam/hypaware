@@ -553,9 +553,11 @@ export function createAiGatewayGraphContract(kit) {
       // whole tool outputs, and selecting it for every row held gigabytes.
       // The substring test keeps rows without the key unparsed, and
       // JSON_VALID keeps a row whose attributes are not valid JSON (as
-      // auxKindOf does) instead of failing the whole scan; JSON_EXTRACT_SCALAR
-      // reads null, not an error, from valid JSON that is not an object.
-      sql: `attributes NOT LIKE '%"aux_kind"%' OR NOT JSON_VALID(attributes) OR JSON_EXTRACT_SCALAR(attributes, '$.claude.aux_kind') IS NULL OR JSON_EXTRACT_SCALAR(attributes, '$.claude.aux_kind') = ''`,
+      // auxKindOf does) instead of failing the whole scan. It is asked of the
+      // text, because the cache returns the column parsed and JSON_VALID is
+      // false for anything but text. JSON_EXTRACT_SCALAR reads null, not an
+      // error, from valid JSON that is not an object.
+      sql: `attributes NOT LIKE '%"aux_kind"%' OR NOT JSON_VALID(CAST(attributes AS VARCHAR)) OR JSON_EXTRACT_SCALAR(attributes, '$.claude.aux_kind') IS NULL OR JSON_EXTRACT_SCALAR(attributes, '$.claude.aux_kind') = ''`,
     },
   }
 }

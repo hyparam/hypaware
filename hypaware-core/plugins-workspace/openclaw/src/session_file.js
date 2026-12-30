@@ -186,64 +186,6 @@ export function defaultOpenclawAgentsDir(env, homeDir) {
 export const SESSION_FILE_NAME = /^(.+?)\.jsonl(?:\.(?:reset|deleted)\..+)?$/
 
 /**
- * Enumerate the session files under an OpenClaw `agents/` root
- * (`<agentsDir>/<agentId>/sessions/*.jsonl`, rotated names included per
- * {@link SESSION_FILE_NAME}), each with its `mtimeMs` so a caller can order
- * or window candidates by recency without a second stat pass.
- *
- * Best-effort throughout, like every other read here: a missing root, an
- * unreadable agent directory, or a file that vanished between the readdir
- * and the stat contributes nothing instead of aborting the enumeration.
- * The result is unsorted (directory order); callers that care sort it.
- *
- * @ref LLP 0158#decision [implements]: the session-file layout
- * (`agents/<id>/sessions/*.jsonl`) is part of the one reader's knowledge
- * @ref LLP 0205#decision [implements]: this settlement-lane enumeration
- * shares {@link SESSION_FILE_NAME} with the backfill scan, so a session
- * rotated between capture and flush is still a candidate here too; `rename`
- * preserves mtime (LLP 0205#consequences), so the mtime-slack filter the
- * caller applies would not have excluded a rotated file even before this
- * changed
- * @param {string} agentsDir
- * @returns {Promise<Array<{ path: string, mtimeMs: number }>>}
- */
-export async function listOpenclawSessionFiles(agentsDir) {
-  /** @type {Array<{ path: string, mtimeMs: number }>} */
-  const files = []
-  /** @type {string[]} */
-  let agents
-  try {
-    agents = (await fsp.readdir(agentsDir, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-  } catch {
-    return files
-  }
-  for (const agent of agents) {
-    const sessionsDir = path.join(agentsDir, agent, 'sessions')
-    /** @type {string[]} */
-    let names
-    try {
-      names = await fsp.readdir(sessionsDir)
-    } catch {
-      continue
-    }
-    for (const name of names) {
-      if (!SESSION_FILE_NAME.test(name)) continue
-      const filePath = path.join(sessionsDir, name)
-      try {
-        const stat = await fsp.stat(filePath)
-        if (!stat.isFile()) continue
-        files.push({ path: filePath, mtimeMs: stat.mtimeMs })
-      } catch {
-        continue
-      }
-    }
-  }
-  return files
-}
-
-/**
  * Read every `type: "message"` record out of an OpenClaw session file, in
  * file order (the order OpenClaw itself appends them, already
  * chronological). Best-effort like the header read: a missing or

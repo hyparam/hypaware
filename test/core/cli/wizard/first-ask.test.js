@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -21,15 +22,6 @@ import { PromptCancelledError } from '../../../../src/core/cli/tui/index.js'
 // that a pick becomes a real spawn carrying the question, and that launch
 // failures degrade to the printed list.
 // @ref LLP 0198#first-ask [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /** A descriptor map with `claude` launchable and `claude-desktop` not. */
 function descriptors() {

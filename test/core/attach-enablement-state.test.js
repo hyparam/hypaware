@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,20 +26,6 @@ import { writeLock } from '../../src/core/plugin_install/lock.js'
 //
 // @ref LLP 0531#one-blocker [tests]: the refusal names the one plugin in the
 // adapter's dependency closure that blocks it, with the repair for its state
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * Build a CommandRunContext rooted at a temp home.

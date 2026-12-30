@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import test from 'node:test'
@@ -138,20 +139,6 @@ async function runMaintain(argv, handles) {
   })
   const code = await command.run(argv, ctx)
   return { code, stdout: stdout.text(), stderr: stderr.text() }
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {unknown} chunk */
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 /**

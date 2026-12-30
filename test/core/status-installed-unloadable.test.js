@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -28,11 +29,6 @@ import { dispatch } from '../../src/core/cli/dispatch.js'
 // directory off a live daemon's snapshot. This is the half that names the
 // plugin, and it has to hold with no daemon running at all, so these tests
 // never start one.
-
-function makeBuf() {
-  let value = ''
-  return { write(/** @type {string} */ chunk) { value += String(chunk); return true }, text() { return value } }
-}
 
 /**
  * Stage an installed plugin: a lock entry, an `install_dir` that exists, and

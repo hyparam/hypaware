@@ -50,6 +50,8 @@ export {
   localOnlyListPath,
   readLocalOnlyEntries,
   writeLocalOnlyEntries,
+  updateLocalOnlyEntries,
+  entryCounts,
   readLocalOnlyDirs,
   writeLocalOnlyDirs,
   LocalOnlyListUnreadableError,
