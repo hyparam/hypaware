@@ -165,6 +165,8 @@ test('readThreadSnapshot decodes JSONB metadata and returns ordered messages wit
   assert.deepEqual(await reader.threadCounts(THREAD), { message_count: 2, max_rowid: 2 })
   assert.equal(await reader.readThreadSnapshot('absent'), null)
   assert.deepEqual(await reader.threadCounts('absent'), { message_count: 0, max_rowid: 0 })
+  assert.deepEqual(await reader.readThread(THREAD), snapshot.thread)
+  assert.equal(await reader.readThread('absent'), null)
 })
 
 test('the digest moves on an in-place rewrite that keeps the rowid and the thread updatedAt', async (t) => {

@@ -228,6 +228,21 @@ export class MastraDb {
   }
 
   /**
+   * One thread's row without its messages, null when it is gone. Used to
+   * find the project of a branch thread's parent.
+   *
+   * @param {string} threadId
+   * @returns {Promise<MastraThreadRow | null>}
+   */
+  async readThread(threadId) {
+    return withBusyRetry(() => {
+      this.checkSchema()
+      const thread = this.db.prepare(THREAD_SQL).get(threadId)
+      return thread ? /** @type {MastraThreadRow} */ (/** @type {unknown} */ (thread)) : null
+    }, this.retryOpts)
+  }
+
+  /**
    * The largest message rowid and thread `updatedAt` in the store, the
    * first-start baseline (LLP 0586#reconciliation).
    *
