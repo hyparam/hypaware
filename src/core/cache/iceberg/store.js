@@ -28,7 +28,7 @@ import { withheldStringTimestampBounds } from '../../query/string-timestamp-boun
  * @import { AppendOptions } from '../../../../src/core/cache/types.js'
  * @import { CachePartitioningDeclaration } from '../../../../src/core/iceberg/types.js'
  * @import { Catalog, Lister, Manifest, ManifestEntry, PartitionSpec, Resolver, Schema, TableMetadata } from 'icebird/src/types.js'
- * @import { AsyncDataSource, AsyncRow, ExprNode } from 'squirreling'
+ * @import { AsyncDataSource, AsyncRow, ColumnVector, ExprNode } from 'squirreling'
  * @import { AsyncBuffer, FileMetaData, ParquetQueryFilter, SchemaTree } from 'hyparquet'
  */
 
@@ -802,7 +802,10 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
     whereInExpr(source, opts?.whereIn),
     pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
   )
-  for await (const resolved of scanResolvedRows(source, projected, where)) {
+  // Variant columns decode to object trees many times their stored size, so
+  // they are read in measured slices (#3164); the rest are read per batch.
+  const variants = (currentSchema(metadata)?.fields ?? []).filter(field => field.type === 'variant').map(field => field.name)
+  for await (const resolved of scanResolvedRows(source, projected, where, variants)) {
     if (filtering) {
       const seq = hasSeqColumn ? seqValue(resolved[INGEST_SEQ_COLUMN.name]) : null
       if (seq === null) {
@@ -818,19 +821,97 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
 }
 
 /**
+ * How many selected rows of a variant column `scanResolvedRows` reads first,
+ * measuring all of them to size the next read.
+ */
+export const SCAN_PROBE_ROWS = 64
+
+/**
+ * How many rows of each later read of a variant column are measured, spread
+ * across the read, to size the read after it.
+ */
+export const SCAN_SAMPLE_ROWS = 16
+
+/**
+ * The most JSON one read of a variant column should decode, by the last
+ * measured average row width. A VARIANT value decodes into a JS object tree
+ * many times its JSON: a claude message row's `tools` list, about 60 KB of
+ * JSON, holds about 0.8 MB of heap, so a 1,794-row batch held 1.4 GB decoded at
+ * once (#3164). At 1 MiB a read of that column is about 17 rows.
+ */
+// @ref LLP 0643#decision [implements]: a variant column is read in measured reads of about this much JSON, every row once
+export const SCAN_SLICE_BYTES = 1024 * 1024
+
+/**
+ * The most rows one read of a variant column covers however narrow its values
+ * measure. It bounds the read that follows a narrow measurement, which is the
+ * one read that can still meet wide values unmeasured.
+ */
+export const SCAN_MAX_SLICE_ROWS = 8192
+
+/**
+ * The most a read of a variant column may grow over the read before it, as a
+ * multiple of that read's rows. A narrow measurement (a probe of nulls before a
+ * run of wide rows, say) then lets the next read cover 256 rows, not 8,192,
+ * before wide values are measured.
+ */
+// @ref LLP 0643#narrow-then-wide [implements]: a read meeting unmeasured wide values covers at most this many times the read before it
+export const SCAN_READ_GROWTH = 4
+
+/**
+ * Approximate JSON size of up to `samples` decoded values spread evenly over a
+ * vector, as an average per row.
+ *
+ * @param {ColumnVector} vector
+ * @param {number} samples
+ * @returns {number}
+ */
+function averageJsonBytes(vector, samples, valueAt) {
+  const n = Math.min(samples, vector.length)
+  if (n === 0) return 0
+  let bytes = 0
+  for (let k = 0; k < n; k++) {
+    const value = valueAt(vector, Math.floor(k * vector.length / n))
+    if (value === null || value === undefined) continue
+    bytes += typeof value === 'string' ? value.length : JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v.toString() : v)?.length ?? 0
+  }
+  return bytes / n
+}
+
+/**
+ * Rows for the next read of a variant column, from the measured row width.
+ *
+ * @param {number} perRow
+ * @returns {number}
+ */
+function sliceRows(perRow) {
+  if (perRow <= 0) return SCAN_MAX_SLICE_ROWS
+  return Math.max(1, Math.min(SCAN_MAX_SLICE_ROWS, Math.floor(SCAN_SLICE_BYTES / perRow)))
+}
+
+/**
  * Materialize only the current batch into row objects at the consumer boundary.
  * Let the SQL engine schedule predicate columns, apply residual filters, and
  * compose selections before reading output vectors. This preserves its equality
  * semantics across types without allocating an AsyncRow per candidate row.
  * Unknown projected columns retain the row reader's padding behavior.
  *
+ * A column named in `variants` is read in consecutive slices instead of for the
+ * whole batch, so a batch of wide values is never held decoded at once. The
+ * first slice is `SCAN_PROBE_ROWS` rows, all measured. Each later slice is sized
+ * from the last measurement to about `SCAN_SLICE_BYTES` of JSON, at most
+ * `SCAN_MAX_SLICE_ROWS` rows and at most `SCAN_READ_GROWTH` times the read
+ * before it, and `SCAN_SAMPLE_ROWS` of its rows are measured to size the next. Every row is decoded once. Every other column is read once for
+ * the batch: a narrow column read per slice decodes its pages once per slice.
+ *
  * @param {ScannableDataSource} source
  * @param {string[]} columns
  * @param {ExprNode | undefined} where
+ * @param {readonly string[]} [variants] columns read in measured slices
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
-async function* scanResolvedRows(source, columns, where) {
-  const { executePlan, readBatchColumn, selectedRowCount, valueAt } = await import('squirreling')
+export async function* scanResolvedRows(source, columns, where, variants = []) {
+  const { executePlan, readBatchColumn, selectBatch, selectedRowCount, valueAt } = await import('squirreling')
   if (source.schema && source.prepareScan) {
     // @ref LLP 0417#performance [implements]: optional fence columns must not disable native scans
     const physical = columns.filter(name => source.schema?.fields.some(field => field.name === name))
@@ -842,15 +923,51 @@ async function* scanResolvedRows(source, columns, where) {
     })
     if (result.batches) {
       const indices = physical.map((name) => result.columns.indexOf(name))
+      const slicedAt = physical.flatMap((name, j) => variants.includes(name) ? [j] : [])
       for await (const batch of result.batches()) {
-        const vectors = await Promise.all(indices.map((columnIndex) => readBatchColumn({ batch, columnIndex })))
         const count = selectedRowCount(batch.selection)
-        for (let i = 0; i < count; i++) {
-          /** @type {Record<string, unknown>} */
-          const row = {}
-          for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i)
-          for (const name of missing) row[name] = undefined
-          yield row
+        if (slicedAt.length === 0 || count <= SCAN_PROBE_ROWS) {
+          const vectors = await Promise.all(indices.map((columnIndex) => readBatchColumn({ batch, columnIndex })))
+          for (let i = 0; i < count; i++) {
+            /** @type {Record<string, unknown>} */
+            const row = {}
+            for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i)
+            for (const name of missing) row[name] = undefined
+            yield row
+          }
+          continue
+        }
+        // A slice reads on its own sub-batch, because the engine caches a
+        // column read per batch object for the batch's lifetime.
+        /** @param {number} start @param {number} end */
+        const sub = (start, end) => selectBatch(batch, { type: 'range', start, end, length: count })
+        // Per column: the decoded vector, the batch row it starts at, the row
+        // its read ends at, and the rows the next read of it covers.
+        const vectors = await Promise.all(indices.map((columnIndex, j) => slicedAt.includes(j)
+          ? readBatchColumn({ batch: sub(0, SCAN_PROBE_ROWS), columnIndex })
+          : readBatchColumn({ batch, columnIndex })))
+        const starts = physical.map(() => 0)
+        const ends = physical.map((_, j) => slicedAt.includes(j) ? SCAN_PROBE_ROWS : count)
+        const next = physical.map((_, j) => slicedAt.includes(j) ? Math.min(SCAN_READ_GROWTH * SCAN_PROBE_ROWS, sliceRows(averageJsonBytes(vectors[j], SCAN_PROBE_ROWS, valueAt))) : count)
+        let i = 0
+        while (i < count) {
+          // Rows up to the first read that ends need no new read.
+          let until = count
+          for (const j of slicedAt) if (ends[j] < until) until = ends[j]
+          for (; i < until; i++) {
+            /** @type {Record<string, unknown>} */
+            const row = {}
+            for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i - starts[j])
+            for (const name of missing) row[name] = undefined
+            yield row
+          }
+          for (const j of slicedAt) {
+            if (ends[j] !== i || i >= count) continue
+            starts[j] = i
+            ends[j] = Math.min(count, i + next[j])
+            vectors[j] = await readBatchColumn({ batch: sub(starts[j], ends[j]), columnIndex: indices[j] })
+            next[j] = Math.min(SCAN_READ_GROWTH * (ends[j] - starts[j]), sliceRows(averageJsonBytes(vectors[j], SCAN_SAMPLE_ROWS, valueAt)))
+          }
         }
       }
     } else {
