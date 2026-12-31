@@ -1684,3 +1684,24 @@ test('a spool whose own captured rows are past the window does not stop the evic
     await fs.rm(cacheRoot, { recursive: true, force: true })
   }
 })
+
+test('retention counts visible survivors and keeps absolute positions across compacted row groups', async t => {
+  const cacheRoot = await makeTmpDir('retention-groups')
+  t.after(() => fs.rm(cacheRoot, { recursive: true, force: true }))
+  for (let id = 0; id < 12; id++) {
+    await appendRowsToSourceTable(cacheRoot, 'ds', ['source=test'], COLUMNS, [
+      { id, value: 'x'.repeat(40000), timestamp: isoDateDaysAgo(id * 5) },
+    ])
+  }
+  await maintainCache({ cacheRoot, force: true, compactOnly: true, config: { compact_batch_bytes: 150000 } })
+  const dir = path.join(cacheRoot, 'datasets', 'ds', 'source=test')
+  const table = path.join(dir, readCursorSync(dir).tableDir ?? 'table')
+  assert.ok((await rowGroupCounts(table))[0] > 1)
+  for (const [days, deleted, left] of [[32, 5, 7], [22, 2, 5]]) {
+    const result = await createRetentionEnforcer({ cacheRoot, config: { default_days: days } }).tick()
+    assert.equal(result.sourceTableResults[0].rowsDeleted, deleted)
+    assert.equal(readCursorSync(dir).rowCount, left)
+    const survivors = await readRowsFromTable(table)
+    assert.deepEqual(survivors.map(r => Number(r.id)).sort(), Array.from({ length: left }, (_, i) => i))
+  }
+})

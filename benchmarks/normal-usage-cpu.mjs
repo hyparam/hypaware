@@ -240,8 +240,9 @@ async function stageCache(root, rowCount) {
  * have measured nothing.
  *
  * Both properties are checked, not merely arranged: `assessTarget` requires
- * the sweep to span both read strategies, and requires each scoped width to
- * read EXACTLY `batches x width x FIXTURE_ROWS_PER_SESSION` committed rows.
+ * the sweep to span both read strategies. Replaying the exact scopes outside
+ * the timer, without the ID filter, must read exactly
+ * `batches x width x FIXTURE_ROWS_PER_SESSION` committed rows.
  * A batch that named uncommitted sessions would read far fewer and fail, so
  * the fixture cannot quietly drift back to measuring nothing.
  *
@@ -365,6 +366,18 @@ async function measureOtelDedupeFanOut(storage, profile, width, fixtureSessions)
     rowsReturned += measured.value.length
     samples.push(measured.sample)
   }
+  // The optimized reader only materializes candidate hits. Verify the
+  // actual scope of each measured call independently, without the part
+  // filter, so uncommitted fixture sessions still fail the benchmark.
+  let scopedFixtureRows = 0
+  for (const { table, where } of observed.counts.scopes) {
+    if (!storage.readRowsWhere) throw new Error('Missing scoped storage reader')
+    const ids = where.session_id
+    if (new Set(ids).size !== width || ids.some(id => !sessions.has(id))) {
+      throw new Error('Dedupe lookup did not name the fixture sessions')
+    }
+    for await (const _ of storage.readRowsWhere(table, ['session_id'], where)) scopedFixtureRows++
+  }
   const committedRowsRead = observed.counts.committedRows
   const incomingRows = profile.ingestBatches * rowsPerBatch
   return {
@@ -377,6 +390,7 @@ async function measureOtelDedupeFanOut(storage, profile, width, fixtureSessions)
     incoming_rows: incomingRows,
     rows_returned: rowsReturned,
     historical_duplicate_rows_skipped: incomingRows - rowsReturned,
+    scoped_fixture_rows: scopedFixtureRows,
     committed_rows_read: committedRowsRead,
     spooled_rows_read: observed.counts.spooledRows,
     targeted_reads: observed.counts.targetedReads,
@@ -937,6 +951,8 @@ function instrumentStorage(storage) {
     committedRows: 0,
     spooledRows: 0,
     targetedReads: 0,
+    /** @type {{ table: string, where: Record<string, string[]> }[]} */
+    scopes: [],
     /** @type {Record<string, number>} */
     requestedColumns: {},
   }
@@ -960,6 +976,7 @@ function instrumentStorage(storage) {
           const key = columns.join(',') || '*'
           counts.requestedColumns[key] = (counts.requestedColumns[key] ?? 0) + 1
           counts.targetedReads++
+          counts.scopes.push({ table: readArgs[0], where: readArgs[2] })
           for await (const row of target.readRowsWhere(...readArgs)) {
             counts.committedRows++
             yield row
@@ -1066,9 +1083,15 @@ function assessTarget(measured) {
         const scopedRows = dedupe.batches * width * dedupe.fixture_rows_per_session
         checks.push({
           name: `otel_dedupe_fan_out_${width}_reads_exactly_the_named_fixture_sessions`,
-          actual: entry.committed_rows_read,
+          actual: entry.scoped_fixture_rows,
           limit: scopedRows,
-          pass: entry.committed_rows_read === scopedRows,
+          pass: entry.scoped_fixture_rows === scopedRows,
+        })
+        checks.push({
+          name: `otel_dedupe_fan_out_${width}_materializes_only_the_historical_twin`,
+          actual: entry.committed_rows_read,
+          limit: 1,
+          pass: entry.committed_rows_read === 1,
         })
       } else {
         checks.push({

@@ -1150,3 +1150,21 @@ test('a listener can serve a subset of the signals', async () => {
     await s.close()
   }
 })
+
+test('a completed body detaches its read callbacks and tolerates late errors', async () => {
+  const { PassThrough } = await import('node:stream')
+  const req = Object.assign(new PassThrough(), {
+    url: '/v1/logs', method: 'POST', complete: true, socket: { localAddress: '127.0.0.1' },
+    headers: { host: 'localhost', 'content-type': 'application/json' },
+  })
+  const server = createOtlpJsonServer({ name: 'test', handler: { async handle() {} } })
+  const finished = new Promise((resolve) => {
+    server.emit('request', req, { writeHead() {}, end: resolve })
+  })
+  const [reading] = req.listeners('error')
+  assert.ok(reading)
+  req.end('{}')
+  await finished
+  assert.ok(!req.listeners('error').includes(reading))
+  assert.doesNotThrow(() => req.emit('error', new Error('late')))
+})

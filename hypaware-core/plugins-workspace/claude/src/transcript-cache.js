@@ -41,7 +41,7 @@ import { loadTranscript, transcriptEntryFromRow } from './transcripts.js'
  * the lifetime of the daemon.
  *
  * Memory: parsed entries are retained per file and evicted
- * least-recently-used once total consumed bytes exceed the budget,
+ * least-recently-used once total retained bytes exceed the budget,
  * except files touched within {@link EVICT_IDLE_MS} (the active
  * session must not thrash out of its own cache).
  */
@@ -51,7 +51,7 @@ import { loadTranscript, transcriptEntryFromRow } from './transcripts.js'
  */
 
 /**
- * Retained-bytes budget, measured in consumed file bytes (a proxy for
+ * Retained-bytes budget, measured in file bytes (a proxy for
  * entry memory, which runs a small multiple of it). Generous enough to
  * hold a handful of active sessions; far below the heap sizes the
  * uncached loader's concurrent full copies reached.
@@ -83,6 +83,7 @@ export function createTranscriptLoader(opts) {
   /** @type {Map<string, TranscriptFileState>} */
   const files = new Map()
   const coldGate = createGate(COLD_PARSE_CONCURRENCY)
+  const idle = Promise.resolve()
 
   /**
    * Drop-in for `loadTranscript`: same resolution (session file,
@@ -106,15 +107,22 @@ export function createTranscriptLoader(opts) {
   async function readCachedFile(filePath, out) {
     let state = files.get(filePath)
     if (!state) {
-      state = { ino: -1n, size: 0, mtimeNs: 0n, consumed: 0, entries: [], tail: [], lastUsedMs: 0, chain: Promise.resolve() }
+      state = { ino: -1n, size: 0, mtimeNs: 0n, consumed: 0, entries: [], tail: [], lastUsedMs: 0, chain: idle }
       files.set(filePath, state)
     }
     // The proxy fires exchange finalizations without awaiting, so two
     // loads of one session overlap: serialize per file so appended
     // bytes are consumed exactly once.
     const turn = state.chain.then(() => advance(filePath, /** @type {TranscriptFileState} */ (state)))
-    state.chain = turn.then(() => undefined, () => undefined)
-    await turn
+    const pending = turn.then(() => undefined, () => undefined)
+    state.chain = pending
+    try {
+      await turn
+    } finally {
+      // Do not keep a finished request's async context with the file or
+      // release the serialization barrier of a newer, overlapping load.
+      if (state.chain === pending) state.chain = idle
+    }
     state.lastUsedMs = now()
     for (const entry of state.entries) out.push(entry)
     for (const entry of state.tail) out.push(entry)
@@ -204,29 +212,50 @@ export function createTranscriptLoader(opts) {
       return { ok: false, rest: empty }
     }
     stream.on('error', () => {})
-    /** @type {Buffer} */
-    let carry = empty
+    // Keep slices until the newline. Copying the growing prefix for each
+    // chunk makes a large request snapshot quadratic even when discarded.
+    /** @type {Buffer[]} */
+    let fragments = []
+    let pending = 0
     let seen = 0
     let ok = true
     try {
       for await (const chunk of stream) {
-        const data = carry.length > 0 ? Buffer.concat([carry, /** @type {Buffer} */ (chunk)]) : /** @type {Buffer} */ (chunk)
+        const data = /** @type {Buffer} */ (chunk)
         seen += chunk.length
         let start = 0
         let nl
         while ((nl = data.indexOf(10, start)) !== -1) {
-          parseLine(data.subarray(start, nl), state.entries)
+          const end = data.subarray(start, nl)
+          if (pending) {
+            fragments.push(end)
+            parseLine(Buffer.concat(fragments, pending + end.length), state.entries)
+            fragments = []
+            pending = 0
+          } else {
+            parseLine(end, state.entries)
+          }
           start = nl + 1
         }
-        carry = data.subarray(start)
+        if (start < data.length) {
+          fragments.push(data.subarray(start))
+          pending += data.length - start
+        }
       }
     } catch {
       // Truncated mid-read: keep what parsed, but report the short read
       // so the caller re-reads from zero next time.
       ok = false
     }
-    state.consumed += seen - carry.length
-    return { ok, rest: carry }
+    state.consumed += seen - pending
+    return { ok, rest: fragments.length > 1 ? Buffer.concat(fragments, pending) : fragments[0] ?? empty }
+  }
+
+  // A complete tail retains parsed content even before its newline advances
+  // the offset. On a short read size is poisoned, but consumed entries remain.
+  /** @param {TranscriptFileState} state */
+  function retainedBytes(state) {
+    return state.tail.length ? state.size : state.consumed
   }
 
   /**
@@ -238,7 +267,7 @@ export function createTranscriptLoader(opts) {
    */
   function evict() {
     let retained = 0
-    for (const state of files.values()) retained += state.consumed
+    for (const state of files.values()) retained += retainedBytes(state)
     if (retained <= maxRetainedBytes) return
     const idleBefore = now() - EVICT_IDLE_MS
     const byAge = [...files.entries()].sort(([, a], [, b]) => a.lastUsedMs - b.lastUsedMs)
@@ -248,7 +277,7 @@ export function createTranscriptLoader(opts) {
         if (!files.has(filePath)) continue
         if (pass === 'idle' && state.lastUsedMs >= idleBefore) continue
         if (files.size === 1) return
-        retained -= state.consumed
+        retained -= retainedBytes(state)
         files.delete(filePath)
       }
     }

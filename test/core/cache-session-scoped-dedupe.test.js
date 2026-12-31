@@ -62,7 +62,7 @@ function row(sessionId, date, messageId) {
 
 /**
  * @param {{ legacy?: boolean }} [opts]
- * @returns {Promise<{ storage: ReturnType<typeof createQueryStorageService>, tablePath: string, cleanup: () => Promise<void> }>}
+ * @returns {Promise<{ cacheRoot: string, storage: ReturnType<typeof createQueryStorageService>, tablePath: string, cleanup: () => Promise<void> }>}
  */
 async function stageStorage(opts = {}) {
   const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-sess-dedupe-'))
@@ -80,6 +80,7 @@ async function stageStorage(opts = {}) {
   })
   const tablePath = storage.cacheTablePath(DATASET_NAME, [opts.legacy ? 'proxy_messages_v4' : 'proxy_messages_v5'])
   return {
+    cacheRoot,
     storage,
     tablePath,
     cleanup: async () => { await fs.rm(cacheRoot, { recursive: true, force: true }) },
@@ -271,4 +272,84 @@ test('a batch too wide to prune reverts to the unrestricted read', async () => {
   } finally {
     await env.cleanup()
   }
+})
+
+test('live dedupe stops reading the spool as soon as all remaining keys match', async () => {
+  let reads = 0
+  const storage = /** @type {any} */ ({
+    async discoverCachePartitions() { return [{ path: 'p' }] },
+    async *readRows() { yield { part_id: 'a' } },
+    async *readSpooledRows() {
+      reads++
+      yield { part_id: 'b' }
+      reads++
+    },
+  })
+  assert.deepEqual(await dedupeStoredPartIds([{ part_id: 'a' }], storage), [])
+  assert.equal(reads, 0)
+  assert.deepEqual(await dedupeStoredPartIds([{ part_id: 'a' }, { part_id: 'b' }], storage), [])
+  assert.equal(reads, 1)
+})
+
+test('live spool filtering skips unrelated JSON and checks legacy, escaped and native IDs exactly', async t => {
+  const env = await stageStorage()
+  t.after(env.cleanup)
+  const dir = path.join(env.tablePath, '_hypaware_spool')
+  await fs.mkdir(dir, { recursive: true })
+  const lines = [
+    { part_id: 'unrelated', content_text: 'x'.repeat(150000) },
+    { message_id: 'first#piece', part_index: 1 },
+    { part_id: 'native' },
+    { part_id: 'else', content_text: 'absent' },
+  ].map(r => JSON.stringify({ version: 1, columns: COLUMNS, rows: [r] }))
+  lines[2] = lines[2].replace('"native"', '"nati\\u0076e"')
+  await fs.writeFile(path.join(dir, 'active.jsonl'), lines.join('\n') + '\n')
+  const parse = JSON.parse
+  let unrelated = 0
+  t.mock.method(JSON, 'parse', (text, reviver) => {
+    if (text === lines[0]) unrelated++
+    return parse(text, reviver)
+  })
+  const batch = ['first#piece#1', 'native', 'absent'].map(part_id => ({ part_id }))
+  assert.deepEqual(await dedupeStoredPartIds(batch, env.storage), [batch[2]])
+  assert.equal(unrelated, 0)
+})
+
+test('committed lookup skips unrelated native IDs but preserves legacy fallback in the same session', async t => {
+  const env = await stageStorage()
+  t.after(env.cleanup)
+  const make = (id) => row('same', '2026-10-01', id)
+  await env.storage.appendRows(env.tablePath, COLUMNS.map(c => c.name === 'part_id' ? { ...c, nullable: true } : c), [
+    make('miss'), { ...make('legacy'), part_id: null }, { ...make('empty'), part_id: '' }, make('hit'),
+  ])
+  await env.storage.flushTable(env.tablePath, { force: true })
+  const read = /** @type {NonNullable<typeof env.storage.readRowsWhere>} */ (env.storage.readRowsWhere)
+  const visited = []
+  env.storage.readRowsWhere = async function* (...args) {
+    for await (const r of read(...args)) {
+      visited.push(r.message_id)
+      yield r
+    }
+  }
+  const batch = ['legacy', 'empty', 'hit', 'fresh'].map(make)
+  assert.deepEqual(await dedupeStoredPartIds(batch, env.storage), [batch[3]])
+  assert.deepEqual(visited.sort(), ['empty', 'hit', 'legacy'])
+})
+
+test('candidate checks do not pass pre-purge data to caller code', async t => {
+  const { createSessionPurgeStore } = await import('../../src/core/cache/session-purges.js')
+  const env = await stageStorage()
+  t.after(env.cleanup)
+  await env.storage.appendRows(env.tablePath, COLUMNS, [row('gone', '2026-10-01', 'old')])
+  await env.storage.flushTable(env.tablePath, { force: true })
+  const [partition] = await env.storage.discoverCachePartitions({ datasets: [DATASET_NAME] })
+  assert.equal(partition.rowCount, 1)
+  createSessionPurgeStore(env.cacheRoot).add('gone')
+  const values = new Set(['old#0'])
+  const check = t.mock.method(values, 'has')
+  const read = /** @type {NonNullable<typeof env.storage.readRowsWhere>} */ (env.storage.readRowsWhere)
+  for await (const _ of read(partition.path, ['part_id'], { session_id: ['gone'] }, { column: 'part_id', values })) {
+    assert.fail('purged row was visible')
+  }
+  assert.equal(check.mock.callCount(), 0)
 })

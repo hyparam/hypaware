@@ -261,7 +261,8 @@ export type RegisteredProjector = AiGatewayExchangeProjector & { _seq: number }
  * rolled-back exchange left buried under a later one (issue #879).
  */
 export interface ThreadChain {
-  seen: Set<string>
+  /** The tail alone suffices until a second distinct message arrives. */
+  seen?: Set<string>
   last: string | undefined
   /**
    * message id -> the `previous_message_id` array the message was FIRST
@@ -271,7 +272,7 @@ export interface ThreadChain {
    * than consumed so a second failed attempt still replays the same link;
    * they are bounded by `seen`, which is already per-message.
    */
-  replayLinks: Map<string, string[]>
+  replayLinks?: Map<string, string[]>
 }
 
 /**

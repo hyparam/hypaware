@@ -284,3 +284,15 @@ test('settlement copies a carrier usage into the token columns', async () => {
   assert.equal(out[1].output_tokens, null)
   assert.equal(out[2].output_tokens, undefined, 'a row without usage is left alone')
 })
+
+test('the first tied usage carrier wins and a new identity can only win once', () => {
+  const pass = backfill.createPass()
+  const tied = row({ request_id: 'req_tie' }, usage(0))
+  const changed = row({ request_id: 'req_new' }, usage(1))
+  pass.observe(tied)
+  pass.observe(tied)
+  assert.equal(pass.apply(tied).output_tokens, 0)
+  assert.equal(pass.apply(tied).output_tokens, null)
+  assert.equal(pass.apply(changed).output_tokens, 1)
+  assert.equal(pass.apply(changed).output_tokens, null)
+})

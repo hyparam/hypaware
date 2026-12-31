@@ -7,7 +7,7 @@ import { discoverCachePartitions, discoverWatchedPartitions } from '../../../../
 import { isUsagePolicyDrop } from '../../../../src/core/usage-policy/index.js'
 import { scanColumnOrNulls } from '../../../../src/core/query/scan-column.js'
 import { alignRows, canPushWhere, emptySource, unionSources, whereColumns } from '../../../../src/core/query/union-source.js'
-import { AI_GATEWAY_MESSAGE_COLUMNS, aiGatewayRowsFromProjectedExchange, createAiGatewayConversationState } from './message_projector.js'
+import { AI_GATEWAY_MESSAGE_COLUMNS, aiGatewayRowsFromProjectedExchange, createAiGatewayConversationState, projectedPartIds } from './message_projector.js'
 import { isPlainObject, stringValue } from 'hypaware/core/util'
 import { deriveIsUserInput, withIsUserInput } from './is_user_input.js'
 import { Attr, getLogger } from '../../../../src/core/observability/index.js'
@@ -721,10 +721,10 @@ const MESSAGE_COLUMN_BACKFILL = Object.freeze({
 
 /** @returns {DatasetColumnBackfillPass} */
 function createUsageBackfillPass() {
-  /** @type {Map<string, number>} largest output count seen per group, -1 for none */
+  // @ref LLP 0590#dedupe [implements]: after the first winner, replace its
+  // score with null so a second partition-sized set never holds the same keys.
+  /** @type {Map<string, number | null>} largest output count, -1 for none, null once counted */
   const best = new Map()
-  /** @type {Set<string>} */
-  const counted = new Set()
   return {
     observe(row) {
       const usage = rowUsage(row)
@@ -732,7 +732,7 @@ function createUsageBackfillPass() {
       const key = usageGroupKey(row)
       const out = usageCount(usage.output_tokens) ?? -1
       const top = best.get(key)
-      if (top === undefined || out > top) best.set(key, out)
+      if (top === undefined || (top !== null && out > top)) best.set(key, out)
     },
     apply(row) {
       const usage = rowUsage(row)
@@ -741,8 +741,8 @@ function createUsageBackfillPass() {
       const top = best.get(key)
       // A group the observe scan never saw (a fallback the rewrite re-settled
       // under a new identity) is counted rather than lost.
-      const wins = !counted.has(key) && (top === undefined || (usageCount(usage.output_tokens) ?? -1) >= top)
-      if (wins) counted.add(key)
+      const wins = top === undefined || (top !== null && (usageCount(usage.output_tokens) ?? -1) >= top)
+      if (wins) best.set(key, null)
       const next = { ...row }
       setUsageColumns(next, wins ? usage : undefined)
       return next
@@ -1314,15 +1314,19 @@ export function aiGatewayBackfillMaterializer() {
           codexRuns.set(ctx.runToken, { thread, state })
         }
       }
+      // @ref LLP 0449#reconciliation [implements]: mutable snapshots bypass part checks entirely
+      const check = item.reconcile ? undefined : await dedupe.prepare(projection, ctx, item)
       const rows = aiGatewayRowsFromProjectedExchange(projection, {
+        skipPart: check?.skipPart,
+        fallbackIds: check?.fallbackIds,
         // The mutable Droid usage row must be byte-identical in both lanes.
         gatewayAttributes: item.reconcile && projection.client_name === 'droid'
           ? undefined : backfillGatewayAttributes(item),
         state,
       })
-      // @ref LLP 0449#reconciliation [implements]: a mutable snapshot must reach
-      // storage whole, including old identities whose payload or position changed.
-      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : dedupe.skipExisting(rows, ctx, item)
+      // Publish in-run marks only after the entire expansion succeeded.
+      if (check) for (const row of rows) check.seen.add(/** @type {string} */ (row.part_id))
+      return item.reconcile ? withIsUserInput(withUsageColumns(rows)) : rows
     },
   }
 }
@@ -1406,7 +1410,10 @@ async function* incomingPartPasses(ctx, preview) {
     const { parts, current } = snapshot
     const sessions = [...groups.keys()]
     const columns = ['session_id', 'part_id', 'message_id', 'part_index']
+    let remaining = 0
+    for (const group of groups.values()) remaining += group.size
     for (const part of parts) {
+      if (!remaining) break
       if (part.rowCount === 0) continue
       const rows = sessions.length <= MAX_SCOPED_SESSION_IDS && storage.readRowsWhere
         ? storage.readRowsWhere(part.path, columns, { session_id: sessions })
@@ -1417,7 +1424,10 @@ async function* incomingPartPasses(ctx, preview) {
         const keys = groups.get(row.session_id)
         if (!keys) continue
         const key = partIdKey(row)
-        if (key && keys.has(key)) keys.set(key, true)
+        if (key && keys.get(key) === false) {
+          keys.set(key, true)
+          if (--remaining === 0) break
+        }
       }
     }
     ctx.log.info('backfill.incoming_checked', {
@@ -1432,7 +1442,7 @@ async function* incomingPartPasses(ctx, preview) {
     if (!exchange) return
     // Part identity is independent of the previous-message chain. Project
     // one batch at a time without retaining a second conversation state.
-    const keys = partIdKeys(aiGatewayRowsFromProjectedExchange(exchange))
+    const { keys } = projectedPartIds(exchange)
     const id = exchange.session_id
     let size = Buffer.byteLength(id)
     for (const key of keys) size += Buffer.byteLength(key)
@@ -1478,11 +1488,8 @@ async function* incomingPartPasses(ctx, preview) {
  * `readSpooledRows` streams the whole spool and cannot stop early the way the
  * committed scan can, and the spool grows with the run's own appends until
  * the closing flush, so probing it per item costs O(items x spool) reads. The
- * snapshot is bounded by the spool at run start and dies with the run token.
- * The spool scan is BACKFILL-ONLY (see scanSpooledPartIds); the flush-time
- * settle path must never fold spool rows into its seen-set.
- *
- * @returns {{ skipExisting(rows: Record<string, unknown>[], ctx: BackfillMaterializeContext | undefined, item: BackfillItem): Promise<Record<string, unknown>[]> }}
+ * snapshot starts with the first unresolved batch and dies with the run
+ * token. Flush-time settlement must never fold the spool into its seen-set.
  */
 function createBackfillDedupe() {
   /** @type {WeakMap<object, { seen: Set<string>, spooled: Set<string> | undefined }>} */
@@ -1494,61 +1501,53 @@ function createBackfillDedupe() {
   let legacyMemo
 
   return {
-    async skipExisting(rows, ctx, item) {
+    /**
+     * @param {AiGatewayProjectedExchange} projection
+     * @param {BackfillMaterializeContext | undefined} ctx
+     * @param {BackfillItem} item
+     */
+    async prepare(projection, ctx, item) {
       const storage = ctx?.storage
-      // Feature-detect the committed-partition read surface. A bare
-      // storage stub (unit tests that only assert row shape) has neither
-      // method, so dedupe is skipped and every row passes through.
-      if (rows.length === 0 || !canScanExistingRows(storage)) return rows
-
+      if (!canScanExistingRows(storage)) return
+      const { keys, fallbackIds } = projectedPartIds(projection)
+      if (!keys.size) return
       const resolved = runDedupeState(ctx, stateByRun, legacyMemo)
       legacyMemo = resolved.legacyMemo
       const state = resolved.state
-      // Once per run, never once per item: see this function's doc comment.
-      // Items of one run are materialized in sequence, so the first item pays
-      // for the snapshot and the rest reuse it.
+      let checked = checkedParts.get(item)?.(storage)
+      // A fully committed preview needs neither a spool snapshot nor a second
+      // lookup. Still walk the authoritative messages for links and tool names.
+      if (checked && !state.spooled) {
+        let committed = 0
+        for (const key of keys) if (checked.get(key)) committed++
+        if (committed === keys.size) return { seen: state.seen, fallbackIds, skipPart: () => true }
+      }
       if (!state.spooled) {
         const snapshot = new Set()
         await scanSpooledPartIds(storage, snapshot)
         state.spooled = snapshot
+        // A flush may have replaced a partition during the spool read.
+        checked = checkedParts.get(item)?.(storage)
       }
-      const spooled = state.spooled
-      const seen = state.seen
-      // Rollouts may change between passes. Check any new keys normally.
-      const checked = checkedParts.get(item)?.(storage)
-      const unplanned = partIdKeys(rows, checked)
-      const stored = unplanned.size ? await scanExistingPartIds(storage, unplanned, batchSessionIds(rows)) : undefined
-
-      /** @type {Record<string, unknown>[]} */
-      const fresh = []
-      for (const row of rows) {
-        const key = partIdKey(row)
-        if (key === undefined) {
-          // No usable identity to dedupe on: never drop the row.
-          fresh.push(row)
-          continue
-        }
-        if (checked?.get(key) || stored?.has(key) || spooled.has(key) || seen.has(key)) continue
-        seen.add(key)
-        fresh.push(row)
+      const { seen, spooled } = state
+      for (const key of keys) {
+        if (checked?.has(key) || spooled.has(key) || seen.has(key)) keys.delete(key)
       }
-      return fresh
+      const stored = keys.size ? await scanExistingPartIds(storage, keys, [projection.session_id]) : new Set()
+      return {
+        seen,
+        fallbackIds,
+        /** @param {string} key */
+        skipPart(key) {
+          if (checked?.get(key) || stored.has(key) || spooled.has(key) || seen.has(key)) return true
+          // Fold a repeated part within this batch without publishing a run
+          // mark if a later message fails validation.
+          stored.add(key)
+          return false
+        },
+      }
     },
   }
-}
-
-/**
- * @param {Record<string, unknown>[]} rows
- * @param {ReadonlyMap<string, boolean>} [checked]
- * @returns {Set<string>}
- */
-function partIdKeys(rows, checked) {
-  const keys = new Set()
-  for (const row of rows) {
-    const key = partIdKey(row)
-    if (key !== undefined && !checked?.has(key)) keys.add(key)
-  }
-  return keys
 }
 
 /**
@@ -1715,6 +1714,7 @@ async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo) 
         tablePath,
         ['part_id', 'message_id', 'part_index'],
         { session_id: sessionIds },
+        restrictTo && { column: 'part_id', values: restrictTo },
       )
     : storage.readRows(tablePath, ['part_id', 'message_id', 'part_index'])
   for await (const row of rows) {
@@ -1738,12 +1738,12 @@ async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo) 
  * lets `hyp backfill` skip re-materializing a row whose live copy is
  * about to flush (the fix for issue #107).
  *
- * CRITICAL HAZARD: BACKFILL ONLY. This must never be wired into the
+ * CRITICAL HAZARD: PRE-WRITE ONLY. This must never be wired into the
  * flush-time settle path (`createSettleBatch` -> `dedupeByPartId`). At
  * flush, the rows being settled ARE the spool rows; if the settle
  * seen-set contained spool `part_id`s, every row would match itself and
  * be dropped (the flush would delete the data it is committing). So the
- * spool scan stays opt-in and is invoked only from `createBackfillDedupe`.
+ * spool scan stays opt-in for backfill and live producers.
  *
  * Best-effort like the committed scan: a storage stub without the spool
  * read surface, or any read error, leaves `seen` untouched (a dedupe
@@ -1756,9 +1756,8 @@ async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo) 
  *
  * `restrictTo`, when supplied, keeps only the keys of the batch in hand
  * (the live-producer caller, `dedupeStoredPartIds`). Backfill omits it and
- * takes one unrestricted snapshot per run instead: this scan streams the
- * whole spool whatever `restrictTo` says, so restricting it would buy a
- * smaller Set at the price of re-reading the spool once per item.
+ * takes at most one unrestricted snapshot per run. A live batch stops
+ * once every candidate has been found.
  *
  * @param {QueryStorageService} storage
  * @param {Set<string>} seen
@@ -1767,13 +1766,23 @@ async function collectPartIds(storage, tablePath, sessionIds, seen, restrictTo) 
  */
 async function scanSpooledPartIds(storage, seen, restrictTo) {
   if (!canScanSpooledRows(storage)) return
-  if (restrictTo && restrictTo.size === 0) return
+  if (restrictTo && seen.size === restrictTo.size) return
+  // A legacy row can carry just the message id and a numeric part index.
+  // Both that row and a native part id must contain the prefix before the
+  // final '#'. Wide batches take the ordinary single parse per envelope.
+  const literals = restrictTo && restrictTo.size <= 16
+    ? [...restrictTo].filter(key => !seen.has(key)).map(key => {
+      const split = key.lastIndexOf('#')
+      return split > 0 ? key.slice(0, split) : key
+    })
+    : undefined
   try {
-    for await (const row of storage.readSpooledRows(DATASET_NAME, ['part_id', 'message_id', 'part_index'])) {
+    for await (const row of storage.readSpooledRows(DATASET_NAME, ['part_id', 'message_id', 'part_index'], literals)) {
       const key = partIdKey(row)
       if (key === undefined) continue
       if (restrictTo && !restrictTo.has(key)) continue
       seen.add(key)
+      if (restrictTo && seen.size === restrictTo.size) return
     }
   } catch {
     // Spool unreadable mid-scan: keep whatever we folded in already.

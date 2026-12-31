@@ -1990,6 +1990,9 @@ export interface QueryStorageService {
     tablePath: string,
     columns: string[] | undefined,
     whereIn: Record<string, string[]>,
+    /** Optional optimization. Only nonempty strings outside this set can
+     * be skipped. Callers must still verify identity and handle legacy rows. */
+    candidates?: { column: string, values: ReadonlySet<string> },
   ): AsyncIterable<Record<string, unknown>>
   /**
    * Cursor-aware sibling of `readRows` for sinks that must advance a

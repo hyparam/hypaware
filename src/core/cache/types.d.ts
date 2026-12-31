@@ -195,8 +195,10 @@ export interface CacheSpool {
    * Read-only view of rows currently pending in a table's spool (written
    * by `append`, not yet committed by `flushTable`). Never mutates spool
    * state; degrades to an empty stream on any error.
+   * Optional literals prune envelopes that cannot contain any candidate.
+   * Callers must still verify matches on decoded rows.
    */
-  readSpooledRows(tablePath: string): AsyncGenerator<Record<string, unknown>>
+  readSpooledRows(tablePath: string, literals?: readonly string[]): AsyncGenerator<Record<string, unknown>>
 }
 
 export interface AppendOptions {
@@ -614,6 +616,8 @@ export type ExtendedQueryStorageService = QueryStorageService & {
    * to `dataset`: rows captured live but not yet flushed to Iceberg, so
    * invisible to `discoverCachePartitions`/`readRows`. Read-only; degrades
    * to an empty stream on any error.
+   * Optional literals prune envelopes that cannot contain any candidate.
+   * Callers must still verify matches on decoded rows.
    */
-  readSpooledRows(dataset: string, columns?: string[]): AsyncGenerator<Record<string, unknown>>
+  readSpooledRows(dataset: string, columns?: string[], literals?: readonly string[]): AsyncGenerator<Record<string, unknown>>
 }

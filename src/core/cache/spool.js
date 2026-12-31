@@ -417,8 +417,8 @@ export function createCacheSpool(args) {
       return hasPendingSync(tablePath)
     },
 
-    readSpooledRows(tablePath) {
-      return readSpooledRows(tablePath)
+    readSpooledRows(tablePath, literals) {
+      return readSpooledRows(tablePath, literals)
     },
   }
 }
@@ -436,9 +436,10 @@ export function createCacheSpool(args) {
  * than aborting the caller.
  *
  * @param {string} tablePath
+ * @param {readonly string[]} [literals]
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
-async function* readSpooledRows(tablePath) {
+async function* readSpooledRows(tablePath, literals) {
   const dir = spoolDir(tablePath)
   /** @type {string[]} */
   let names = []
@@ -451,6 +452,11 @@ async function* readSpooledRows(tablePath) {
   } catch {
     return
   }
+  // A literal ASCII prefix or a JSON Unicode escape must occur on the
+  // same line as a match. Other spellings take the regular reader.
+  const prefixes = literals?.map(key => key.slice(0, 32))
+  const probes = prefixes?.length && prefixes.every(key => /^[a-zA-Z0-9_:#.-]+$/.test(key))
+    ? [...new Set(prefixes), '\\u'].map(key => Buffer.from(key)) : undefined
   for (const name of names) {
     // Stream the spool file line-by-line instead of `fs.readFile(name,'utf8') +
     // split('\n')`. A provisional spool file (LLP 0013) can reach
@@ -459,18 +465,16 @@ async function* readSpooledRows(tablePath) {
     // split-line array) resident before yielding a single row, OOMing a
     // large-backfill dedupe scan on an async utf8 decode (issue #280). The bounded
     // 64 KB read mirrors streamFlushFile's line loop.
-    let stream
     try {
-      stream = fsSync.createReadStream(path.join(dir, name), { encoding: 'utf8', highWaterMark: 64 * 1024 })
-    } catch {
-      continue
-    }
-    try {
+      const file = path.join(dir, name)
       // The spool writer always terminates lines with `\n`, so a non-empty tail
       // is a truncated/half-written final line. The whole-file reader parsed it
       // best-effort (its `split('\n')` kept a trailing no-newline segment), so
       // keep that parity: a malformed remnant simply fails JSON.parse and drops.
-      for await (const line of streamSpoolLines(stream, true)) {
+      const lines = probes
+        ? candidateLines(file, probes)
+        : streamSpoolLines(fsSync.createReadStream(file, { encoding: 'utf8', highWaterMark: 64 * 1024 }), true)
+      for await (const line of lines) {
         yield* rowsFromSpoolLine(line)
       }
     } catch {
@@ -479,6 +483,65 @@ async function* readSpooledRows(tablePath) {
       // a partial read of a provisional spool beats aborting the caller.
       continue
     }
+  }
+}
+
+/**
+ * Search the append-only spool with fixed scratch space. Only reread a
+ * spanning line if it might match. Positioned reads on the same open
+ * descriptor keep the offsets valid across spool rotation. The caller
+ * still parses, checks purges and verifies identity on every possible hit.
+ *
+ * @param {string} file
+ * @param {Buffer[]} probes
+ */
+async function* candidateLines(file, probes) {
+  const buffer = Buffer.allocUnsafe(256 * 1024)
+  const overlap = Math.max(...probes.map(p => p.length)) - 1
+  const handle = await fs.open(file, 'r')
+  try {
+    let offset = 0
+    let carry = 0
+    let lineStart = 0
+    let hit = false
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, carry, buffer.length - carry, offset + carry)
+      const data = buffer.subarray(0, carry + bytesRead)
+      let start = 0
+      while (start < data.length || !bytesRead && hit) {
+        const nl = data.indexOf(10, start)
+        const end = nl < 0 ? data.length : nl
+        if (!hit) {
+          const part = data.subarray(start, end)
+          hit = probes.some(probe => part.includes(probe))
+        }
+        if (nl < 0 && bytesRead) break
+        if (hit) {
+          if (lineStart >= offset) {
+            yield data.toString('utf8', lineStart - offset, end)
+          } else {
+            const line = Buffer.allocUnsafe(offset + end - lineStart)
+            let read = 0
+            while (read < line.length) {
+              const next = await handle.read(line, read, line.length - read, lineStart + read)
+              if (!next.bytesRead) return
+              read += next.bytesRead
+            }
+            yield line.toString('utf8')
+          }
+        }
+        hit = false
+        start = end + 1
+        lineStart = offset + start
+      }
+      if (!bytesRead) return
+      // Carry only this line's suffix, including across short reads.
+      carry = Math.min(overlap, data.length - start)
+      offset += data.length - carry
+      data.copy(buffer, 0, data.length - carry)
+    }
+  } finally {
+    await handle.close()
   }
 }
 

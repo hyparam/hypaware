@@ -391,3 +391,42 @@ test('an unprojectable mid-file line is consumed, not read as a short read', asy
     await env.cleanup()
   }
 })
+
+test('long transcript lines are assembled once, including a complete unterminated tail', async t => {
+  const env = await stage()
+  t.after(env.cleanup)
+  const large = '界'.repeat(200000)
+  const head = line('a', large, 1)
+  const tail = line('b', large, 2)
+  await fsp.writeFile(env.file, head + '\n' + tail)
+  const concat = Buffer.concat
+  let copied = 0
+  t.mock.method(Buffer, 'concat', (parts, size) => {
+    const joined = concat(parts, size)
+    copied += joined.length
+    return joined
+  })
+  const loader = createTranscriptLoader()
+  const opts = { projectsDir: env.dir, sessionId: SESSION, transcriptPath: env.file }
+  const first = await loader.load(opts)
+  assert.deepEqual(first.map(e => e.provider_uuid), ['a', 'b'])
+  assert.ok(copied <= Buffer.byteLength(head + tail), 'each fragment copied at most once')
+  await fsp.appendFile(env.file, '\n' + line('c', 'end', 3) + '\n')
+  assert.deepEqual(await loader.load(opts), await loadTranscript(opts))
+})
+
+test('complete tails count against the cache budget before their newline arrives', async t => {
+  const env = await stage()
+  t.after(env.cleanup)
+  const loader = createTranscriptLoader({ maxRetainedBytes: 1024 })
+  const opts = { projectsDir: env.dir, sessionId: SESSION, transcriptPath: env.file }
+  const other = path.join(env.dir, 'other.jsonl')
+  await fsp.writeFile(env.file, line('a', 'a'.repeat(650), 1))
+  await fsp.writeFile(other, line('b', 'b'.repeat(650), 2))
+  const [first] = await loader.load(opts)
+  assert.equal((await loader.load(opts))[0], first)
+  await loader.load({ ...opts, sessionId: 'other', transcriptPath: other })
+  const [reloaded] = await loader.load(opts)
+  assert.notEqual(reloaded, first, 'the older tail was evicted')
+  assert.deepEqual(reloaded, first)
+})
