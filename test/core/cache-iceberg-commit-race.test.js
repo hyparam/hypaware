@@ -64,8 +64,12 @@ test('a conditional commit whose target appears mid-publish fails the preconditi
   const winnerBytes = new TextEncoder().encode('{"committer":"winner"}')
   const loserBytes = new TextEncoder().encode('{"committer":"loser"}')
 
-  const winner = newWriter(url(target), { ifNoneMatch: '*' })
+  // Written by the same resolver ahead of time, so that one `link` publishes
+  // it: `finish()` waits for the file's sync, a patched syscall cannot.
+  const ready = path.join(dir, 'winner', 'v2.metadata.json')
+  const winner = newWriter(url(ready), { ifNoneMatch: '*' })
   winner.appendBytes(winnerBytes)
+  await winner.finish()
   const loser = newWriter(url(target), { ifNoneMatch: '*' })
   loser.appendBytes(loserBytes)
 
@@ -74,35 +78,16 @@ test('a conditional commit whose target appears mid-publish fails the preconditi
   // onto the target (`rename` for the check-then-act version, `link` for
   // an atomic exclusive create), so wrapping both puts the competing
   // commit exactly in the window between "the guard decided" and "the
-  // publish happened". The competitor commits through the same real
-  // resolver, so both sides of the race are real syscalls.
+  // publish happened". Both sides of the race are real syscalls.
   const realRename = fs.renameSync
   const realLink = fs.linkSync
   let raced = false
   let landedInWindow = false
-  /** @type {unknown} */
-  let winnerError = null
-  /** @type {Promise<void> | null} */
-  let winnerFinish = null
   /** @param {unknown} dest */
   const raceIn = (dest) => {
     if (raced || String(dest) !== target) return
     raced = true
-    // `finish()` is async in signature but synchronous in body, so the
-    // winner's file is on disk before this hook returns. Record that
-    // rather than assume it, and assert it below once the real syscalls
-    // are back: throwing from inside the patched syscall would be caught
-    // by the resolver's own error path and resurface as a status
-    // mismatch, which reports that the test failed but not why. If
-    // `finish()` ever stops being synchronous, the assertion below fails
-    // on its own message instead.
-    // Settle the winner's outcome here rather than letting it reject out of
-    // the `await` below: an async `finish()` would leave the winner racing
-    // the loser for real and reject with its own 412, which would surface
-    // before the guard below and report the wrong failure.
-    winnerFinish = Promise.resolve(winner.finish()).catch((err) => {
-      winnerError = err
-    })
+    realLink(ready, target)
     landedInWindow = fs.existsSync(target)
   }
 
@@ -126,11 +111,9 @@ test('a conditional commit whose target appears mid-publish fails the preconditi
     fs.renameSync = realRename
     fs.linkSync = realLink
   }
-  await winnerFinish
 
   assert.ok(raced, 'the competing commit was injected in front of the publish syscall')
   assert.ok(landedInWindow, 'the competing commit landed inside the publish window')
-  assert.equal(winnerError, null, 'the committer that got there first published')
   assert.ok(
     loserError,
     'the second committer must observe a precondition failure, not a silent success'

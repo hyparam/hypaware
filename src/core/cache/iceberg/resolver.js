@@ -163,6 +163,10 @@ function localWriter(ByteWriter, filePath, options) {
   // (icebird's `loadLatestFileCatalogMetadata`), and the only client check of
   // the hint is that it exists. A hint torn by a crash costs nothing.
   const durable = path.basename(filePath) !== 'version-hint.text'
+  // While `finish` waits for the file's sync, the descriptor is in use on
+  // another thread: `abort` then only asks, and `finish` cleans up.
+  let syncing = false
+  let aborted = false
 
   const openTmp = () => {
     if (fd !== null) return
@@ -190,6 +194,10 @@ function localWriter(ByteWriter, filePath, options) {
   }
 
   writer.abort = function () {
+    if (syncing) {
+      aborted = true
+      return
+    }
     if (fd !== null) {
       try {
         fs.closeSync(fd)
@@ -255,8 +263,17 @@ function localWriter(ByteWriter, filePath, options) {
       // writeback, and only `fsync` reports it: `close` does not. Without
       // this, the name below is published over bytes that never reach the
       // disk, and a zero-byte `v<N>.metadata.json` under the hint leaves the
-      // table unreadable with no error at commit time.
-      if (durable) fs.fsyncSync(/** @type {number} */ (fd))
+      // table unreadable with no error at commit time. A large file can take
+      // the disk half a second, so the event loop does not wait for it.
+      if (durable) {
+        syncing = true
+        try {
+          await fsyncFile(/** @type {number} */ (fd))
+        } finally {
+          syncing = false
+        }
+        if (aborted) throw new Error(`local iceberg write aborted: ${filePath}`)
+      }
     } catch (err) {
       writer.abort?.()
       throw err
@@ -271,12 +288,7 @@ function localWriter(ByteWriter, filePath, options) {
       // The rename is durable only once its directory entry is: a data file
       // or manifest the next metadata version names has to survive a crash
       // as surely as that metadata does.
-      if (durable) {
-        fsyncDirectorySync(path.dirname(filePath))
-        // A rewrite finishes hundreds of files in a row. A turn of the event
-        // loop after each keeps their syncs from adding up to one long block.
-        await new Promise((resolve) => setImmediate(resolve))
-      }
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
       return
     }
     // `ifNoneMatch: '*'` is a create-only precondition, so the publish
@@ -364,6 +376,16 @@ function localWriter(ByteWriter, filePath, options) {
     }
   }
   return writer
+}
+
+/**
+ * `fsync` on another thread. The descriptor must stay open until it settles.
+ *
+ * @param {number} fd
+ * @returns {Promise<void>}
+ */
+function fsyncFile(fd) {
+  return new Promise((resolve, reject) => fs.fsync(fd, (err) => err ? reject(err) : resolve()))
 }
 
 /**

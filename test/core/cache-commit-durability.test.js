@@ -76,7 +76,7 @@ function hintTarget(table) {
 function injectLostWriteback(doomed) {
   const realOpen = fs.openSync
   const realWrite = fs.writeSync
-  const realFsync = fs.fsyncSync
+  const realFsync = fs.fsync
   const realClose = fs.closeSync
   /** @type {Set<number>} */
   const fds = new Set()
@@ -93,14 +93,12 @@ function injectLostWriteback(doomed) {
     }
     return /** @type {any} */ (realWrite)(...args)
   })
-  fs.fsyncSync = (fd) => {
-    if (fds.has(fd)) {
-      const err = /** @type {NodeJS.ErrnoException} */ (new Error('ENOSPC: no space left on device, fsync'))
-      err.code = 'ENOSPC'
-      throw err
-    }
-    return realFsync(fd)
-  }
+  fs.fsync = /** @type {typeof fs.fsync} */ ((/** @type {number} */ fd, /** @type {fs.NoParamCallback} */ callback) => {
+    if (!fds.has(fd)) return realFsync(fd, callback)
+    const err = /** @type {NodeJS.ErrnoException} */ (new Error('ENOSPC: no space left on device, fsync'))
+    err.code = 'ENOSPC'
+    setImmediate(callback, err)
+  })
   // A closed descriptor's number is reused by the next open, so forget it.
   fs.closeSync = (fd) => {
     fds.delete(fd)
@@ -110,7 +108,7 @@ function injectLostWriteback(doomed) {
     restore() {
       fs.openSync = realOpen
       fs.writeSync = realWrite
-      fs.fsyncSync = realFsync
+      fs.fsync = realFsync
       fs.closeSync = realClose
     },
     hits: () => hits,
@@ -328,7 +326,8 @@ test('a failed data flush closes its descriptor and removes its staged file (#32
 async function publishOrder(target, options, bytes) {
   const newWriter = await localWriterFactory()
   const realOpen = fs.openSync
-  const realFsync = fs.fsyncSync
+  const realFsync = fs.fsync
+  const realDirFsync = fs.fsyncSync
   const realLink = fs.linkSync
   const realRename = fs.renameSync
   /** @type {Map<number, string>} */
@@ -341,10 +340,21 @@ async function publishOrder(target, options, bytes) {
       opened.set(fd, String(args[0]))
       return fd
     })
+    const syncName = (/** @type {number} */ fd) => {
+      const name = opened.get(fd) ?? ''
+      return name === path.dirname(target) ? 'fsync:dir' : name.includes('.tmp.') ? 'fsync:staged' : `fsync:${name}`
+    }
+    // Noted when it has ended: the publish has to wait for that.
+    fs.fsync = /** @type {typeof fs.fsync} */ ((/** @type {number} */ fd, /** @type {fs.NoParamCallback} */ callback) => {
+      const name = syncName(fd)
+      realFsync(fd, (err) => {
+        order.push(name)
+        callback(err)
+      })
+    })
     fs.fsyncSync = (fd) => {
-      const name = opened.get(/** @type {number} */ (fd)) ?? ''
-      order.push(name === path.dirname(target) ? 'fsync:dir' : name.includes('.tmp.') ? 'fsync:staged' : `fsync:${name}`)
-      return realFsync(fd)
+      order.push(syncName(fd))
+      return realDirFsync(fd)
     }
     fs.linkSync = (from, to) => {
       order.push('link')
@@ -359,7 +369,8 @@ async function publishOrder(target, options, bytes) {
     await writer.finish()
   } finally {
     fs.openSync = realOpen
-    fs.fsyncSync = realFsync
+    fs.fsync = realFsync
+    fs.fsyncSync = realDirFsync
     fs.linkSync = realLink
     fs.renameSync = realRename
   }
@@ -390,32 +401,105 @@ test('the version hint is published by rename with no sync: it is advisory', asy
   await fsp.rm(dir, { recursive: true, force: true })
 })
 
-test('the event loop gets a turn between two finished files, each already published', async () => {
+/**
+ * Stop the next staged file's sync until `release` is called. `closed` tells
+ * whether its descriptor was closed.
+ *
+ * @returns {{ started: Promise<void>, release: () => void, closed: () => boolean, restore: () => void }}
+ */
+function holdSync() {
+  const realFsync = fs.fsync
+  const realClose = fs.closeSync
+  let held = -1
+  let closed = false
+  let release = () => {}
+  /** @type {() => void} */
+  let start
+  /** @type {Promise<void>} */
+  const started = new Promise((resolve) => { start = resolve })
+  fs.fsync = /** @type {typeof fs.fsync} */ ((/** @type {number} */ fd, /** @type {fs.NoParamCallback} */ callback) => {
+    if (held !== -1) return realFsync(fd, callback)
+    held = fd
+    release = () => realFsync(fd, callback)
+    start()
+  })
+  fs.closeSync = (fd) => {
+    if (fd === held) closed = true
+    return realClose(fd)
+  }
+  return {
+    started,
+    release: () => release(),
+    closed: () => closed,
+    restore() {
+      fs.fsync = realFsync
+      fs.closeSync = realClose
+    },
+  }
+}
+
+test('the event loop runs while a file is synced, and nothing is published before the sync ends', async () => {
   const dir = await tempDir('hyp-iceberg-durable-')
-  const newWriter = await localWriterFactory()
-  let turns = 0
-  /** @type {NodeJS.Immediate} */
-  let next
-  const count = () => {
-    turns++
-    next = setImmediate(count)
-  }
-  next = setImmediate(count)
-  /** @type {number[]} */
-  const seen = []
+  const target = path.join(dir, 'data', 'one.parquet')
+  const writer = (await localWriterFactory())(pathToFileURL(target).href)
+  writer.appendBytes(new TextEncoder().encode('all of it'))
+  const sync = holdSync()
   try {
-    for (const name of ['one.parquet', 'two.parquet']) {
-      const target = path.join(dir, 'data', name)
-      const writer = newWriter(pathToFileURL(target).href)
-      writer.appendBytes(new TextEncoder().encode(name))
-      const finished = writer.finish()
-      assert.equal(fs.readFileSync(target, 'utf8'), name)
-      await finished
-      seen.push(turns)
-    }
+    const finished = writer.finish()
+    await sync.started
+    // This timer fires only when the loop is free.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(fs.existsSync(target), false)
+    sync.release()
+    await finished
   } finally {
-    clearImmediate(next)
+    sync.restore()
   }
-  assert.ok(seen[0] > 0 && seen[1] > seen[0], `turns after each file: ${seen}`)
+  assert.equal(fs.readFileSync(target, 'utf8'), 'all of it')
+  await fsp.rm(dir, { recursive: true, force: true })
+})
+
+test('an abort during the sync leaves the descriptor alone until it ends, then removes the staged file', async () => {
+  const dir = await tempDir('hyp-iceberg-durable-')
+  const target = path.join(dir, 'data', 'one.parquet')
+  const writer = (await localWriterFactory())(pathToFileURL(target).href)
+  writer.appendBytes(new TextEncoder().encode('bytes'))
+  const sync = holdSync()
+  try {
+    const finished = Promise.resolve(writer.finish())
+    await sync.started
+    writer.abort?.()
+    assert.equal(sync.closed(), false)
+    sync.release()
+    await assert.rejects(finished, /local iceberg write aborted/)
+    assert.equal(sync.closed(), true)
+  } finally {
+    sync.restore()
+  }
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'data')), [])
+  await fsp.rm(dir, { recursive: true, force: true })
+})
+
+test('a version published by another writer during the sync still wins', async () => {
+  const dir = await tempDir('hyp-iceberg-durable-')
+  const target = path.join(dir, 'metadata', 'v2.metadata.json')
+  const newWriter = await localWriterFactory()
+  const url = pathToFileURL(target).href
+  const first = newWriter(url, { ifNoneMatch: '*' })
+  first.appendBytes(new TextEncoder().encode('first'))
+  const sync = holdSync()
+  try {
+    const finished = Promise.resolve(first.finish())
+    await sync.started
+    const second = newWriter(url, { ifNoneMatch: '*' })
+    second.appendBytes(new TextEncoder().encode('second'))
+    await second.finish()
+    sync.release()
+    await assert.rejects(finished, { status: 412 })
+  } finally {
+    sync.restore()
+  }
+  assert.equal(fs.readFileSync(target, 'utf8'), 'second')
+  assert.deepEqual(staged(path.dirname(target)), [])
   await fsp.rm(dir, { recursive: true, force: true })
 })
