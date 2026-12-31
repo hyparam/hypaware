@@ -761,11 +761,12 @@ export async function listLiveDataFiles(tablePath, opts) {
  * @ref LLP 0040#storage-api-extension [implements]: since-filtered incremental scan; null-seq new on first export, then excluded
  * @param {string} tablePath
  * @param {string[]} [columns]
- * @param {{ since?: bigint, includeLegacy?: boolean, metadata?: TableMetadata, whereIn?: Record<string, string[]> }} [opts]
+ * @param {{ since?: bigint, includeLegacy?: boolean, metadata?: TableMetadata, whereIn?: Record<string, string[]>, rewriteSliceRows?: number }} [opts]
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
 export async function* scanRowsFromTable(tablePath, columns, opts) {
   const { icebergDataSource, loadLatestFileCatalogMetadata } = await import('icebird')
+  if (opts?.rewriteSliceRows !== undefined && (!Number.isSafeInteger(opts.rewriteSliceRows) || opts.rewriteSliceRows <= 0)) throw new RangeError('rewriteSliceRows must be a positive integer')
   if (!tableExists(tablePath)) return
   const since = opts?.since
   const filtering = since !== undefined
@@ -802,7 +803,13 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
     whereInExpr(source, opts?.whereIn),
     pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
   )
-  for await (const resolved of scanResolvedRows(source, projected, where)) {
+  // Maintenance reads all payload columns, including wide VARIANT objects. A
+  // row-count-bounded decode here is independent of the output writer's byte
+  // budget and does not assume adjacent rows resemble the last sampled row.
+  const sliced = opts?.rewriteSliceRows === undefined ? [] : (currentSchema(metadata)?.fields ?? [])
+    .filter(field => field.type === 'variant' || field.type === 'binary' ||
+      ['content_text', 'system_text', 'thinking_signature'].includes(field.name)).map(field => field.name)
+  for await (const resolved of scanResolvedRows(source, projected, where, sliced, opts?.rewriteSliceRows)) {
     if (filtering) {
       const seq = hasSeqColumn ? seqValue(resolved[INGEST_SEQ_COLUMN.name]) : null
       if (seq === null) {
@@ -827,10 +834,12 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
  * @param {ScannableDataSource} source
  * @param {string[]} columns
  * @param {ExprNode | undefined} where
+ * @param {readonly string[]} [slicedColumns] payload columns decoded in bounded ranges
+ * @param {number} [sliceRows] maximum selected rows in each payload range
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
-async function* scanResolvedRows(source, columns, where) {
-  const { executePlan, readBatchColumn, selectedRowCount, valueAt } = await import('squirreling')
+async function* scanResolvedRows(source, columns, where, slicedColumns = [], sliceRows) {
+  const { executePlan, readBatchColumn, selectBatch, selectedRowCount, valueAt } = await import('squirreling')
   if (source.schema && source.prepareScan) {
     // @ref LLP 0417#performance [implements]: optional fence columns must not disable native scans
     const physical = columns.filter(name => source.schema?.fields.some(field => field.name === name))
@@ -842,15 +851,33 @@ async function* scanResolvedRows(source, columns, where) {
     })
     if (result.batches) {
       const indices = physical.map((name) => result.columns.indexOf(name))
+      const sliced = physical.map(name => slicedColumns.includes(name))
       for await (const batch of result.batches()) {
-        const vectors = await Promise.all(indices.map((columnIndex) => readBatchColumn({ batch, columnIndex })))
         const count = selectedRowCount(batch.selection)
-        for (let i = 0; i < count; i++) {
-          /** @type {Record<string, unknown>} */
-          const row = {}
-          for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i)
-          for (const name of missing) row[name] = undefined
-          yield row
+        const step = sliceRows && sliced.some(Boolean) ? sliceRows : Math.max(1, count)
+        // A narrow vector is read once, not once per small payload range.
+        const narrow = await Promise.all(indices.map((columnIndex, j) =>
+          sliced[j] ? undefined : readBatchColumn({ batch, columnIndex })))
+        for (let start = 0; start < count; start += step) {
+          const end = Math.min(count, start + step)
+          const sub = start === 0 && end === count ? batch : selectBatch(batch, { type: 'range', start, end, length: count })
+          // Scope the payload vectors to one range; do not hold the previous
+          // range's vectors while allocating the next. The output batch has
+          // its own existing byte budget. One exceptionally large value can
+          // still exceed the heap; this bounds row count, not bytes.
+          const payload = await Promise.all(indices.map((columnIndex, j) =>
+            sliced[j] ? readBatchColumn({ batch: sub, columnIndex }) : undefined))
+          for (let i = start; i < end; i++) {
+            /** @type {Record<string, unknown>} */
+            const row = {}
+            for (let j = 0; j < physical.length; j++) {
+              row[physical[j]] = sliced[j]
+                ? valueAt(/** @type {NonNullable<typeof payload[number]>} */ (payload[j]), i - start)
+                : valueAt(/** @type {NonNullable<typeof narrow[number]>} */ (narrow[j]), i)
+            }
+            for (const name of missing) row[name] = undefined
+            yield row
+          }
         }
       }
     } else {

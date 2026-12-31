@@ -1512,6 +1512,42 @@ function specForColumns(spec, oldSchema, columns) {
 }
 
 /**
+ * Prove the missing-only pass can preserve existing values for every row.
+ * Unknown counts, delete files, duplicate IDs or an actual fallback marker
+ * select the old full migration. Use the existing 53-bit pair hash for a
+ * transient collision check: equal strings always hash alike, and even a
+ * collision between distinct IDs only causes the conservative full pass.
+ * No ID strings are retained and no new index or file is written.
+ * @param {string} tableDir
+ * @param {string} partitionDir
+ * @param {TableMetadata} metadata
+ * @param {Set<string>} names
+ * @param {boolean} resettle
+ * @param {{metadata?: TableMetadata, rewriteSliceRows?: number}} scanOpts
+ */
+async function canBackfillIndependently(tableDir, partitionDir, metadata, names, resettle, scanOpts) {
+  const currentId = metadata['current-snapshot-id']
+  const summary = metadata.snapshots?.find(s => String(s['snapshot-id']) === String(currentId))?.summary
+  if (!summary || !['total-delete-files', 'total-position-deletes', 'total-equality-deletes'].every(key => summary[key] === '0')) return false
+  if (resettle && tryReadCursorSync(partitionDir)?.pendingFallbacks !== 0) return false
+  const columns = []
+  if (names.has('_hyp_cache_row_id')) columns.push('_hyp_cache_row_id')
+  if (resettle && names.has('attributes')) columns.push('attributes')
+  if (columns.length === 0) return true
+  const ids = new Set()
+  for await (const row of scanRowsFromTable(tableDir, columns, scanOpts)) {
+    if (resettle && isGatewayFallbackRow(row)) return false
+    const id = row._hyp_cache_row_id
+    if (typeof id === 'string') {
+      const fingerprint = pairKeyHash(id)
+      if (ids.has(fingerprint)) return false
+      ids.add(fingerprint)
+    }
+  }
+  return true
+}
+
+/**
  * Compact a partition by rewriting the live generation into a fresh
  * directory named by the layout, then swap the cursor to point at it.
  *
@@ -1574,7 +1610,11 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
   let batch = []
   let batchBytes = 0
   let totalRows = 0
-  const maxBatchBytes = cfg.compact_batch_bytes
+  // For a column backfill, VARIANT values can occupy much more heap than the
+  // byte estimate (object/array overhead and writer encoding coexist). Keep
+  // a smaller output row group during this one-time rewrite, not a smaller
+  // target data file. The existing streaming writer still rolls files by bytes.
+  const maxBatchBytes = backfill ? Math.min(cfg.compact_batch_bytes, 8 * 1024 * 1024) : cfg.compact_batch_bytes
   const oldSchema = tableInfo?.metadata ? currentSchema(tableInfo.metadata) : undefined
   /** @type {AppendOptions | undefined} */
   const appendOpts = targetLayout
@@ -1590,9 +1630,33 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
   // byte-bounded batches used by parquet output.
   // @ref LLP 0301#bounded-resettle [implements]: retain identity keys across
   // the generation, never the full fallback rows.
-  const scanOpts = tableInfo?.metadata ? { metadata: tableInfo.metadata } : undefined
+  // The one-time column rewrite reads wide payload columns before the
+  // byte-bounded output batch gets to see them. Cap decoding during this
+  // migration, in BOTH the observe and write scans. Other compaction and
+  // query paths retain their current read behavior.
+  const scanOpts = { ...(tableInfo?.metadata ? { metadata: tableInfo.metadata } : {}),
+    ...(backfill ? { rewriteSliceRows: 128 } : {}) }
+  // An additive migration whose earlier columns are proved populated by
+  // the first schema need not recompute their values. Before taking a
+  // row-local pass, prove this pinned snapshot would not change identities
+  // or collapse a duplicate. A legacy/ambiguous case retains the old pass.
+  const firstColumns = tableInfo?.metadata && firstSchemaColumnNames(tableInfo.metadata)
+  const currentColumns = schemaColumns && new Set(schemaColumns.map(column => column.name))
+  const missingOnly = deduplicate && firstColumns && currentColumns
+    ? backfill?.createMissingOnlyPass?.(firstColumns, currentColumns)
+    : undefined
+  const independent = missingOnly && tableInfo && currentColumns &&
+    await canBackfillIndependently(oldDir, partitionDir, tableInfo.metadata, currentColumns, settle !== null && settle !== undefined, scanOpts)
+    ? missingOnly : undefined
+  if (independent) {
+    // Preflight used the exact pinned snapshot, found every cache-row ID
+    // unique, no deletes and no fallback that the rewrite would upgrade.
+    // No need to retain identity and usage-group sets during payload reads.
+    settle = null
+    deduplicate = false
+  }
   const identity = settle
-    ? await scanNativeIdentity(oldDir, tableInfo?.metadata, usablePairs(settle.pairs, schemaColumns))
+    ? await scanNativeIdentity(oldDir, tableInfo?.metadata, usablePairs(settle.pairs, schemaColumns), scanOpts.rewriteSliceRows)
     : null
   const emittedPartIds = identity ? identity.partIds : null
   // @ref LLP 0620#local [implements]: a claimed key's rows are held and merged
@@ -1608,8 +1672,8 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
   // @ref LLP 0590#dedupe [implements]: a narrow first scan shows the backfill
   // every row before any is written, so the row it counts in each group does
   // not depend on scan order.
-  const backfillPass = backfill ? backfill.createPass() : null
-  if (backfillPass) {
+  const backfillPass = independent ?? (backfill ? backfill.createPass() : null)
+  if (backfillPass && !independent) {
     for await (const row of scanRowsFromTable(oldDir, backfill?.observeColumns, scanOpts)) backfillPass.observe(row)
   }
   /** @type {Record<string, unknown>[]} */
@@ -2485,13 +2549,14 @@ function filesRemovedBeforeFailure(err) {
  * @param {string} tableDir
  * @param {TableMetadata | undefined} metadata
  * @param {DatasetResettlePairs | undefined} pairs
+ * @param {number} [rewriteSliceRows]
  * @returns {Promise<{ partIds: Set<string>, claimed?: Map<number, number>, ambiguous: number }>}
  */
-async function scanNativeIdentity(tableDir, metadata, pairs) {
+async function scanNativeIdentity(tableDir, metadata, pairs, rewriteSliceRows) {
   const partIds = new Set()
   const index = pairs ? createPairKeyIndex() : null
   const columns = ['attributes', 'part_id', 'message_id', 'part_index', ...(pairs?.columns ?? [])]
-  for await (const row of scanRowsFromTable(tableDir, [...new Set(columns)], metadata ? { metadata } : undefined)) {
+  for await (const row of scanRowsFromTable(tableDir, [...new Set(columns)], { metadata, rewriteSliceRows })) {
     const live = isGatewayFallbackRow(row)
     const partId = live ? undefined : rowPartId(row)
     const key = pairs?.key(row)

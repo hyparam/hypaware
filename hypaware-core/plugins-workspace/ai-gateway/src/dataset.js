@@ -704,6 +704,16 @@ const USAGE_COLUMN_BACKFILL = Object.freeze({
 const MESSAGE_COLUMN_BACKFILL = Object.freeze({
   columns: [...USAGE_COLUMN_BACKFILL.columns, ...AI_GATEWAY_MESSAGE_COLUMNS.filter((column) => column.name === 'is_user_input')],
   observeColumns: USAGE_COLUMN_BACKFILL.observeColumns,
+  createMissingOnlyPass(first, current) {
+    // LLP 0590 has already covered every row only if the FIRST schema
+    // contains the six columns, not merely the evolved current schema.
+    // The kernel proves no row identity changes before taking this path.
+    if (first.has('is_user_input') || !USAGE_COLUMN_NAMES.every(name => first.has(name) && current.has(name))) return undefined
+    return {
+      observe() {},
+      apply(row) { return { ...row, is_user_input: deriveIsUserInput(row) } },
+    }
+  },
   createPass() {
     const usage = createUsageBackfillPass()
     return {
@@ -721,10 +731,10 @@ const MESSAGE_COLUMN_BACKFILL = Object.freeze({
 
 /** @returns {DatasetColumnBackfillPass} */
 function createUsageBackfillPass() {
-  /** @type {Map<string, number>} largest output count seen per group, -1 for none */
+  /** @type {Map<string, number | null>} largest output count per group, -1 for none;
+   * null means its carrier was already written. Reuse the entry instead of
+   * growing a second table-sized set during the write pass. */
   const best = new Map()
-  /** @type {Set<string>} */
-  const counted = new Set()
   return {
     observe(row) {
       const usage = rowUsage(row)
@@ -732,7 +742,7 @@ function createUsageBackfillPass() {
       const key = usageGroupKey(row)
       const out = usageCount(usage.output_tokens) ?? -1
       const top = best.get(key)
-      if (top === undefined || out > top) best.set(key, out)
+      if (top === undefined || (top !== null && out > top)) best.set(key, out)
     },
     apply(row) {
       const usage = rowUsage(row)
@@ -741,8 +751,8 @@ function createUsageBackfillPass() {
       const top = best.get(key)
       // A group the observe scan never saw (a fallback the rewrite re-settled
       // under a new identity) is counted rather than lost.
-      const wins = !counted.has(key) && (top === undefined || (usageCount(usage.output_tokens) ?? -1) >= top)
-      if (wins) counted.add(key)
+      const wins = top !== null && (top === undefined || (usageCount(usage.output_tokens) ?? -1) >= top)
+      if (wins) best.set(key, null)
       const next = { ...row }
       setUsageColumns(next, wins ? usage : undefined)
       return next
