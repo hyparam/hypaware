@@ -20,8 +20,8 @@ const require = createRequire(import.meta.url)
 
 /** Fixed error codes only: database errors can contain private paths or data. */
 export class CursorReadError extends Error {
-  /** @param {string} code */
-  constructor(code) { super(code) }
+  /** @param {string} code @param {{ cwd?: unknown, updatedAt?: unknown }} [chat] What a refused record still says. */
+  constructor(code, chat) { super(code); this.chat = chat }
 }
 
 /** @param {CursorReadOptions} [opts] */
@@ -74,20 +74,25 @@ export async function listCursorSessions(opts = {}, window = {}) {
   // A recently updated session can contain older messages before `until`.
   // Apply that upper bound to messages, not to the session's last update.
   const within = (time) => Number.isFinite(time) && (window.sinceMs === undefined || time >= window.sinceMs)
-  const report = (err) => { if (opts.onError) opts.onError(safeError(err)); else throw safeError(err) }
+  /** @param {unknown} err @param {string} [id] The refused chat; without one the whole store failed. @param {unknown} [touched] */
+  const report = (err, id, touched) => {
+    const error = safeError(err)
+    if (!opts.onError) throw error
+    opts.onError(error, id ? { id, cwd: error.chat?.cwd, updatedAt: Number(error.chat?.updatedAt) || Number(touched) } : undefined)
+  }
   try {
     if (await exists(editorDb)) {
       const db = openDb(editorDb)
       try {
         // Order through Cursor's recency index; never scan blob contents.
-        const heads = db.prepare('SELECT composerId FROM composerHeaders ORDER BY recency DESC, composerId DESC LIMIT ?').all(MAX_SESSIONS + 1)
+        const heads = db.prepare('SELECT composerId, recency FROM composerHeaders ORDER BY recency DESC, composerId DESC LIMIT ?').all(MAX_SESSIONS + 1)
         if (heads.length > MAX_SESSIONS) report(new CursorReadError('native_session_limit'))
         for (const head of heads.slice(0, MAX_SESSIONS)) {
           try {
             if (typeof head.composerId !== 'string' || !UUID.test(head.composerId)) continue
             const item = editorMetadata(db, head.composerId, editorDb)
             if (item && within(item.updatedAt)) sessions.push(item)
-          } catch (err) { report(err) }
+          } catch (err) { report(err, String(head.composerId), head.recency) }
         }
       } finally { closeDb(db) }
     }
@@ -103,7 +108,7 @@ export async function listCursorSessions(opts = {}, window = {}) {
         try {
           const item = await cliMetadata(directory, id)
           if (item && within(item.updatedAt)) sessions.push(item)
-        } catch (err) { report(err) }
+        } catch (err) { report(err, id, await stat(path.join(directory, 'store.db')).then((file) => file.mtimeMs, () => undefined)) }
       }
     }
   } catch (err) { report(err) }
@@ -145,21 +150,27 @@ async function* directories(root) {
 async function cliMetadata(dir, id) {
   const dbPath = path.join(dir, 'store.db')
   if (!await exists(dbPath)) return undefined
+  let meta
   try {
     const filename = path.join(dir, 'meta.json')
     if ((await stat(filename)).size > 16384) throw new CursorReadError('native_metadata_limit')
-    const meta = JSON.parse(await readFile(filename, 'utf8'))
-    if (meta.schemaVersion !== 1 || typeof meta.cwd !== 'string' || !path.isAbsolute(meta.cwd)) throw new CursorReadError('native_metadata_shape')
+    meta = JSON.parse(await readFile(filename, 'utf8'))
+    if (meta.schemaVersion !== 1) throw new CursorReadError('native_cli_schema')
+    if (meta.cwd === undefined || meta.cwd === null) throw new CursorReadError('native_workspace_missing')
+    if (typeof meta.cwd !== 'string' || !path.isAbsolute(meta.cwd)) throw new CursorReadError('native_metadata_shape')
     const updatedAt = meta.updatedAtMs ?? meta.createdAtMs
     if (!Number.isFinite(updatedAt) || updatedAt <= 0) throw new CursorReadError('native_metadata_shape')
     return { id, cwd: meta.cwd, dbPath, frontend: 'cli', updatedAt }
-  } catch (err) { throw safeError(err) }
+  } catch (err) { throw new CursorReadError(safeError(err).message, { cwd: meta?.cwd, updatedAt: meta?.updatedAtMs ?? meta?.createdAtMs }) }
 }
 
 /** @param {DatabaseSync} db @param {string} id @param {string} dbPath @returns {CursorSession | undefined} */
 function editorMetadata(db, id, dbPath) {
   const row = db.prepare(`SELECT json_extract(value,'$._v') AS version,
     json_extract(value,'$.workspaceIdentifier.uri.path') AS cwd,
+    json_type(value,'$.workspaceIdentifier.configPath.path')='text'
+      AND json_extract(value,'$.workspaceIdentifier.configPath.path')<>'' AS workspace_file,
+    json_extract(value,'$.workspaceIdentifier.id')='empty-window' AS no_folder,
     json_extract(value,'$.conversationCheckpointLastUpdatedAt') AS checkpoint,
     json_extract(value,'$.lastUpdatedAt') AS updated,
     json_extract(value,'$.createdAt') AS created
@@ -168,9 +179,19 @@ function editorMetadata(db, id, dbPath) {
     if (db.prepare('SELECT 1 FROM cursorDiskKV WHERE key=?').get('composerData:' + id)) throw new CursorReadError('native_metadata_limit')
     return undefined
   }
-  if (row.version !== 18 || typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)) throw new CursorReadError('native_metadata_shape')
   const updatedAt = Number(row.checkpoint ?? row.updated ?? row.created)
-  if (!Number.isFinite(updatedAt) || updatedAt <= 0) throw new CursorReadError('native_metadata_shape')
+  const chat = { cwd: row.cwd, updatedAt }
+  // Each cause has its own code, so the log tells a new format from a session
+  // that was opened from a workspace file or with no folder open.
+  if (row.version !== 18) throw new CursorReadError('native_editor_format', chat)
+  if (row.cwd === null) {
+    if (row.no_folder && !row.workspace_file) throw new CursorReadError('native_no_folder_open', chat)
+    // Nothing was said in it yet, so the missing folder is no loss.
+    const empty = db.prepare("SELECT 1 FROM cursorDiskKV WHERE key=? AND json_extract(value,'$.conversationState')='~'").get('composerData:' + id)
+    throw new CursorReadError(empty ? 'native_no_turns' : row.workspace_file ? 'native_workspace_file' : 'native_workspace_missing', chat)
+  }
+  if (typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd)) throw new CursorReadError('native_metadata_shape', chat)
+  if (!Number.isFinite(updatedAt) || updatedAt <= 0) throw new CursorReadError('native_metadata_shape', chat)
   return { id, cwd: row.cwd, dbPath, frontend: 'editor', updatedAt }
 }
 
@@ -307,6 +328,7 @@ export function readCursorSession(session, previousRoot) {
       if (metadata?.cwd !== session.cwd) throw new CursorReadError('native_workspace_changed')
       const row = db.prepare("SELECT json_extract(value,'$.status') AS status, json_extract(value,'$.conversationState') AS state FROM cursorDiskKV WHERE key=? AND length(value)<=?").get('composerData:' + session.id, MAX_RECORD)
       if (typeof row?.state !== 'string' || !row.state.startsWith('~')) throw new CursorReadError('native_state_shape')
+      if (row.state === '~') throw new CursorReadError('native_no_turns')
       if (row.status !== 'completed') throw new CursorReadError('native_in_progress')
       rootData = Buffer.from(row.state.slice(1), 'base64')
     } else {

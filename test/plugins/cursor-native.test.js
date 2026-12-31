@@ -4,16 +4,19 @@ import test from 'node:test'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 import { cursorNativeFixture, growToMaximalGraph, wire } from '../../hypaware-core/smoke/lib/cursor_native_fixture.js'
 import { cursorFields, cursorStorePaths, findCursorSession, listCursorSessions, readCursorSession } from '../../hypaware-core/plugins-workspace/cursor/src/native.js'
 import { createCursorBackfillProvider, cursorAdmission } from '../../hypaware-core/plugins-workspace/cursor/src/recovery.js'
+import { unreadLines, unreadStatus } from '../../hypaware-core/plugins-workspace/cursor/src/unread.js'
 import { createCursorDecoder } from '../../hypaware-core/plugins-workspace/cursor/src/native_decoder.js'
 import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
 import { createProjectedExchangeWriter } from '../../hypaware-core/plugins-workspace/ai-gateway/src/exchange_writer.js'
 import { activate } from '../../hypaware-core/plugins-workspace/cursor/src/index.js'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
+import { folderAskPathBeside } from '../../src/core/usage-policy/folder_ask.js'
 import { readObservabilityEnv } from '../../src/core/observability/env.js'
 import { pluginStateDir } from '../../src/core/runtime/paths.js'
 import { temporaryDirectory } from '../helpers/temp_dir.js'
@@ -221,6 +224,218 @@ test('archive/current overlap does not duplicate tools, and unknown tool outcome
     const content = /** @type {any} */ (readCursorSession(f.session).exchanges[0].messages.find((message) => message.role === 'tool')?.content)
     assert.equal(content[0].is_error, null)
   } finally { await f.cleanup() }
+})
+
+test('a refused session names its cause: format, schema, workspace file or no folder', async () => {
+  const codes = async (f) => {
+    /** @type {string[]} */
+    const seen = []
+    assert.equal((await listCursorSessions({ ...f.opts, onError: (err) => seen.push(err.message) })).length, 0)
+    await assert.rejects(findCursorSession(f.session.id, f.cwd, f.opts), new RegExp(`^Error: ${seen[0]}$`))
+    return seen
+  }
+  const editor = await fixture('editor')
+  const cli = await fixture()
+  try {
+    const key = 'composerData:' + editor.session.id
+    const good = JSON.parse(String(editor.db.prepare('SELECT value FROM cursorDiskKV WHERE key=?').get(key)?.value))
+    const save = (change) => editor.db.prepare('UPDATE cursorDiskKV SET value=? WHERE key=?').run(JSON.stringify({ ...good, ...change }), key)
+    for (const [change, code] of /** @type {[object, string][]} */ ([
+      [{ _v: 19 }, 'native_editor_format'],
+      [{ _v: undefined }, 'native_editor_format'],
+      [{ _v: 19, workspaceIdentifier: { id: 'x' } }, 'native_editor_format'],
+      [{ workspaceIdentifier: { id: 'x', configPath: { path: '/work/app.code-workspace' } } }, 'native_workspace_file'],
+      [{ workspaceIdentifier: { id: 'x' } }, 'native_workspace_missing'],
+      [{ workspaceIdentifier: { id: 'empty-window' } }, 'native_no_folder_open'],
+      // Only a path that is there counts as a workspace file.
+      ...[null, false, 0, '', {}, { path: null }, { path: '' }, { path: 7 }, { path: [] }, { path: {} }].map(configPath =>
+        [{ workspaceIdentifier: { id: 'x', configPath } }, 'native_workspace_missing']),
+      [{ workspaceIdentifier: undefined }, 'native_workspace_missing'],
+      [{ workspaceIdentifier: { uri: { path: 'relative' } } }, 'native_metadata_shape'],
+      [{ workspaceIdentifier: { uri: { path: 7 } } }, 'native_metadata_shape'],
+    ])) {
+      save(change)
+      assert.deepEqual(await codes(editor), [code])
+    }
+    const file = path.join(path.dirname(cli.session.dbPath), 'meta.json')
+    for (const [meta, code] of /** @type {[object, string][]} */ ([
+      [{ schemaVersion: 2, cwd: cli.cwd }, 'native_cli_schema'],
+      [{ cwd: cli.cwd }, 'native_cli_schema'],
+      [{ schemaVersion: 1 }, 'native_workspace_missing'],
+      [{ schemaVersion: 1, cwd: 'relative' }, 'native_metadata_shape'],
+    ])) {
+      await fs.writeFile(file, JSON.stringify({ updatedAtMs: Date.now(), ...meta }))
+      assert.deepEqual(await codes(cli), [code])
+    }
+  } finally { await editor.cleanup(); await cli.cleanup() }
+})
+
+// @ref LLP 0399#recovery [tests]: which refused sessions a person hears of
+test('an import ends with the chats it could not read whole, and a sweep keeps their number for status', async () => {
+  const f = await fixture('editor')
+  try {
+    const hour = 3600000
+    const cutoff = 30 * 24 * hour
+    const good = JSON.parse(String(f.db.prepare('SELECT value FROM cursorDiskKV WHERE key=?').get('composerData:' + f.session.id)?.value))
+    const ignoredFolder = path.join(f.root, 'private')
+    await fs.mkdir(ignoredFolder)
+    await fs.writeFile(path.join(ignoredFolder, '.hypignore'), '')
+    const ignoredSessions = new Set()
+    const add = (change, age = 2 * hour) => {
+      const id = randomUUID()
+      const at = Date.now() - age
+      f.db.prepare('INSERT INTO composerHeaders VALUES(?,?)').run(id, at)
+      f.db.prepare('INSERT INTO cursorDiskKV VALUES(?,?)').run('composerData:' + id, JSON.stringify({ ...good, conversationCheckpointLastUpdatedAt: at, ...change }))
+      return id
+    }
+    // Counted.
+    add({ _v: 19 })
+    add({ _v: 19, conversationCheckpointLastUpdatedAt: undefined })
+    add({ workspaceIdentifier: { id: 'x' } })
+    add({ status: 'aborted' })
+    // Not counted: outside the import, ignored by folder or by chat, still
+    // running, and without a turn.
+    add({ _v: 19 }, 2 * cutoff)
+    add({ _v: 19, workspaceIdentifier: { uri: { path: ignoredFolder } } })
+    ignoredSessions.add(add({ _v: 19 }))
+    ignoredSessions.add(add({ status: 'aborted' }))
+    add({ status: 'generating' }, hour / 6)
+    add({ status: 'none', conversationState: '~' })
+    add({ status: 'none', conversationState: '~', workspaceIdentifier: undefined })
+    add({ status: 'none', conversationState: '~', workspaceIdentifier: { id: 'x', configPath: { path: '/work/app.code-workspace' } } })
+
+    const unread = { chats: 0, read: 0, listed: true }
+    const localOnlyListPath = path.join(f.root, 'state', 'local-only.json')
+    const run = async (ctx = {}, opts = {}) => {
+      const provider = createCursorBackfillProvider({ ...f.opts, localOnlyListPath, ignoredSessions, unread, ...opts })
+      const events = []
+      for await (const item of provider.run(/** @type {any} */ ({ env: {}, retentionDays: 30, log: { info() {}, warn() {} }, ...ctx }))) if (item.type === 'event') events.push(item)
+      return events.filter((event) => event.event === 'import_incomplete').map((event) => event.attributes?.lines)
+    }
+    const reasons = [
+      '  2  saved in a form this version of HypAware does not know (native_editor_format)',
+      '  1  Cursor saved no folder for it (native_workspace_missing)',
+      '  1  stopped, or still running in Cursor (native_in_progress)',
+    ]
+    assert.deepEqual(await run({ dryRun: true }), [['4 chats could not be read whole. HypAware tries them again by itself:', ...reasons]])
+    assert.deepEqual(await run({}, { config: { backfill: { on_join: false } } }), [['4 chats could not be read whole:', ...reasons]])
+    assert.deepEqual(unread, { chats: 0, read: 0, listed: true }, 'only a sweep writes the number')
+    assert.deepEqual(await run({ sweep: true }), [], 'a sweep has nobody to tell')
+    assert.deepEqual(unread, { chats: 4, read: 1, listed: true })
+
+    // Who chose not to record chats without a folder does not hear of them.
+    await fs.mkdir(path.dirname(localOnlyListPath), { recursive: true })
+    await fs.writeFile(folderAskPathBeside(localOnlyListPath), JSON.stringify({ version: 1, mode: 'ask', enforced: true }))
+    await fs.writeFile(localOnlyListPath, JSON.stringify({ version: 2, entries: [{ dir: f.cwd, class: 'local-only' }] }))
+    assert.deepEqual(await run(), [['3 chats could not be read whole. HypAware tries them again by itself:', reasons[0], reasons[2]]])
+  } finally { await f.cleanup() }
+})
+
+test('an import with nothing unread says nothing, and a store that does not open gets a line without a number', async () => {
+  const f = await fixture()
+  try {
+    const run = async (opts, ctx = {}) => {
+      const events = []
+      for await (const item of createCursorBackfillProvider({ ...f.opts, ...opts }).run(/** @type {any} */ ({ env: {}, log: { info() {}, warn() {} }, ...ctx }))) if (item.type === 'event') events.push(item)
+      return events.find((event) => event.event === 'import_incomplete')?.attributes?.lines
+    }
+    assert.equal(await run({}), undefined)
+    const editorDb = path.join(f.root, 'broken.vscdb')
+    await fs.writeFile(editorDb, 'not a database')
+    assert.deepEqual((await run({ editorDb }))?.map((line) => line.replace(/ \(.*/, '')), ['Cursor\'s saved chats could not be opened'])
+    const unread = { chats: 0, read: 0, listed: true }
+    await run({ editorDb, unread }, { sweep: true })
+    assert.deepEqual(unread, { chats: 0, read: 1, listed: false })
+    const editor = await cursorNativeFixture(path.join(f.root, 'editor'), f.cwd, 'editor')
+    const head = editor.db.prepare('INSERT INTO composerHeaders VALUES(?,1)')
+    for (let i = 0; i < 1000; i++) head.run(randomUUID())
+    editor.close()
+    await run({ editorDb: editor.session.dbPath, unread }, { sweep: true })
+    assert.deepEqual(unread, { chats: 0, read: 2, listed: false })
+    assert.deepEqual(await run({ editorDb: editor.session.dbPath }), ['HypAware looks through 1,000 entries at most and stopped there, so some chats may be missing (native_session_limit)'])
+    // A CLI chat whose metadata does not parse is dated by its store.
+    await fs.writeFile(path.join(path.dirname(f.session.dbPath), 'meta.json'), '{')
+    assert.deepEqual(await run({}), ['1 chat could not be read whole. HypAware tries it again by itself:', '  1  Cursor\'s saved data could not be read (native_read_failed)'])
+  } finally { await f.cleanup() }
+})
+
+test('empty editor chats without a folder count nowhere, however many there are', async () => {
+  const f = await fixture('editor')
+  try {
+    const key = 'composerData:' + f.session.id
+    const good = JSON.parse(String(f.db.prepare('SELECT value FROM cursorDiskKV WHERE key=?').get(key)?.value))
+    f.db.exec('DELETE FROM composerHeaders')
+    for (let i = 0; i < 3; i++) {
+      const id = randomUUID()
+      f.db.prepare('INSERT INTO composerHeaders VALUES(?,?)').run(id, Date.now())
+      f.db.prepare('INSERT INTO cursorDiskKV VALUES(?,?)').run('composerData:' + id, JSON.stringify({ ...good, workspaceIdentifier: undefined, status: 'none', conversationState: '~' }))
+    }
+    const unread = { chats: 0, read: 0, listed: true }
+    for await (const item of createCursorBackfillProvider({ ...f.opts, unread }).run(/** @type {any} */ ({ env: {}, sweep: true, log: { info() {}, warn() {} } }))) assert.equal('value' in item, false)
+    assert.deepEqual(unread, { chats: 0, read: 0, listed: true })
+    assert.deepEqual(unreadStatus(unread, undefined), { error: undefined })
+  } finally { await f.cleanup() }
+})
+
+test('chats held with no folder open count nowhere, and hide no other refusal', async () => {
+  const f = await fixture('editor')
+  try {
+    const good = JSON.parse(String(f.db.prepare('SELECT value FROM cursorDiskKV WHERE key=?').get('composerData:' + f.session.id)?.value))
+    f.db.exec('DELETE FROM composerHeaders')
+    const add = (workspaceIdentifier) => {
+      const id = randomUUID()
+      f.db.prepare('INSERT INTO composerHeaders VALUES(?,?)').run(id, Date.now())
+      f.db.prepare('INSERT INTO cursorDiskKV VALUES(?,?)').run('composerData:' + id, JSON.stringify({ ...good, workspaceIdentifier }))
+    }
+    const unread = { chats: 0, read: 0, listed: true }
+    const run = async (ctx) => {
+      const lines = []
+      for await (const item of createCursorBackfillProvider({ ...f.opts, unread }).run(/** @type {any} */ ({ env: {}, log: { info() {}, warn() {} }, ...ctx }))) {
+        assert.equal('value' in item, false)
+        if (item.type === 'event' && item.event === 'import_incomplete') lines.push(item.attributes?.lines)
+      }
+      return lines
+    }
+    for (let i = 0; i < 8; i++) add({ id: 'empty-window' })
+    await run({ sweep: true })
+    assert.deepEqual(unread, { chats: 0, read: 0, listed: true })
+    assert.deepEqual(unreadStatus(unread, undefined), { error: undefined })
+    assert.deepEqual(await run({ dryRun: true }), [])
+    add({ id: 'x' })
+    await run({ sweep: true })
+    assert.deepEqual(unread, { chats: 1, read: 0, listed: true })
+    assert.deepEqual(await run({ dryRun: true }), [['1 chat could not be read whole. HypAware tries it again by itself:', '  1  Cursor saved no folder for it (native_workspace_missing)']])
+  } finally { await f.cleanup() }
+})
+
+test('each reason has its words, and the session limit no number', () => {
+  assert.deepEqual(unreadLines(['native_workspace_file', 'native_tool_result_missing', 'native_graph_limit', 'native_blob_hash', 'native_turn_shape'], new Set(['native_session_limit']), false), [
+    '5 chats could not be read whole:',
+    '  1  opened from a workspace file, so its folder is not known (native_workspace_file)',
+    '  1  a tool call has no result (native_tool_result_missing)',
+    '  1  too large for HypAware to read (native_graph_limit)',
+    '  1  Cursor\'s saved data could not be read (native_blob_hash)',
+    '  1  saved in a form this version of HypAware does not know (native_turn_shape)',
+    'HypAware looks through 1,000 entries at most and stopped there, so some chats may be missing (native_session_limit)',
+  ])
+})
+
+test('status speaks of unread chats quietly while others are read, and as trouble when none is', () => {
+  const reasons = 'Reasons: hyp backfill cursor --dry-run'
+  const said = (chats, read, lastError, listed = true) => unreadStatus({ chats, read, listed }, lastError)
+  assert.deepEqual(said(0, 4, 'native_in_progress'), { error: 'native_in_progress' })
+  assert.deepEqual(said(1, 4, 'native_in_progress'), { error: undefined, summary: `Cursor: 4 of 5 chats read whole, 1 not. ${reasons}` })
+  assert.deepEqual(said(12, 0, 'native_editor_format'), { error: `none of 12 chats could be read whole, so prompts and replies are missing. ${reasons}` })
+  // Two are too few to call it trouble.
+  assert.deepEqual(said(2, 0, 'native_in_progress'), { error: 'native_in_progress' })
+  // With a store that did not open, or at the limit, chats are missing in the total.
+  assert.deepEqual(said(1, 4, undefined, false), { error: undefined })
+  assert.match(said(3, 0, undefined, false).error ?? '', /^none of 3/)
+  // A fault that is no single chat's stays as it is.
+  for (const fault of ['native_database_unavailable', 'native_directory_unavailable', 'native_decoder_unavailable', 'native_read_failed', 'hook_receive_or_storage_failed']) {
+    assert.equal(said(3, 1, fault).error, fault)
+    assert.equal(said(3, 0, fault).error, fault)
+  }
 })
 
 test('discovery isolates a broken editor store so valid CLI history still recovers', async () => {

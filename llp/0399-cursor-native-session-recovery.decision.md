@@ -106,6 +106,21 @@ A bounded saved routed-model display label is attributed to assistant rows of
 that turn. It is not inferred from the current selected model or encrypted
 model metadata, and absence remains unknown.
 
+A refused session stays visible. `backfill cursor` ends with the number of
+sessions that could not be read whole and one line for each reason; `hyp
+status` gives both numbers from the last scheduled run, held in memory, while
+other sessions are read and the list is complete: every store opened, and the
+limit was not reached. An import limited to one folder says none of this,
+because a refused session may have no folder. A refused session is dated
+by its last activity and counts from the start of the import window on, also
+past its end, because it can hold older messages. Not counted: ignored
+sessions, those held with no folder open, which no folder rule can be asked for,
+those without turns, and those in progress that changed within the last hour.
+When no session at all could be read, and there are at least three,
+the source reports it as its error, because that is what an unknown new format
+looks like. That also holds when a store did not open, which a scheduled run
+only logs.
+
 Following LLP 0359, a bounded process-local map skips unchanged roots during
 scheduled runs. The reader checks metadata/root only before that shortcut;
 no graph or storage dedupe is performed for unchanged roots. Fingerprints

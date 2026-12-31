@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,20 +28,6 @@ import { isActionRefused } from '../../src/core/config/action_refusal.js'
  *
  * @import { CommandRunContext } from '../../hypaware-plugin-kernel-types.js'
  */
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * Stage a HOME with an OpenClaw config in it, and the activation context

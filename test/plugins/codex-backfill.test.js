@@ -2,6 +2,9 @@
 
 import assert from 'node:assert/strict'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
+import { appendRowsToTable } from '../../src/core/cache/iceberg/store.js'
+import { claimPartitionMutation } from '../../src/core/cache/partition.js'
+import { createQueryStorageService } from '../../src/core/cache/storage.js'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,7 +13,10 @@ import test from 'node:test'
 import {
   AI_GATEWAY_PROJECTED_EXCHANGE_KIND,
   DATASET_NAME,
+  PARTITION_LABEL,
   aiGatewayBackfillMaterializer,
+  aiGatewayTablePath,
+  withIncomingPartChecks,
   withUsageColumns,
 } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
 import { createCodexBackfillProvider } from '../../hypaware-core/plugins-workspace/codex/src/backfill.js'
@@ -658,9 +664,6 @@ test('a Codex 0.169+ permission profile fills permission_mode with a legacy sand
     ['active profile not an object', [turn(managed(':workspace'))], undefined],
     ['profile not an object', [{ turn_id: 't-1', permission_profile: 'disabled', active_permission_profile: { id: 'x' } }], undefined],
     ['empty-string id and type', [turn({ type: '', active: { id: '' } })], undefined],
-    // The first turn carrying a profile decides, as the first sandbox_policy does.
-    ['first profile turn decides', [turn(managed({ id: 'my-team-profile' })), turn(managed({ id: ':workspace' }))], undefined],
-    ['type and id come from the same turn', [turn({ type: 'disabled' }), turn(managed({ id: ':read-only' }))], 'danger-full-access'],
   ]
   for (const [name, turns, expected] of cases) {
     const env = await stageEnv()
@@ -686,6 +689,124 @@ test('a Codex 0.169+ permission profile fills permission_mode with a legacy sand
       await env.cleanup()
     }
   }
+})
+
+/**
+ * Import one session of the given turns. Codex writes a turn's first messages
+ * before its `turn_context`, and a second context after a compaction.
+ *
+ * @param {Array<{ model?: string, context?: Record<string, unknown>, startId?: boolean, contextId?: boolean | string, contextFirst?: boolean, marked?: boolean, open?: boolean }>} turns
+ *   without `model` the turn has no context; `open` ends it before its context
+ *   would come; `marked: false` leaves out its start, first message and end
+ */
+async function projectTurns(turns) {
+  const env = await stageEnv()
+  try {
+    const items = turns.flatMap((turn, i) => {
+      const timestamp = `2026-05-25T20:0${i}:00.000Z`
+      const context = turn.model
+        ? [{ type: 'turn_context', timestamp, payload: { ...(turn.contextId === false ? {} : { turn_id: turn.contextId || `t-${i}` }), cwd: '/work/repo', model: turn.model, ...turn.context } }]
+        : []
+      const say = (/** @type {string} */ role, /** @type {string} */ text) =>
+        ({ timestamp, payload: { type: 'message', role, content: [{ type: 'input_text', text: `${i} ${text}` }] } })
+      const event = (/** @type {Record<string, unknown>} */ payload) => ({ type: 'event_msg', timestamp, payload })
+      const start = [event({ type: 'task_started', ...(turn.startId === false ? {} : { turn_id: `t-${i}` }) }), say('developer', 'before the context')]
+      if (turn.open) return start
+      if (turn.marked === false) return [...context, say('user', 'question'), say('assistant', 'answer')]
+      return [
+        ...(turn.contextFirst ? [...context, ...start] : [...start, ...context]), say('user', 'question'),
+        ...(turn.contextFirst ? [] : context), say('assistant', 'answer'),
+        event({ type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: i + 1 } } }),
+        event({ type: 'task_complete', turn_id: `t-${i}` }),
+      ]
+    })
+    await writeModernRollout(env, '2026/05/25/rollout-mixed.jsonl', { ...modernConversation('sess-mixed'), turns: [], items })
+    const collected = await collect(createCodexBackfillProvider({ homeDir: env.homeDir }).run(runContext().ctx))
+    assert.equal(collected.items.length, 1)
+    return { exchange: value(collected.items[0]), rows: await materialize(collected.items[0]) }
+  } finally {
+    await env.cleanup()
+  }
+}
+
+// A Codex session can change its model and its sandbox between turns (#3260).
+// @ref LLP 0026#consequences [tests]: mixed-model sessions stay accurate
+test('each message carries the model and the sandbox of its own turn', async () => {
+  const turns = [
+    { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } }, sandbox: 'read-only' },
+    { model: 'model-b', context: { permission_profile: { type: 'disabled' } }, sandbox: 'danger-full-access' },
+    { model: 'model-b', context: { permission_profile: { type: 'managed' }, active_permission_profile: { id: ':workspace' } }, sandbox: 'workspace-write' },
+    // No label exists for this one: empty, not the label of another turn.
+    { model: 'model-b', context: { permission_profile: { type: 'managed' }, active_permission_profile: { id: 'my-team' } }, sandbox: undefined },
+    { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } }, sandbox: 'read-only' },
+  ]
+  const { exchange, rows } = await projectTurns(turns)
+  assert.equal(exchange.model, undefined)
+  assert.equal(exchange.permission_mode, undefined)
+  assert.equal(rows.length, turns.length * 3)
+  for (const row of rows) {
+    const turn = turns[Number(String(row.content_text)[0])]
+    const name = String(row.content_text)
+    const attributes = /** @type {any} */ (row.attributes)
+    assert.equal(row.model, turn.model, name)
+    assert.equal(row.permission_mode ?? undefined, turn.sandbox, name)
+    assert.equal(attributes.codex.sandbox, turn.sandbox, name)
+    assert.equal(attributes.codex.identity_source, 'gateway_fallback', name)
+    // Tokens count under the model that used them.
+    assert.equal(attributes.usage?.output_tokens, row.role === 'assistant' ? turns.indexOf(turn) + 1 : undefined, name)
+  }
+  assert.ok(!JSON.stringify([exchange, rows]).includes('my-team'))
+
+  // Only what changed leaves the exchange; a session without a change is as before.
+  const modelOnly = (await projectTurns([turns[0], { ...turns[0], model: 'model-b' }])).exchange
+  assert.equal(modelOnly.model, undefined)
+  assert.equal(modelOnly.permission_mode, 'read-only')
+  const unchanged = (await projectTurns([turns[0], turns[4]])).exchange
+  assert.equal(unchanged.model, 'model-a')
+  assert.equal(unchanged.permission_mode, 'read-only')
+  for (const message of unchanged.messages) assert.ok(!('model' in message) && !('permission_mode' in message))
+})
+
+test('a turn without a context has no model or sandbox, never those of another turn', async () => {
+  const a = { model: 'model-a', context: { sandbox_policy: { type: 'read-only' } } }
+  const b = { model: 'model-b', context: { sandbox_policy: { type: 'danger-full-access' } } }
+  const [A, B, none] = ['model-a read-only', 'model-b danger-full-access', 'none none']
+  /** @type {Array<[string, Parameters<typeof projectTurns>[0], string[]]>} */
+  const cases = [
+    ['first turn', [{}, a], [none, A]],
+    ['only turn', [{}], [none]],
+    ['between two turns', [a, {}, b], [A, none, B]],
+    ['between two equal turns', [a, {}, a], [A, none, A]],
+    ['last turn', [a, {}], [A, none]],
+    ['file read before the context', [a, { open: true }], [A, none]],
+    ['only turn, file read before the context', [{ open: true }], [none]],
+    // An id on one side only still names the turn that is open.
+    ['no id on the start', [a, { ...b, startId: false }], [A, B]],
+    ['no id on the context', [a, { ...b, contextId: false }], [A, B]],
+    ['no id on either', [a, { ...b, startId: false, contextId: false }], [A, B]],
+    ['no starts', [{ ...a, marked: false }, { ...b, marked: false }], [A, B]],
+    ['context ahead of the start', [{ ...a, contextFirst: true }, { ...b, contextFirst: true }], [A, B]],
+  ]
+  for (const [name, turns, expected] of cases) {
+    const { rows } = await projectTurns(turns)
+    assert.equal(rows.length, turns.reduce((sum, turn) => sum + (turn.open ? 1 : turn.marked === false ? 2 : 3), 0), name)
+    for (const row of rows) {
+      const want = expected[Number(String(row.content_text)[0])]
+      const attributes = /** @type {any} */ (row.attributes)
+      assert.equal(`${row.model ?? 'none'} ${row.permission_mode ?? 'none'}`, want, `${name}: ${row.content_text}`)
+      assert.equal(attributes.codex.sandbox ?? 'none', want.split(' ')[1], `${name}: ${row.content_text}`)
+    }
+  }
+
+  // A context that names another turn says nothing about the messages before it.
+  const { rows } = await projectTurns([a, { ...b, contextId: 't-other' }])
+  const conflict = rows.filter((row) => String(row.content_text).startsWith('1 '))
+  assert.deepEqual(conflict.map((row) => row.model ?? 'none'), ['none', 'model-b', 'model-b'])
+})
+
+test('settings that would fill memory fail the file', async () => {
+  const model = (/** @type {number} */ i) => `${i}`.repeat(1024 * 1024)
+  await assert.rejects(projectTurns([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => ({ model: model(i) }))), /could not be captured.*settings index exceeds limit/)
 })
 
 // @ref LLP 0050 [tests]: capture-seam drop for backfill: a session whose
@@ -2209,6 +2330,239 @@ test('streamed rollout batches preserve usage, indices, and tool links across ba
     assert.equal(rows.at(-1)?.tool_call_id, rows[100].tool_call_id)
     assert.equal(entries.at(-1).fields.sessions_projected, 1)
   } finally { await env.cleanup() }
+})
+
+/** @param {string} cacheRoot */
+async function storedParts(cacheRoot, client = 'codex') {
+  const storage = createQueryStorageService({ cacheRoot })
+  const scope = { where: { client_name: client, session_id: 'root' }, key: 'part_id' }
+  const columns = ['client_name', 'session_id', 'part_id', 'message_id'].map(name => ({
+    name, type: /** @type {const} */ ('STRING'), nullable: false,
+  }))
+  const replace = async (/** @type {string[]} */ ids) => {
+    assert.ok(storage.reconcileRows)
+    await storage.reconcileRows(DATASET_NAME, columns,
+      ids.map(id => ({ ...scope.where, part_id: id + '#0', message_id: id })), scope)
+  }
+  await replace(['m0', 'm129'])
+  return { storage, replace, columns }
+}
+
+// @ref LLP 0651#incoming [tests]: the preview cannot advance fingerprints or skip a batch's chain
+test('one committed read covers multiple Codex files and batches, and a warm sweep does none', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, columns } = await storedParts(env.homeDir)
+  const table = aiGatewayTablePath(storage)
+  await storage.appendRows(table, columns, [
+    { client_name: 'codex', session_id: 'prior', part_id: 'old#0', message_id: 'old' },
+  ])
+  await storage.flushTable(table, { force: true })
+  await fs.mkdir(storage.cacheTablePath(DATASET_NAME, ['.retired', 'proxy_messages_v4']), { recursive: true })
+  const { ctx, entries } = runContext()
+  const read = storage.readRowsWhere
+  assert.ok(read)
+  let reads = 0
+  ctx.storage = {
+    ...storage,
+    async *readRowsWhere(...args) {
+      reads++
+      yield* read(...args)
+    },
+  }
+  ctx.sweep = true
+  const provider = createCodexBackfillProvider({ homeDir: env.homeDir, config: { capture_mode: 'gateway' } })
+  const items = Array.from({ length: 260 }, (_, i) => ({
+    payload: { type: 'message', role: 'user', id: 'm' + i, content: 'text' },
+  }))
+  await writeModernRollout(env, 'rollout-a.jsonl', { meta: { id: 'root' }, items })
+  await writeModernRollout(env, 'rollout-b.jsonl', { meta: { id: 'other' }, items: items.slice(0, 2) })
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of provider.run(ctx)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.equal(reads, 1)
+  assert.equal(rows.length, 259)
+  assert.deepEqual(rows[0].previous_message_id, ['m0'])
+  assert.equal(rows.at(-1)?.session_id, 'other')
+  assert.equal(rows.at(-1)?.message_id, 'm0')
+  assert.equal(entries.filter(e => e.message === 'codex.backfill.scan_complete').length, 1)
+  assert.equal((await collect(provider.run(ctx))).items.length, 0)
+  assert.equal(reads, 1)
+})
+
+/** @param {string[]} ids */
+async function* batches(ids) {
+  for (const [index, id] of ids.entries()) {
+    yield {
+      dataset: DATASET_NAME, kind: AI_GATEWAY_PROJECTED_EXCHANGE_KIND,
+      value: { provider: 'openai', client_name: 'codex', session_id: 'root',
+        messages: [{ role: 'user', message_id: id, message_index: index, content: 'text' }] },
+    }
+  }
+}
+
+test('a wide import scans once and matches each incoming part in its own session', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  let scans = 0
+  let probes = 0
+  ctx.storage = {
+    ...storage,
+    async *readRows(...args) {
+      scans++
+      yield* storage.readRows(...args)
+    },
+    async *readRowsWhere(...args) {
+      probes++
+      assert.ok(storage.readRowsWhere)
+      yield* storage.readRowsWhere(...args)
+    },
+  }
+  async function* source() {
+    yield* batches(['m0'])
+    for (const item of Array.from({ length: 201 }, (_, i) => i)) {
+      for await (const batch of batches(['m' + item])) {
+        batch.value.session_id = 's' + item
+        yield batch
+      }
+    }
+  }
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.equal(rows.length, 201)
+  assert.equal(rows[0].session_id, 's0')
+  assert.equal(scans, 1)
+  assert.equal(probes, 0)
+})
+
+test('Codex sees a first source commit during partition discovery', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, replace } = await storedParts(env.homeDir, 'claude')
+  await replace(['other'])
+  const { ctx } = runContext()
+  let first = true
+  ctx.storage = {
+    ...storage,
+    async discoverCachePartitions(scope) {
+      const parts = await storage.discoverCachePartitions(scope)
+      if (first) {
+        first = false
+        await storedParts(env.homeDir)
+      }
+      return parts
+    },
+  }
+  const source = () => batches(['m0', 'fresh'])
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+})
+
+test('Codex sees a commit before an existing writer publishes its cursor', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, columns } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  ctx.storage = storage
+  const [part] = await storage.discoverCachePartitions()
+  const release = claimPartitionMutation(part.path)
+  const source = () => batches(['added', 'fresh'])
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  try {
+    for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+      if (item.type === 'event') continue
+      if (value(item).messages[0].message_id === 'added') {
+        await appendRowsToTable(path.join(part.path, 'table'), columns, [
+          { client_name: 'codex', session_id: 'root', part_id: 'added#0', message_id: 'added' },
+        ])
+      }
+      rows.push(...await m.materialize(item, { ...ctx, runToken }))
+    }
+  } finally { release() }
+  assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+})
+
+for (const parent of ['source=plugin', 'client=codex', 'plugin', PARTITION_LABEL]) {
+  test(`Codex sees a new date under ${parent} during replay`, async t => {
+    const env = await stageEnv()
+    t.after(env.cleanup)
+    const { storage, columns } = await storedParts(env.homeDir)
+    const { ctx } = runContext()
+    ctx.storage = storage
+    const append = (/** @type {string} */ date, /** @type {string} */ id) =>
+      storage.appendRowsToPartition(DATASET_NAME, [parent, 'date=' + date], columns, [
+        { client_name: 'codex', session_id: 'root', part_id: id + '#0', message_id: id },
+      ])
+    if (parent === 'source=plugin') await append('2026-05-25', 'old')
+    else if (parent === PARTITION_LABEL) await fs.mkdir(path.join(aiGatewayTablePath(storage), '_hypaware_spool'), { recursive: true })
+    else await fs.mkdir(storage.cacheTablePath(DATASET_NAME, [parent]))
+    const source = () => batches(['added', 'fresh'])
+    const m = aiGatewayBackfillMaterializer()
+    const runToken = {}
+    const rows = []
+    for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+      if (item.type === 'event') continue
+      if (value(item).messages[0].message_id === 'added') await append('2026-05-26', 'added')
+      rows.push(...await m.materialize(item, { ...ctx, runToken }))
+    }
+    assert.deepEqual(rows.map(row => row.message_id), ['fresh'])
+  })
+}
+
+test('a same-count replacement during Codex replay cannot hide a missing row or add a duplicate', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage, replace } = await storedParts(env.homeDir)
+  const { ctx } = runContext()
+  ctx.storage = storage
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const rows = []
+  const source = () => batches(['m0', 'm129', 'added'])
+  for await (const item of withIncomingPartChecks(ctx, source(), source)) {
+    if (item.type === 'event') continue
+    if (value(item).messages[0].message_id === 'm129') await replace(['m0', 'added'])
+    rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  assert.deepEqual(rows.map(row => row.message_id), ['m129'])
+})
+
+test('the incoming ID byte limit starts another pass, and unplanned IDs still probe storage', async t => {
+  const env = await stageEnv()
+  t.after(env.cleanup)
+  const { storage } = await storedParts(env.homeDir)
+  const { ctx, entries } = runContext()
+  ctx.storage = storage
+  const m = aiGatewayBackfillMaterializer()
+  const runToken = {}
+  const long = 'a'.repeat(1024 * 1024)
+  const preview = () => batches(Array(17).fill(long))
+  const source = batches(['m0', ...Array(15).fill(long), 'm129'])
+  const rows = []
+  for await (const item of withIncomingPartChecks(ctx, source, preview)) {
+    if (item.type !== 'event') rows.push(...await m.materialize(item, { ...ctx, runToken }))
+  }
+  const checks = entries.filter(e => e.message === 'backfill.incoming_checked')
+  assert.deepEqual(checks.map(e => e.fields.batches), [15, 2])
+  assert.ok(checks.every(e => e.fields.candidate_bytes <= 16 * 1024 * 1024))
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].message_id, long)
 })
 
 // @ref LLP 0583#failures [tests]: a budget failure cannot masquerade as a successful empty scan

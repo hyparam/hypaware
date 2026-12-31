@@ -6,6 +6,7 @@
 **Author:** Phil / Claude
 **Date:** 2026-06-29
 **Related:** LLP 0000, LLP 0009, LLP 0012, LLP 0016, LLP 0050, LLP 0051, LLP 0083
+**Extended-by:** LLP 0655 (a deleted folder keeps the class its `.hypignore` gave it)
 
 > A folder-scoped data-usage policy for HypAware capture. A `.hypignore` file
 > (gitignore-style, ancestor-walked) maps a directory subtree to a usage

@@ -1,13 +1,15 @@
 // @ts-check
 
 import fs from 'node:fs/promises'
+import { withIncomingPartChecks } from '../../ai-gateway/src/dataset.js'
+import { deriveIsUserInput } from '../../ai-gateway/src/is_user_input.js'
 import { captureSessionTitle } from '../../../../src/core/backfill/session_title.js'
 import { readCodexSessionTitles, readCodexTitleDatabase } from './session_titles.js'
 import path from 'node:path'
 import { refreshSessionIgnores } from '../../../../src/core/control/session_ignore_store.js'
 
 import { sessionMetaCwd } from '../../../../src/core/codex/rollout_session_meta.js'
-import { createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'
+import { CLASS_RANK, createUsagePolicyResolver, isEqualOrDescendant } from '../../../../src/core/usage-policy/index.js'
 import {
   AI_GATEWAY_MESSAGES_DATASET,
   errMessage,
@@ -26,6 +28,7 @@ import {
   copyNumberAlias,
   firstString,
   hasTextOrToolUse,
+  mergeJsonObjects,
   netInputUsage,
   numberValue,
   preserveToolResultIds,
@@ -40,7 +43,7 @@ import { isPlainObject, stringValue } from 'hypaware/core/util'
 
 /**
  * @import { AiGatewayProjectedExchange, AiGatewayProjectedMessage, BackfillContribution, BackfillEvent, BackfillItem, BackfillRunContext, JsonObject, PluginLogger } from '../../../../hypaware-plugin-kernel-types.js'
- * @import { CodexRolloutItem, CodexRolloutSession } from './types.js'
+ * @import { CodexRolloutItem, CodexRolloutSession, CodexTurnSettings } from './types.js'
  * @import { FileHandle } from 'node:fs/promises'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
  */
@@ -210,11 +213,20 @@ export function createCodexBackfillProvider(opts) {
           })
         }
       }
-      yield* runCodexBackfill({
+      const args = {
         ctx, codexHome, sessionsDir, unsupportedLocations, clientName, resolver, fingerprints, deferrals, readFailures, titleRevisions,
         ignoredSessions: opts.ignoredSessions,
         ...(ctx.sweep && sweepFloorMs !== undefined ? { floorMs: sweepFloorMs } : {}),
-      })
+      }
+      // @ref LLP 0651#incoming [implements]: only the real scan can advance sweep state or report progress
+      yield* withIncomingPartChecks(ctx, runCodexBackfill(args), () => runCodexBackfill({
+        ...args,
+        ctx: { ...ctx, dryRun: true, log: { debug() {}, info() {}, warn() {}, error() {} } },
+        fingerprints: new Map(fingerprints),
+        deferrals: new Map(),
+        readFailures: new Map(),
+        titleRevisions: new Map(titleRevisions),
+      }))
     },
   }
 }
@@ -412,7 +424,7 @@ async function* runCodexBackfill(args) {
         }
       }
       filesRead += 1
-      for await (const parsed of parseRolloutFile(filePath, window, ctx)) {
+      for await (const parsed of parseRolloutFile(filePath, window, ctx, resolver)) {
         const { session } = parsed
         threadIds.add(session.threadId)
         refreshSessionIgnores(args.ignoredSessions)
@@ -427,15 +439,26 @@ async function* runCodexBackfill(args) {
           })
           continue
         }
-        // @ref LLP 0050 [implements]: capture-seam drop for backfill, symmetric
-        // to the @hypaware/claude backfill skip. A session whose recorded cwd has
-        // an ancestor `.hypignore` of class `ignore` is skipped before projecting
-        // or yielding any row, so `hyp backfill` never re-imports the exact
-        // sessions ignored live (LLP 0049 R1).
-        const sessionPolicy = session.cwd ? resolver.resolve(session.cwd) : null
-        if (sessionPolicy?.class === 'ignore') {
-          if (!ignoredThreads.has(session.threadId)) sessionsIgnored += 1
-          ignoredThreads.add(session.threadId)
+        /** @param {string | undefined} cwd */
+        const isIgnored = cwd => !!cwd && resolver.resolve(cwd).class === 'ignore'
+        // @ref LLP 0624#scoped [implements]: a folder-limited import skips a session with no turn in that folder before projecting it
+        const { folder } = ctx
+        if (folder && ![...parsed.folders].some(cwd => cwd && !isIgnored(cwd) && isEqualOrDescendant(path.resolve(cwd), folder))) continue
+        // @ref LLP 0583#bounded-projection [implements]: the streamed reader already applies settlement and the date window
+        const exchange = projectedExchangeFromSession({
+          session,
+          items: filterByWindow(session.items, window),
+          clientName,
+          messageOffset: parsed.offset,
+          identitySource: parsed.identitySource,
+        })
+        // @ref LLP 0050 [implements]: capture-seam drop for backfill, before
+        // yielding any row (LLP 0049 R1).
+        // @ref LLP 0654#codex [implements]: each message by its own folder
+        const ignored = (exchange ? exchange.messages.map(({ cwd }) => cwd ?? session.cwd) : [session.cwd]).find(isIgnored)
+        if (ignored) {
+          const sessionPolicy = resolver.resolve(ignored)
+          if (exchange) exchange.messages = exchange.messages.filter(({ cwd }) => !isIgnored(cwd ?? session.cwd))
           // A fail-safe clamp (declared token unimplemented) escalates to warn
           // so an operator can tell it from an intended ignore (R3 SHOULD).
           log[sessionPolicy.warn ? 'warn' : 'info']('codex.backfill.usage_policy_drop', {
@@ -448,30 +471,23 @@ async function* runCodexBackfill(args) {
             status: 'skipped',
             ...(sessionPolicy.warn ? { warn: sessionPolicy.warn } : {}),
           })
-          continue
+          if (!exchange?.messages.length) {
+            if (parsed.final && !projectedThreads.has(session.threadId)) sessionsIgnored += 1
+            continue
+          }
         }
-        // @ref LLP 0624#scoped [implements]: a folder-limited import skips another folder's session before projecting it
-        if (ctx.folder && !(session.cwd && isEqualOrDescendant(path.resolve(session.cwd), ctx.folder))) continue
         if (parsed.deferred) fileDeferred = 1
         // Counted only for sessions the scan keeps, so an ignored session
         // leaves no trace of what it held.
         for (const [type, count] of session.completedItemsUnsupported ?? []) {
           completedUnsupported.set(type, (completedUnsupported.get(type) ?? 0) + count)
         }
-
-        // @ref LLP 0583#bounded-projection [implements]: the streamed reader already applies settlement and the date window
-        const exchange = projectedExchangeFromSession({
-          session,
-          items: filterByWindow(session.items, window),
-          clientName,
-          messageOffset: parsed.offset,
-          identitySource: parsed.identitySource,
-        })
         if (!exchange) continue
         const title = titles.get(session.threadId)
-        const titleCaptured = title && parsed.final
+        const titleCaptured = title && parsed.final && !isIgnored(parsed.strictest)
           ? captureSessionTitle(exchange, title.title, { updatedAt: title.updatedAt, revision: codexTitleRevision(args.titleRevisions, session.threadId, title) })
           : false
+        if (titleCaptured) exchange.messages[exchange.messages.length - 1].cwd = parsed.strictest
 
         if (!projectedThreads.has(session.threadId)) sessionsProjected += 1
         projectedThreads.add(session.threadId)
@@ -744,15 +760,18 @@ async function* rolloutRecords(file, size, signal) {
  * @param {string} filePath
  * @param {ReturnType<typeof resolveWindow>} window
  * @param {BackfillRunContext} ctx
+ * @param {UsagePolicyResolver} resolver
  */
-async function* parseRolloutFile(filePath, window, ctx) {
+async function* parseRolloutFile(filePath, window, ctx, resolver) {
   const file = await fs.open(filePath, 'r')
   try {
     const { size } = await file.stat()
     /** @type {Record<string, unknown> | undefined} */
     let metaPayload
-    /** @type {Record<string, unknown>} */
-    const context = {}
+    /** @type {string | undefined} */
+    let contextCwd
+    /** @type {CodexTurnSettings[]} */
+    const turnSettings = []
     const rawTurns = new Set()
     const promptTurns = new Set()
     let turnBytes = 0
@@ -774,6 +793,40 @@ async function* parseRolloutFile(filePath, window, ctx) {
     let deliveryEvidenceSkipped = 0
     /** @type {string | undefined} */
     let turnId
+    // Line of the open turn's `task_started`, until its first `turn_context`.
+    let turnStart = -1
+    /** @type {string | undefined} */
+    let contextTurn
+    // The folder the open turn goes by, and the strictest one named so far.
+    /** @type {string | undefined} */
+    let turnCwd
+    /** @type {string | undefined} */
+    let strictest
+    // What a relative work folder starts from: the folder of the turn's context, or of the header.
+    /** @type {string | undefined} */
+    let base
+    // Names of the values that scripts kept from a closed folder.
+    const kept = new Set()
+    /** @param {string | undefined} a @param {string | undefined} b @returns {string | undefined} `a`, unless `b` is stricter */
+    const stricter = (a, b) => !a || (b && b !== a && CLASS_RANK[resolver.resolve(b).class] > CLASS_RANK[resolver.resolve(a).class]) ? b : a
+    /** Retain a record per change, not every context or its prompt.
+     * @param {number} fromLine @param {string} [model] @param {string} [sandbox] @param {string} [cwd] */
+    const holdSettings = (fromLine, model, sandbox, cwd = strictest) => {
+      const prior = turnSettings.at(-1)
+      if (prior && prior.model === model && prior.sandbox === sandbox && prior.cwd === cwd) return
+      turnBytes += Buffer.byteLength(model ?? '') + Buffer.byteLength(sandbox ?? '') + Buffer.byteLength(cwd ?? '')
+      if (turnBytes > MAX_ROLLOUT_TURN_BYTES || turnSettings.length >= MAX_ROLLOUT_INDEX_ENTRIES) {
+        throw new Error('Codex rollout settings index exceeds limit')
+      }
+      turnSettings.push({ fromLine, model, sandbox, cwd, strictest })
+    }
+    // A turn without a context has unknown settings, never those of another turn.
+    // A manual import can read an open turn before its context. Its messages are
+    // kept without settings, and later imports skip them as already stored.
+    const closeTurnStart = () => {
+      if (turnStart >= 0) holdSettings(turnStart)
+      turnStart = -1
+    }
     for await (const line of rolloutLines(file, size, ctx.signal)) {
       const text = line.text.trim()
       if (!text) continue
@@ -793,7 +846,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
           }
           const legacy = parseLegacyDoc(buffer.toString('utf8'), filePath)
           if (legacy) {
-            yield { session: legacy, offset: 0, deferred: false, final: true, identitySource: undefined }
+            yield { session: legacy, folders: new Set([legacy.cwd]), strictest: legacy.cwd, offset: 0, deferred: false, final: true, identitySource: undefined }
             return
           }
         }
@@ -810,36 +863,48 @@ async function* parseRolloutFile(filePath, window, ctx) {
       // Single-line legacy files use the same bounded read as JSONL records.
       if (Array.isArray(row.items)) {
         const legacy = parseLegacyDoc(text, filePath)
-        if (legacy) yield { session: legacy, offset: 0, deferred: false, final: true, identitySource: undefined }
+        if (legacy) yield { session: legacy, folders: new Set([legacy.cwd]), strictest: legacy.cwd, offset: 0, deferred: false, final: true, identitySource: undefined }
         return
       }
       sawRecord = true
       const payload = isPlainObject(row.payload) ? row.payload : undefined
       if (!payload) continue
-      if (row.type === 'session_meta' && !metaPayload) metaPayload = payload
+      if (row.type === 'session_meta' && !metaPayload) {
+        metaPayload = payload
+        strictest = base = sessionMetaCwd(payload.cwd)
+      }
       if (row.type === 'turn_context') {
-        // Retain only first usable fields, not every context or its prompt.
-        for (const key of ['model', 'sandbox']) {
-          if (!context[key] && stringValue(payload[key])) context[key] = payload[key]
-        }
-        if (!context.cwd && sessionMetaCwd(payload.cwd)) context.cwd = payload.cwd
-        if (!context.sandbox_policy && isPlainObject(payload.sandbox_policy)) {
-          context.sandbox_policy = { type: payload.sandbox_policy.type }
-        }
-        // Codex 0.169+ writes `permission_profile` (and an optional
-        // `active_permission_profile`) instead of `sandbox_policy`. Keep only
-        // the profile's `type` and the active `id`, taken from the same turn,
-        // never its file system or network entries.
-        if (!context.permission_profile && isPlainObject(payload.permission_profile)) {
-          context.permission_profile = { type: stringValue(payload.permission_profile.type) }
-          const active = payload.active_permission_profile
-          context.active_permission_profile = { id: isPlainObject(active) ? stringValue(active.id) : undefined }
-        }
+        const cwd = sessionMetaCwd(payload.cwd)
+        if (!contextCwd) contextCwd = cwd
+        base = cwd ?? sessionMetaCwd(metaPayload?.cwd)
+        strictest = stricter(strictest, cwd)
+        // A turn can write its context again. That does not open it.
+        const again = contextTurn !== undefined && contextTurn === payload.turn_id
+        turnCwd = again ? stricter(turnCwd, cwd) : cwd ?? strictest
+        // Codex writes a turn's first messages before its context, so the
+        // settings hold from the start of the turn.
+        contextTurn = stringValue(payload.turn_id)
+        if (contextTurn && turnId && contextTurn !== turnId) closeTurnStart()
+        holdSettings(turnStart >= 0 ? turnStart : line.index, stringValue(payload.model), sandboxLabel(payload), turnCwd)
+        turnStart = -1
       }
       if (row.type === 'response_item') {
         if (isDeliveredAssistantEvidence(row.metadata, payload)) {
           deliveryEvidenceSkipped++
           continue
+        }
+        // @ref LLP 0654#codex [implements]: from a call that works in a stricter folder on, the turn goes by that one
+        const input = payload.arguments ?? payload.input
+        if (typeof input === 'string') {
+          const named = quotedAfter(WORKDIR, input).map(folder => path.resolve(base ?? '/', folder))
+          if (strictest && quotedAfter(LOAD, input).some(name => kept.has(name))) named.push(strictest)
+          for (const folder of named) {
+            strictest = stricter(strictest, folder)
+            turnCwd = stricter(turnCwd, folder)
+          }
+          const prior = turnSettings.at(-1)
+          if (named.length && turnStart < 0) holdSettings(line.index, prior?.model, prior?.sandbox, turnCwd)
+          if (turnCwd && resolver.resolve(turnCwd).class !== 'full') for (const name of quotedAfter(STORE, input)) kept.add(name)
         }
         if (turnId !== undefined) {
           if (payload.type === 'message' && payload.role !== 'assistant') {
@@ -850,20 +915,32 @@ async function* parseRolloutFile(filePath, window, ctx) {
       if (row.type === 'event_msg') {
         if (payload.type === 'task_started') {
           tracksLifecycle = true
+          closeTurnStart()
           turnId = stringValue(payload.turn_id)
+          // A context written ahead of its turn's start already holds.
+          if (!turnId || turnId !== contextTurn) turnStart = line.index
         }
         if (codexUsageFromTokenCount(payload)) settledLine = line.index
         if (payload.type === 'task_complete' || payload.type === 'turn_aborted') {
           settledLine = line.index
           turnId = undefined
+          closeTurnStart()
         }
       }
     }
+    closeTurnStart()
     if (!sawRecord) {
       if (sawContent) throw new Error('Codex rollout has no readable JSON records')
       return
     }
-    const session = buildSession({ metaPayload: metaPayload ?? {}, turnPayloads: [context], items: [], fallbackId: sessionIdFromPath(filePath) })
+    const session = buildSession({ metaPayload: metaPayload ?? {}, contextCwd, turnSettings, items: [], fallbackId: sessionIdFromPath(filePath) })
+    // What never changed stands in the header, not on each message.
+    for (const turn of turnSettings) {
+      if (session.model) turn.model = undefined
+      if (session.sandbox) turn.sandbox = undefined
+    }
+    // The folders of the turns that are to be imported.
+    const folders = new Set()
     /** @type {Map<number, JsonObject>} */
     const usageByLine = new Map()
     /** @type {Map<string, number>} */
@@ -888,6 +965,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
         lastAssistant = -1
       } else {
         const message = projectedMessageFromItem(item)
+        if (message) folders.add(item.settings?.cwd ?? session.cwd)
         // A compaction usage row's id is a response id, not a recovered message id.
         if (message?.message_id && message.provider_type !== 'compaction') hasNative = true
         if (message?.role === 'assistant' && !message.is_compact_summary && hasTextOrToolUse(message)) lastAssistant = index
@@ -903,7 +981,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
       if (ctx.sweep && tracksLifecycle && index > settledLine) continue
       if (item.usageAttributes || filterByWindow([item], window).length === 0 || !projectedMessageFromItem(item)) continue
       if (count && (count >= MAX_BATCH_MESSAGES || batchBytes + bytes > MAX_BATCH_BYTES)) {
-        yield { session: { ...session, items: batch }, offset, deferred: false, final: false, identitySource }
+        yield { session: { ...session, items: batch }, folders, strictest, offset, deferred: false, final: false, identitySource }
         offset += count
         batch = []
         batchBytes = 0
@@ -915,7 +993,7 @@ async function* parseRolloutFile(filePath, window, ctx) {
       batchBytes += bytes
       count++
     }
-    yield { session: { ...session, items: batch, deliveryEvidenceSkipped, completedItemsUnsupported: unsupported }, offset, deferred, final: true, identitySource }
+    yield { session: { ...session, items: batch, deliveryEvidenceSkipped, completedItemsUnsupported: unsupported }, folders, strictest, offset, deferred, final: true, identitySource }
 
     /** @param {Map<string, number>} [counts] */
     async function* selectedItems(counts) {
@@ -925,6 +1003,8 @@ async function* parseRolloutFile(filePath, window, ctx) {
       // before the checkpoint that names the same response id.
       /** @type {{ responseId: string, usageAttributes: JsonObject } | undefined} */
       let lastResponseUsage
+      let settingsAt = 0
+      const polls = new Set()
       for await (const { row, index, bytes } of rolloutRecords(file, size, ctx.signal)) {
         const payload = isPlainObject(row.payload) ? row.payload : undefined
         if (!payload) continue
@@ -932,6 +1012,9 @@ async function* parseRolloutFile(filePath, window, ctx) {
         let item
         if (row.type === 'response_item' && !isDeliveredAssistantEvidence(row.metadata, payload)) {
           item = { payload, timestampMs: timestampToMs(row.timestamp) }
+          if (POLLING_TOOLS.has(stringValue(payload.name) ?? '') || POLL.test(String(payload.input))) polls.add(payload.call_id)
+          // Codex writes its own summary as an assistant message, and marks the line.
+          else if (polls.delete(payload.call_id) || (isPlainObject(row.metadata) && row.metadata.compaction_output)) item.carried = true
         } else if (row.type === 'compacted') {
           // Drop the potentially large replacement snapshot here. Keep even an
           // opaque checkpoint as a usage boundary for the carrier pass.
@@ -954,11 +1037,28 @@ async function* parseRolloutFile(filePath, window, ctx) {
           if (usageAttributes) item = { payload: { type: 'token_count' }, timestampMs: timestampToMs(row.timestamp), usageAttributes }
           if (payload.type === 'task_complete' || payload.type === 'turn_aborted') activeTurn = undefined
         }
-        if (item) yield { item, index, bytes }
+        if (!item) continue
+        if (turnSettings.length > 0) {
+          while (settingsAt + 1 < turnSettings.length && turnSettings[settingsAt + 1].fromLine <= index) settingsAt++
+          item.settings = turnSettings[settingsAt]
+        }
+        yield { item, index, bytes }
       }
     }
   } finally { await file.close() }
 }
+
+/** Tools that return what a command said that an earlier call started. */
+const POLLING_TOOLS = new Set(['wait', 'write_stdin'])
+
+// What a call names as text. A script can hold several calls, so its text is
+// searched, not parsed.
+const WORKDIR = /\bworkdir["']?\s*[:=]\s*(["'`])((?:(?!\1)[^$\n])+)\1/g
+const STORE = /\bstore\(\s*(["'`])((?:(?!\1)[^$\n])+)\1/g
+const POLL = /\btools\.(?:wait|write_stdin)\b/
+const LOAD = /\bload\(\s*(["'`])((?:(?!\1)[^$\n])+)\1/g
+/** @param {RegExp} pattern @param {string} input */
+const quotedAfter = (pattern, input) => [...input.matchAll(pattern)].map(match => match[2])
 
 /**
  * Legacy rollout: a single JSON object `{ session: {...}, items: [...] }`.
@@ -985,7 +1085,7 @@ function parseLegacyDoc(text, filePath) {
   for (const raw of doc.items) {
     if (isPlainObject(raw)) items.push({ payload: raw })
   }
-  return buildSession({ metaPayload: sessionMeta, turnPayloads: [], items, fallbackId: sessionIdFromPath(filePath) })
+  return buildSession({ metaPayload: sessionMeta, items, fallbackId: sessionIdFromPath(filePath) })
 }
 
 // Guardian's Code Mode delivery markers, verbatim from the Codex serializer
@@ -1081,20 +1181,22 @@ function normalizeCompletedItem(item, threadId, rawTurns, promptTurns, unsupport
 
 /**
  * Fold a session_meta payload plus the turn contexts into the normalized
- * session header. Tolerant of missing fields across Codex versions.
+ * session header. Tolerant of missing fields across Codex versions. A model or
+ * sandbox that changed belongs to its messages, so the header leaves it out.
  *
  * @param {{
  *   metaPayload: Record<string, unknown>,
- *   turnPayloads: Record<string, unknown>[],
+ *   contextCwd?: string,
+ *   turnSettings?: CodexTurnSettings[],
  *   items: CodexRolloutItem[],
  *   fallbackId: string,
  * }} args
  * @returns {CodexRolloutSession}
  */
 function buildSession(args) {
-  const { metaPayload, turnPayloads, items, fallbackId } = args
+  const { metaPayload, contextCwd, turnSettings = [], items, fallbackId } = args
   const git = isPlainObject(metaPayload.git) ? metaPayload.git : undefined
-  const sandboxPolicy = firstTurnObject(turnPayloads, 'sandbox_policy')
+  const settings = turnSettings[0]
 
   const threadId = stringValue(metaPayload.id) ?? fallbackId
 
@@ -1125,16 +1227,12 @@ function buildSession(args) {
     // file and folds `turn_context`), but it can share the one predicate.
     // @ref LLP 0150#usable-cwd [constrained-by]: blank-and-relative means "no
     // cwd" at every site that feeds the gate, not just the first-line reader
-    cwd: firstString(sessionMetaCwd(metaPayload.cwd), firstTurnCwd(turnPayloads)),
+    cwd: firstString(sessionMetaCwd(metaPayload.cwd), contextCwd),
     gitOriginUrl: git ? redactRemoteUserinfo(firstString(stringValue(git.repository_url), stringValue(git.origin_url))) : undefined,
     gitCommit: git ? firstString(stringValue(git.commit_hash), stringValue(git.commit)) : undefined,
     gitBranch: git ? stringValue(git.branch) : undefined,
     gitDirty: git ? firstBool(boolValue(git.dirty), boolValue(git.is_dirty)) : undefined,
-    sandbox: firstString(
-      sandboxPolicy ? stringValue(sandboxPolicy.type) : undefined,
-      permissionProfileLabel(turnPayloads),
-      firstTurnString(turnPayloads, 'sandbox'),
-    ),
+    sandbox: turnSettings.every(turn => turn.sandbox === settings.sandbox) ? settings?.sandbox : undefined,
     entrypoint: stringValue(metaPayload.originator),
     clientVersion: stringValue(metaPayload.cli_version),
     threadSource: stringValue(metaPayload.thread_source),
@@ -1142,7 +1240,7 @@ function buildSession(args) {
     // in the rollout's first `session_meta` row (mirrors the live
     // `x-codex-turn-metadata` header's `parent_thread_id`).
     parentThreadId: stringValue(metaPayload.parent_thread_id),
-    model: firstTurnString(turnPayloads, 'model'),
+    model: turnSettings.every(turn => turn.model === settings.model) ? settings?.model : undefined,
     modelProvider: stringValue(metaPayload.model_provider),
     systemText: isPlainObject(metaPayload.base_instructions)
       ? stringValue(metaPayload.base_instructions.text)
@@ -1195,6 +1293,12 @@ function projectedExchangeFromSession(args) {
     const message = projectedMessageFromItem(item)
     if (!message) continue
     if (message.message_id && message.provider_type !== 'compaction') nativeIdCount += 1
+    if (item.settings) {
+      // @ref LLP 0654#codex [implements]: text from elsewhere goes by the strictest folder so far
+      const typed = deriveIsUserInput({ ...message, user_type: session.threadSource }) === true
+      const elsewhere = item.carried || (message.role !== 'assistant' && message.role !== 'tool' && !typed)
+      message.cwd = elsewhere ? item.settings.strictest : item.settings.cwd
+    }
     if (args.messageOffset !== undefined) message.message_index = args.messageOffset + messages.length
     messages.push(message)
   }
@@ -1204,6 +1308,21 @@ function projectedExchangeFromSession(args) {
   // so adding outcome evidence cannot duplicate a previously captured result.
   const identitySource = args.identitySource ?? (nativeIdCount > 0 ? 'native' : 'gateway_fallback')
   preserveToolResultIds(messages, session.threadId ?? session.sessionId)
+
+  const codex = codexAttributes(session, identitySource)
+  // The path and the repository of the folder the chat began in stay with its messages.
+  // @ref LLP 0654#codex [implements]
+  if (messages.some(({ cwd }) => cwd && cwd !== session.cwd)) {
+    /** @type {JsonObject} */
+    const began = {}
+    for (const key of ['workspace', 'git_origin_url', 'git_commit', 'has_changes']) {
+      if (key in codex) began[key] = codex[key]
+      delete codex[key]
+    }
+    for (const message of messages) {
+      if (!message.cwd || message.cwd === session.cwd) message.attributes = mergeJsonObjects(message.attributes, { codex: began })
+    }
+  }
 
   /** @type {AiGatewayProjectedExchange} */
   const exchange = {
@@ -1219,7 +1338,7 @@ function projectedExchangeFromSession(args) {
     conversation_id: session.threadId,
     conversation_source: CONVERSATION_SOURCE,
     client_name: clientName,
-    attributes: { codex: codexAttributes(session, identitySource) },
+    attributes: { codex },
     messages,
   }
   if (session.startedAtMs !== undefined) exchange.conversation_started_at = new Date(session.startedAtMs).toISOString()
@@ -1323,6 +1442,13 @@ function projectedMessageFromItem(item) {
   // Carry the native item type as a provenance breadcrumb on the row.
   const providerType = item.turnItemType ?? itemType
   if (providerType) message.provider_type = providerType
+  // @ref LLP 0026#consequences [implements]: a session that changes its model
+  // or sandbox carries them per message, so no turn reads as another's
+  if (item.settings?.model) message.model = item.settings.model
+  if (item.settings?.sandbox) {
+    message.permission_mode = item.settings.sandbox
+    message.attributes = mergeJsonObjects(message.attributes, { codex: { sandbox: item.settings.sandbox } })
+  }
   return message
 }
 
@@ -1439,33 +1565,6 @@ function readCodexIdentitySource(exchange) {
   return isPlainObject(codex) ? stringValue(codex.identity_source) : undefined
 }
 
-/** @param {Record<string, unknown>[]} turns @param {string} key */
-function firstTurnString(turns, key) {
-  for (const turn of turns) {
-    const value = stringValue(turn[key])
-    if (value) return value
-  }
-  return undefined
-}
-
-/**
- * The first `turn_context.cwd` that is a usable container. Separate from
- * `firstTurnString` because it applies the shared `cwd` predicate: a turn whose
- * `cwd` is blank or relative is skipped rather than accepted as the session's
- * directory, so the fallback cannot smuggle in what the `session_meta` branch
- * refuses.
- *
- * @param {Record<string, unknown>[]} turns
- * @returns {string | undefined}
- */
-function firstTurnCwd(turns) {
-  for (const turn of turns) {
-    const cwd = sessionMetaCwd(turn.cwd)
-    if (cwd) return cwd
-  }
-  return undefined
-}
-
 /**
  * Built-in `active_permission_profile.id` values, mapped to the labels
  * `sandbox_policy.type` used before Codex 0.169. Inferred from the id names
@@ -1511,31 +1610,25 @@ function codexTitleRevision(revisions, threadId, title) {
 }
 
 /**
- * The legacy sandbox label for a Codex 0.169+ turn: a built-in active profile
- * id first, then the profile type. Anything else (a `managed` profile with a
+ * One turn's sandbox label: `sandbox_policy.type` before Codex 0.169, then the
+ * same label from a built-in active profile id or the profile type, then the
+ * oldest `sandbox` string. Anything else (a `managed` profile with a
  * user-defined id or none, an unknown type) is undefined, so only a label
  * `sandbox_policy.type` could also have produced reaches `permission_mode`.
  *
- * @param {Record<string, unknown>[]} turns
+ * @param {Record<string, unknown>} turn a `turn_context` payload
  * @returns {string | undefined}
  */
-function permissionProfileLabel(turns) {
-  const active = firstTurnObject(turns, 'active_permission_profile')
-  const id = active ? stringValue(active.id) : undefined
-  const fromId = id ? BUILT_IN_PROFILE_LABELS.get(id) : undefined
-  if (fromId) return fromId
-  const profile = firstTurnObject(turns, 'permission_profile')
-  const type = profile ? stringValue(profile.type) : undefined
-  return type ? PROFILE_TYPE_LABELS.get(type) : undefined
-}
-
-/** @param {Record<string, unknown>[]} turns @param {string} key */
-function firstTurnObject(turns, key) {
-  for (const turn of turns) {
-    const value = turn[key]
-    if (isPlainObject(value)) return value
+function sandboxLabel(turn) {
+  const { sandbox_policy: policy, permission_profile: profile, active_permission_profile: active } = turn
+  const policyType = isPlainObject(policy) ? stringValue(policy.type) : undefined
+  if (policyType) return policyType
+  if (isPlainObject(profile)) {
+    const label = BUILT_IN_PROFILE_LABELS.get(isPlainObject(active) ? stringValue(active.id) ?? '' : '')
+      ?? PROFILE_TYPE_LABELS.get(stringValue(profile.type) ?? '')
+    if (label) return label
   }
-  return undefined
+  return stringValue(turn.sandbox)
 }
 
 /** @param {string} target */

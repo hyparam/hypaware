@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -28,15 +29,6 @@ import { buildPluginCatalog } from '../../../../src/core/plugin_catalog.js'
 // its sibling test file.
 // @ref LLP 0129#failed-join-returns-to-fork [tests]:
 // @ref LLP 0129#returning-gate [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 async function tmpHome() {
   return temporaryDirectory('hypaware-wizard-index-')

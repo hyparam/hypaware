@@ -17,7 +17,7 @@
  *
  * @import { AiGatewayProjectedExchange, BackfillContribution, BackfillItem, BackfillRunContext } from '../../../../hypaware-plugin-kernel-types.js'
  * @import { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
- * @import { CrushBackfillOptions, CrushDatabase, CrushSessionRow, CrushWatermarkState } from './types.js'
+ * @import { CrushBackfillOptions, CrushDatabase, CrushSessionRow, CrushStoredTitle, CrushWatermarkState } from './types.js'
  * @import { CrushDb } from './crush_db.js'
  */
 
@@ -34,9 +34,10 @@ import {
 import { openCrushDb } from './crush_db.js'
 import { createDiscoveryState, discoverDatabases } from './discovery.js'
 import { CrushDbError } from './errors.js'
-import { deriveRepoFromCwd } from './git_repo.js'
+import { createRepoLookup } from '../../../../src/core/backfill/git_repo.js'
 import { CRUSH_CLIENT_NAME, crushReconcileScope, crushScopeId, projectCrushSession } from './projector.js'
 import { isExcluded } from './source.js'
+import { projectedTitle, readStoredTitles, settleTitleTime } from './title_time.js'
 import {
   capCrushWatermarkSessions,
   dropCrushWatermarkSession,
@@ -143,17 +144,7 @@ async function* runCrushBackfill(ctx, opts, resolver) {
   // Read-only view for ownership and ignore-policy emptying outside a sweep.
   const known = watermark ?? runner?.watermark ?? readCrushWatermark(stateDir)
 
-  /** @type {Map<string, Promise<{ git_remote?: string, repo_root?: string }>>} */
-  const repoCache = new Map()
-  const deriveRepo = (/** @type {string | undefined} */ cwd) => {
-    const key = cwd ?? ''
-    let derived = repoCache.get(key)
-    if (!derived) {
-      derived = deriveRepoFromCwd(cwd)
-      repoCache.set(key, derived)
-    }
-    return derived
-  }
+  const deriveRepo = createRepoLookup()
   const discovered = new Set(discovery.databases.map(db => db.dbPath))
   /** @type {Map<string, string>} session id to the database that claimed it this run */
   const owner = new Map()
@@ -232,6 +223,8 @@ async function* runCrushBackfill(ctx, opts, resolver) {
       handle = openCrushDb(db.dbPath)
       const sessions = await handle.listSessions()
       sessionsSeen += sessions.length
+      /** @type {Map<string, CrushStoredTitle> | undefined} read once for a database, after its sessions were listed */
+      let storedTitles
       /** @type {Array<{ session: CrushSessionRow, timestampMs?: number }>} */
       const keyed = sessions.map(session => ({ session, timestampMs: session.updated_at * 1000 }))
       const windowed = filterByWindow(keyed, window)
@@ -294,6 +287,14 @@ async function* runCrushBackfill(ctx, opts, resolver) {
             log,
           })
           if (item) {
+            if (!ctx.dryRun && projectedTitle(item)) {
+              storedTitles ??= await readStoredTitles(ctx.storage)
+              const was = storedTitles.get(crushScopeId(id))
+              // A session without a stored title needs no read of its own,
+              // unless it was renamed since the list: then another import can
+              // have stored the name it had.
+              if (was || listed.title !== snapshot.session.title) await settleTitleTime(ctx.storage, item, was)
+            }
             sessionsProjected += 1
             log.debug('crush.backfill.session_projected', {
               component: COMPONENT,

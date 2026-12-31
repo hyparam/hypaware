@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -16,15 +17,6 @@ import {
 } from '../../../../src/core/cli/wizard/suggest_skill.js'
 
 const VERB = /Run `hyp usage` any time: HypAware shows what your AI usage went into, by task/
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * A child that exits with `code` once its handlers are wired, or fails to

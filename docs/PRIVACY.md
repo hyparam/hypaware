@@ -180,6 +180,16 @@ restrictive result across those sources: `ignore`, then `local-only`, then
 `local-only` rows stay fully queryable on your own host; they are
 withheld at the export seam, so no sink or remote query can see them.
 
+A deleted folder keeps the class its `.hypignore` gave it, and so does
+everything in it: chats from a deleted `local-only` folder still do not sync.
+The HypAware daemon must have saved the class before the delete. It does so
+within about a minute after a chat in the folder, and at its start.
+`hyp privacy list` shows such a folder. To open it, run
+`hyp privacy set <path> sync` with the path from that list; other rules still
+count. If it is not in the list, mark it yourself with
+`hyp privacy set <path> local-only` or `ignore`. If you make the folder again
+without a `.hypignore`, it counts as unmarked, and so do its older chats.
+
 ## Marking directories
 
 There are two authoring surfaces for the same classes:
@@ -209,6 +219,23 @@ There are two authoring surfaces for the same classes:
   hyp privacy unset <path> [class]     # back to the implicit default
   ```
 
+**A Claude Code chat can change its folder.** Its history import goes by the
+folder of each message: messages from an `ignore` folder are left out, and
+messages from a `local-only` folder are kept on this host. Text that Claude Code
+brings in from elsewhere in the chat (a summary, a subagent's answer, the notice or
+the output of a background task) and the chat's name go by the strictest folder of
+the chat.
+A message or a name that is stored already is not taken back by a later visit. When
+a chat in a `sync` folder reads an ordinary file from another folder, what it read is
+recorded and can be synced with that chat.
+
+**A Codex chat can change its folder too.** Its history import goes by the folder of
+each turn. When a command names a stricter folder to work in, as plain text, the rest
+of that turn goes by that folder. A `cd` inside the command or a computed path does
+not count. A summary that Codex marks as one, and output that the import recognizes as
+coming from an earlier command, go by the strictest folder the chat has named so far.
+The chat's name goes by the strictest folder in the whole recording.
+
 On a host connected to HypAware Cloud, folders you have not marked sync
 without asking. You can instead make new folders wait for your answer:
 
@@ -236,10 +263,11 @@ that keep no history on disk cannot be caught up.
 A chat that records no folder is not recorded at all while `ask` is on. That
 covers raw API traffic through the proxy, Ollama, and any session whose folder
 HypAware could not work out. There is no question for these and no per-folder
-answer to give: to record them again, run `hyp privacy folders sync`. If your
-`ask` setting dates from an older version, where it was only a question, the
-daemon marks the folders you already record as `sync` the first time it starts
-on this version, so they keep being collected.
+answer to give: to record them again, run `hyp privacy folders sync`. Chats you
+have in the Cursor editor with no folder open are not recorded in either
+setting. If your `ask` setting dates from an older version, where it was only a
+question, the daemon marks the folders you already record as `sync` the first
+time it starts on this version, so they keep being collected.
 
 Turning `ask` on keeps the folders this host already records: each is
 marked `sync` at that moment, and `hyp privacy list` shows them. Your home
@@ -275,6 +303,9 @@ not yours, so local markings and `.hypignore` never classify them either;
 `hyp session ignore` and export settings still apply.
 
 > **Caution:** **A session is classed by its own directory, not by what it reads.**
+> A Claude Code or Codex chat can change its folder: what it writes in a `sync`
+> folder can be recorded and synced, even if the chat began in an `ignore` or
+> `local-only` one.
 > Local SQL, search and the activity graph normally hide local-only rows from a
 > caller that can sync. A graph node or edge is judged by the folders it was
 > built from: it is hidden if any of them is `local-only` or ignored, and a
@@ -364,19 +395,18 @@ working directory with `hyp privacy ignore <dir>` instead. The Claude listener
 deletes ignored sessions' spooled bodies unread. Use `hyp session unignore` to
 resume and `hyp session status` to check the result.
 
-Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Goose, Crush, and Mastra Code
-exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/` and survive
-restarts. **Cursor exclusions are currently in memory only and must be
-reapplied after a recorder restart.** OpenClaw and Hermes do not support this
-session control; use directory markings or disable their capture integrations.
+Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Cursor, Goose, Crush, and
+Mastra Code exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/`
+and survive restarts. OpenClaw and Hermes do not support this session control;
+use directory markings or disable their capture integrations.
 
 Claude (including Desktop transcripts), Codex, OpenCode, Pi, Droid, Grok Build,
-Goose, Crush, and Mastra Code backfill honor saved exclusions, including manual
-imports in a separate process. Saving must succeed before a persistent recorder
-reports success. If its exclusion store is unreadable or corrupt, capture and
-transcript imports pause while AI requests still forward. Commands and source
-status report the error. Repair the saved state and restart HypAware before
-relying on capture again.
+Cursor, Goose, Crush, and Mastra Code backfill honor saved exclusions, including
+manual imports in a separate process. Saving must succeed before a persistent
+recorder reports success. If its exclusion store is unreadable or corrupt,
+capture and transcript imports pause while AI requests still forward. Commands
+and source status report the error. Repair the saved state and restart HypAware
+before relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
 exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
@@ -423,6 +453,10 @@ hyp purge --all           # everything, wholesale
 ```
 
 It prompts on a TTY; pass `--yes` for non-interactive use.
+
+`--ignored` leaves the chats of a deleted folder whose `.hypignore` said
+`ignore`, unless another marking covers them. To delete those too, run
+`hyp purge <path>` with the folder's path.
 
 > **Caution:** A session purge is the only form that reaches beyond this host. It also
 > deletes that session's rows from every configured or signed-in remote and

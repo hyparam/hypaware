@@ -3,7 +3,8 @@
  * watermark, and the poll runner state.
  */
 
-import type { ColumnSpec, JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
+import type { ProjectedSnapshot } from '../../../../src/core/backfill/types.js'
+import type { JsonObject } from '../../../../hypaware-plugin-kernel-types.js'
 import type { UsagePolicyResolver } from '../../../../src/core/usage-policy/types.js'
 import type { GooseSessionsDb } from './sessions_db.js'
 
@@ -89,11 +90,7 @@ export interface GooseBatchEntry {
   session_id: string
   /** Null when the session is gone or hidden: its entry is deleted. */
   mark: GooseSessionWatermark | null
-  snapshot?: {
-    rows: Record<string, unknown>[]
-    scope: { where: Record<string, string>, key: string }
-    columns: ColumnSpec[]
-  }
+  snapshot?: ProjectedSnapshot
 }
 
 /** Mutable state of one running goose poll source. */

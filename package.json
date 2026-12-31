@@ -1,6 +1,6 @@
 {
   "name": "hypaware",
-  "version": "1.61.0",
+  "version": "1.62.0",
   "type": "module",
   "description": "The improvement loop for all your agents.",
   "mcpName": "ai.hypaware/hypaware",
@@ -91,16 +91,16 @@
     "smoke": "node ./hypaware-core/smoke/index.js"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1191.0",
-    "@aws-sdk/credential-provider-ini": "3.974.0",
-    "hyparquet": "1.35.1",
-    "hyparquet-compressors": "1.1.5",
-    "hysnappy": "1.1.1",
-    "icebird": "0.10.8",
-    "squirreling": "0.17.16"
+    "@aws-sdk/client-s3": "3.1200.0",
+    "@aws-sdk/credential-provider-ini": "3.974.5",
+    "hyparquet": "1.35.4",
+    "hyparquet-compressors": "1.1.6",
+    "hyparquet-writer": "0.18.13",
+    "hysnappy": "1.1.2",
+    "icebird": "0.10.10",
+    "squirreling": "0.17.17"
   },
   "optionalDependencies": {
-    "hyparquet-writer": "0.18.9",
     "hypvector": "0.2.2"
   },
   "devDependencies": {

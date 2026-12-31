@@ -362,7 +362,7 @@ Auth tokens page in HypAware, decide what it can do here:
   `hyp query --remote` read the organization's data, as below.
 - **Publish and manage reports** (`report-publish`) lets it publish reports
   and standalone recommendations, change a recommendation's status, and
-  delete any report in the organization.
+  delete the reports the account published.
 
 A token holding neither `read` nor `report-publish` is refused at
 `hyp remote login` (`invalid_grant`).

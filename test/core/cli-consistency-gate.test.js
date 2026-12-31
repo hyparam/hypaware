@@ -31,6 +31,7 @@
  * @ref LLP 0181#the-rule [constrained-by]: the sweep dispatches only help and unknown-subcommand argv, so no command body reaches a service manager
  */
 
+import { makeBuf as buffer } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -76,20 +77,6 @@ const SWEEP_TIMEOUT_MS = 60_000
  */
 function isHelpOnlyGroup(command) {
   return command.usage === `hyp ${command.name} <subcommand> [args...]`
-}
-
-/** @returns {{ write(chunk: string): boolean, text(): string }} */
-function buffer() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 /** The core registry exactly as `bin/hypaware.js` assembles it before boot. */
@@ -934,6 +921,6 @@ test('destructive commands keep their exact warnings', async () => {
 
   const reportDelete = await run(['report', 'delete', '--help'])
   assert.equal(reportDelete.code, 0)
-  assert.ok(reportDelete.out.includes('Org-wide and permanent: the report disappears for every member.'))
+  assert.ok(reportDelete.out.includes('Permanent: the report disappears for everyone who can open it.'))
   assert.ok(reportDelete.out.includes('Prompts on a TTY; pass --yes to delete non-interactively.'))
 })

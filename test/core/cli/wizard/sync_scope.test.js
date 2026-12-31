@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -20,15 +21,6 @@ import {
 // and returns the picked sources whose standing opt-outs the wizard clears
 // with `commitWizardSyncScope` once the config has committed.
 // @ref LLP 0188#never-silent [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 async function makeHome() {
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-sync-scope-'))

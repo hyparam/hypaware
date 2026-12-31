@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,20 +25,6 @@ import { runAttach } from '../../src/core/commands/clients.js'
 //
 // @ref LLP 0174#detection [tests]: `hyp attach all` reports known-but-not-
 // enabled clients as notes instead of dispatching only the live subset
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * @param {{ home: string, registered: string[] }} opts

@@ -15,6 +15,7 @@
  * @ref LLP 0118#requirements [tests]: nothing else under `~/.hermes/` is touched
  */
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -40,20 +41,6 @@ const FOREIGN = {
   'skills/.usage.json': '{"my-own-skill":{"created_by":"agent","uses":3}}\n',
   'skills/.archive/old-skill/SKILL.md': '---\nname: old-skill\ndescription: archived by the curator\n---\n',
   'skills/my-own-skill/SKILL.md': '---\nname: my-own-skill\ndescription: written by the user\n---\nBody.\n',
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {unknown} chunk */
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
 }
 
 /**

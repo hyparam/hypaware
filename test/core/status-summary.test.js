@@ -127,6 +127,67 @@ test('source and client probe errors remain visible and terminal-safe', () => {
   assert.doesNotMatch(text, /\u001b|\nbad|\nsettings/)
 })
 
+// #3243: a cache table that failed every write left Hermes's source
+// reporting `unsupported format-version` in the attention block for eight
+// weeks while its own row read Recording beside it.
+test('a client whose source reports trouble does not read Recording (#3243)', () => {
+  const hermes = { name: 'hermes', plugin: '@hypaware/hermes', configured: true, recording: true, attached: false, attachable: false }
+  const failing = { name: 'hermes', plugin: '@hypaware/hermes', state: /** @type {const} */ ('started'), health: { state: /** @type {const} */ ('ready'), lastError: 'unsupported format-version: undefined' } }
+  const text = render(report({ clients: [hermes], sources: [failing], clientSync: { syncing: ['hermes'], localOnly: [] } }))
+  assert.match(text, /hermes: unsupported format-version: undefined/)
+  assert.match(text, /hermes\s+Capture unconfirmed\s+Sync/)
+  assert.doesNotMatch(text, /hermes\s+Recording/)
+
+  // A healthy source, a detached client, and another plugin's trouble leave
+  // the row as it was.
+  const healthy = { ...failing, health: { state: /** @type {const} */ ('ready'), rowsWritten: 3 } }
+  assert.match(render(report({ clients: [hermes], sources: [healthy] })), /hermes\s+Recording\s+Local only/)
+  assert.match(render(report({ clients: [{ ...hermes, recording: false }], sources: [failing] })), /hermes\s+Not recording/)
+  const other = { ...failing, name: 'github', plugin: '@hypaware/github' }
+  assert.match(render(report({ clients: [hermes], sources: [other] })), /hermes\s+Recording\s+Local only/)
+
+  // A real Hermes reports degraded whenever it carries a lastError, and a
+  // degraded source with no error is trouble too.
+  const degraded = { ...failing, health: { state: /** @type {const} */ ('degraded'), lastError: 'unsupported format-version: undefined' } }
+  assert.match(render(report({ clients: [hermes], sources: [degraded] })), /hermes\s+Capture unconfirmed/)
+  const quiet = { ...failing, health: { state: /** @type {const} */ ('degraded') } }
+  assert.match(render(report({ clients: [hermes], sources: [quiet] })), /hermes\s+Capture unconfirmed/)
+
+  // A row listed only by its sharing policy has no client; it follows the
+  // source of the same name.
+  assert.match(render(report({ sources: [failing], clientSync: { syncing: ['hermes'], localOnly: [] } })), /hermes\s+Capture unconfirmed\s+Sync/)
+})
+
+// The source's trouble replaces Recording only; every other row reads as it
+// did, including the two the troubled test once came before.
+test('a troubled source leaves Settings missing and Not recording as they were (#3243)', () => {
+  // Copilot reports degraded before its first scan on every start.
+  const prescan = { name: 'copilot', plugin: '@hypaware/copilot', state: /** @type {const} */ ('started'), health: { state: /** @type {const} */ ('degraded'), message: 'Local single-root DB capture via scheduled recovery. Reload VS Code after attach.' } }
+  const copilot = { name: 'copilot', plugin: '@hypaware/copilot', configured: true, recording: true, attached: false, attachable: true }
+  assert.match(render(report({ clients: [copilot], sources: [prescan] })), /copilot\s+Settings missing/)
+  assert.match(render(report({ clients: [{ ...copilot, attached: true }], sources: [prescan] })), /copilot\s+Capture unconfirmed/)
+
+  // A Hermes plugin disabled at the top level, still listed by a central
+  // sharing policy, with an error left over from when it ran.
+  const hermes = { name: 'hermes', plugin: '@hypaware/hermes', configured: false, recording: false, attached: false, attachable: false }
+  const lingering = { name: 'hermes', plugin: '@hypaware/hermes', state: /** @type {const} */ ('stopped'), health: { state: /** @type {const} */ ('degraded'), lastError: 'unsupported format-version: undefined' } }
+  const text = render(report({ layered: managed, clients: [hermes], sources: [lingering], clientSync: { syncing: ['hermes'], localOnly: [] } }))
+  assert.match(text, /hermes\s+Not recording\s+Sync/)
+})
+
+test('a telemetry listener error leaves a gateway-routed Claude attachment Recording (#3243)', () => {
+  const claude = { name: 'claude', plugin: '@hypaware/claude', configured: true, recording: true, attached: true, attachable: true, mode: 'proxy' }
+  const gateway = { name: 'ai-gateway', plugin: '@hypaware/ai-gateway', state: /** @type {const} */ ('started'), health: { state: /** @type {const} */ ('ready') } }
+  const listener = { name: 'claude-telemetry', plugin: '@hypaware/claude', state: /** @type {const} */ ('started'), health: { state: /** @type {const} */ ('ready'), lastError: 'listener write failed' } }
+  const proxy = render(report({ clients: [claude], sources: [gateway, listener] }))
+  assert.match(proxy, /claude\s+Recording \(proxy\)/)
+  assert.match(proxy, /claude-telemetry: listener write failed/)
+  assert.match(render(report({ clients: [{ ...claude, mode: 'base_url' }], sources: [gateway, listener] })), /claude\s+Recording \(base_url\)/)
+  // In otel mode that listener is the capture path, and a source named
+  // differently from its client still counts through its plugin.
+  assert.match(render(report({ clients: [{ ...claude, mode: 'otel' }], sources: [gateway, listener] })), /claude\s+Capture unconfirmed/)
+})
+
 test('flush evidence is capped while overflow counts and attempt tense survive', () => {
   const failures = Array.from({ length: 10 }, (_, i) => ({
     table: `table${i}`, failedAt: new Date().toISOString(), errorMessage: 'disk full', stillCoolingDown: true,

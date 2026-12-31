@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -23,15 +24,6 @@ import { folderAskPath, readFolderAskModeSafe } from '../../../../src/core/usage
 // @ref LLP 0341#absorb [tests]:
 // @ref LLP 0341#warnings [tests]:
 // @ref LLP 0341#retained [tests]:
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * A sink that writes normally until the nth write, which (and every write

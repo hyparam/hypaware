@@ -1,5 +1,5 @@
 import { ensureAiGatewayStorageContracts } from '../../ai-gateway/src/storage_contracts.js'
-import { runSessionIgnore, runSessionStatus, runSessionUnignore } from '../../ai-gateway/src/session_command.js'
+import { registerSessionCommands } from '../../ai-gateway/src/session_command.js'
 import { attachLangGraph } from './attach.js'
 import { LANGGRAPH_CONFIG_SECTION, validateLangGraphConfig } from './config.js'
 import { startLangGraphSource } from './listener.js'
@@ -16,7 +16,7 @@ export async function activate(ctx) {
   ctx.sources.register({ name: 'langgraph', plugin: PLUGIN_NAME,
     summary: 'Collect completed LangGraph callbacks from the local durable journal',
     configSection: LANGGRAPH_CONFIG_SECTION, start: startLangGraphSource })
-  registerSessionCommands(ctx)
+  registerSessionCommands(ctx, PLUGIN_NAME)
   // @ref LLP 0548#onboarding: global attach installs the importable callback module
   ctx.clients.registerClient({ name: 'langgraph', requiresEndpoint: false,
     async attach(attachCtx) {
@@ -43,36 +43,4 @@ export async function activate(ctx) {
         'For async graphs, use await graph.ainvoke with the same callback configuration.\n')
     },
   })
-}
-
-/** @param {PluginActivationContext} ctx */
-function registerSessionCommands(ctx) {
-  if (ctx.commands.get('session ignore')) return
-  for (const command of [
-    {
-      name: 'session ignore',
-      summary: 'Stop recording this AI session on every local recorder (saved until explicitly unignored)',
-      usage: 'hyp session ignore [session-id] [--json]',
-      run: runSessionIgnore,
-    },
-    {
-      name: 'session unignore',
-      summary: 'Resume recording this AI session',
-      usage: 'hyp session unignore [session-id] [--json]',
-      run: runSessionUnignore,
-    },
-    {
-      name: 'session status',
-      summary: 'Report whether this AI session is being dropped right now (fails closed)',
-      usage: 'hyp session status [session-id] [--json]',
-      run: runSessionStatus,
-    },
-  ]) {
-    ctx.commands.register({
-      ...command,
-      plugin: PLUGIN_NAME,
-      category: 'capture-movement',
-      audience: 'everyday',
-    })
-  }
 }

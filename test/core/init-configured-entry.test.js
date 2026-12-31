@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -20,15 +21,6 @@ import { renderConfigSummary } from '../../src/core/cli/wizard/fork.js'
 /**
  * @import { HypAwareStatusReport } from '../../src/core/daemon/types.js'
  */
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
-}
 
 /**
  * Minimal synthetic status report carrying only the fields the summary

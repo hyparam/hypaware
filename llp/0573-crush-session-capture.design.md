@@ -7,6 +7,7 @@
 **Date:** 2026-11-03
 **Related:** LLP 0570, LLP 0571, LLP 0118, LLP 0119, LLP 0120, LLP 0121, LLP 0122, LLP 0123, LLP 0124, LLP 0449, LLP 0527, LLP 0359, LLP 0035, LLP 0050, LLP 0070, LLP 0130, LLP 0131, LLP 0394, LLP 0403, LLP 0549, LLP 0553, LLP 0574
 **Extended-by:** LLP 0605 (indexed project paths replace data-directory-parent attribution)
+[LLP 0656](./0656-shared-repository-discovery.rfc.md) (shared Git probes for bundled adapters)
 
 > Buildable design for a `@hypaware/crush` client adapter.
 > `@ref LLP 0570 [constrained-by]`: the goose adapter is the template; this
@@ -110,7 +111,8 @@ update trigger are observed; the other rows are source):
 | Append a message | new `messages` row | yes (insert trigger) |
 | Stream into a message | `messages` row updated in place | no |
 | Delete a message (failed summary) | `messages` row removed | yes (delete trigger) |
-| Rename, usage, cost, todos, channel | `sessions` row updated | yes |
+| Usage, cost, todos, channel | `sessions` row updated | yes |
+| Rename | `sessions` row updated | before v1.2.0 only (#3265, LLP 0556 `#updates`) |
 | Delete a session | session and its messages removed | n/a (row gone) |
 
 ## Motivating scenario

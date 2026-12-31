@@ -58,7 +58,8 @@ export async function runPurge(argv, ctx) {
   }
 
   const { hypHome, stateDir } = readObservabilityEnv(ctx.env)
-  const resolver = createUsagePolicyResolver({ localOnlyListPath: localOnlyListPath(stateDir) })
+  // @ref LLP 0655#purge [implements]: `--ignored` leaves the chats of deleted folders alone
+  const resolver = createUsagePolicyResolver({ localOnlyListPath: localOnlyListPath(stateDir), rememberedMarkers: !parsed.ignored })
   const target = buildTarget(parsed, ctx, resolver)
   let remotes
   try {

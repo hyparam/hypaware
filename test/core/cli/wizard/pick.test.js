@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../../../helpers/output.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -31,15 +32,6 @@ import { buildPluginCatalog } from '../../../../src/core/plugin_catalog.js'
 async function realCatalog() {
   const bundled = await discoverBundledPlugins()
   return buildPluginCatalog([...bundled.loaded, ...bundled.excluded])
-}
-
-function makeBuf() {
-  let value = ''
-  return {
-    /** @param {string} chunk */
-    write(chunk) { value += String(chunk); return true },
-    text() { return value },
-  }
 }
 
 /**

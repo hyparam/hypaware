@@ -85,8 +85,9 @@ and tables. The remote renders uploaded Markdown; no local render step is needed
 Publishing makes the report appear in your organization's
 [HypAware Cloud dashboard](https://app.hypaware.ai/), where your team can read it.
 On HypAware Cloud it also emails the organization's members, following the
-organization's and each member's email settings. A report kept private to the
-member who made it is never announced. See [Notifications](NOTIFICATIONS.md).
+organization's and each member's email settings. A report kept private, to the
+member who made it or to that member and the organization's admins, is never
+announced. See [Notifications](NOTIFICATIONS.md).
 
 To share the generated report with your organization, replace `REPORT_NAME`
 with the saved name printed by `hyp report save` (a path to a folder works
@@ -100,15 +101,16 @@ hyp report list --kind usage-review --limit 10 --remote team
 
 Publishing uploads the report bundle and requires a write-capable credential. Review
 the report for private content first. See the [report command reference](CLI_REFERENCE.md#generate-and-manage-reports)
-for bundles, downloads, and organization-wide deletion.
+for bundles, downloads, and [who can delete a report](CLI_REFERENCE.md#hyp-report-delete).
 
-To download a whole published report, open it in the dashboard and choose
-**Export** at the top of the report, then **Markdown ZIP**. The ZIP holds the
-report's Markdown pages and an `export.json` file with details such as the
-report's title, period, and recommendation ids. It does not include the
-recorded sessions behind the report, and links in it to the evidence behind
-the report may ask you to sign in to HypAware Cloud. Some older reports,
-published as HTML rather than Markdown, cannot be exported.
+To download a published report's Markdown pages, open it in the dashboard and
+choose **Export** at the top of the report, then **Markdown ZIP**. The ZIP holds
+those pages and an `export.json` file with details such as the report's title,
+period, and recommendation ids. It does not include the recorded sessions behind
+the report, and links in it to the evidence behind the report may ask you to
+sign in to HypAware Cloud. A new report published as HTML has no **Export**
+button. An older one does, but its ZIP holds only the Markdown pages stored with
+it, without the HTML. If it has none, it cannot be exported.
 
 To see the recommendations your organization has not acted on yet:
 

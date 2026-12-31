@@ -1,5 +1,6 @@
 // @ts-check
 
+import { makeBuf } from '../helpers/output.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,20 +19,6 @@ import { runAttach, runDetach } from '../../src/core/commands/clients.js'
  *
  * @import { CommandRunContext } from '../../hypaware-plugin-kernel-types.js'
  */
-
-/** @returns {{ write(chunk: unknown): boolean, text(): string }} */
-function makeBuf() {
-  let value = ''
-  return {
-    write(chunk) {
-      value += String(chunk)
-      return true
-    },
-    text() {
-      return value
-    },
-  }
-}
 
 /**
  * A live, bound gateway whose registry only knows the lowercase names

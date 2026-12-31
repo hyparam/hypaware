@@ -84,6 +84,42 @@ Ollama detach leaves the capture host unchanged. With its collector stopped,
 launch the CLI at the preserved direct root or construct a new SDK object with
 that root using [direct recovery](integrations/ollama.md#stop-and-resume-ollama-recording).
 
+## Cursor chats are missing
+
+HypAware reads a Cursor chat whole or not at all. When the last scheduled import
+could not read some chats, `hyp status` says how many it read whole and how many
+it did not, if it read at least one and could list all chats. When it could read
+none and at least three were refused, it says
+`none of <N> chats could be read whole, so prompts and replies are missing`,
+unless it shows another error of the Cursor source. To see the reasons:
+
+```sh
+hyp backfill cursor --dry-run
+```
+
+| Reason | What to do |
+| --- | --- |
+| `stopped, or still running in Cursor` | HypAware tries again with each scheduled import, for chats within the days that import looks back. A stopped chat may stay that way. |
+| `Cursor saved no folder for it` | HypAware cannot tell which folder the chat belongs to. For new chats, open a folder in Cursor first. |
+| `opened from a workspace file, so its folder is not known` | For new chats, open the folder itself in Cursor, not the workspace file. |
+| `saved in a form this version of HypAware does not know` | Cursor may have changed its format. Upgrade HypAware. |
+| `too large for HypAware to read` | HypAware can no longer read the chat. What it recorded before stays. |
+| `a tool call has no result` or `Cursor's saved data could not be read` | HypAware tries again with each scheduled import, for chats within the days that import looks back. A tool call without a result may stay that way. |
+
+Two more lines are not about a single chat:
+
+- `Cursor's saved chats could not be opened`: HypAware tries again with each
+  scheduled import.
+- `HypAware looks through 1,000 entries at most and stopped there, so some chats may be missing`:
+  there is no setting that changes this limit.
+
+If scheduled imports are switched off, run `hyp backfill cursor` to try again.
+
+Chats you chose not to record, chats without a turn, and chats in progress that
+changed within the last hour are not counted. Chats you had with no folder open
+in Cursor are not recorded, and not counted here either. For new chats, open a
+folder in Cursor first. With `--folder`, the import does not print these lines.
+
 ## Goose records nothing
 
 Goose capture reads Goose's session database, so `hyp status` is where its

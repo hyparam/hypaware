@@ -1,6 +1,7 @@
 // @ts-check
 
 import fs from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
 import { NOTICE_CLIENTS, parseCoreCommandArgv } from '../cli/command_args.js'
 import { parseCommandArgv, STRICT_SHORT_FLAGS } from '../cli/verb_codec.js'
 import os from 'node:os'
@@ -52,7 +53,8 @@ import {
   sameDirectory,
   scopeGoverns,
   readLocalOnlyEntries,
-  writeLocalOnlyEntries,
+  updateLocalOnlyEntries,
+  entryCounts,
 } from '../usage-policy/index.js'
 import { pluginStateDir } from './plugin.js'
 import { escapeForDisplay } from '../util/json_util.js'
@@ -63,7 +65,7 @@ import { escapeForDisplay } from '../util/json_util.js'
  * @import { ClientDescriptor, LoadedManifest, PluginCatalog } from '../../../src/core/types.js'
  * @import { classifyInactiveState } from '../../../src/core/cli/dispatch.js'
  * @import { PolicyHumanVocabulary } from '../../../src/core/commands/types.js'
- * @import { ResolveResult, UsageClass } from '../../../src/core/usage-policy/types.js'
+ * @import { LocalOnlyEntry, ResolveResult, UsageClass } from '../../../src/core/usage-policy/types.js'
  * @import { ClientEnableResult, ClientRecordingWriteResult, DetachFromDiskResult } from '../../../src/core/config/types.js'
  */
 
@@ -2476,9 +2478,35 @@ export async function runIgnore(argv, ctx) {
   // An explicit `path` overrides: write exactly where the caller pointed.
   const targetDir = repoRootDefaultTarget(base, parsed.path)
   const file = path.join(targetDir, '.hypignore')
+  // A marker at home governs every project under it, and the only sign is
+  // missing data (#3252). The resolved target is compared, not the argument,
+  // so an implicit target, `.`, an explicit home path and a home that is
+  // itself a git repository all reach the same check.
+  const homeWide = isHomeDir(targetDir, ctx.env)
+  const interactive = homeWide && isTty(ctx.stdin)
+  // @ref LLP 0652#default-no [implements]: the home-wide prompt defaults to no, an exception to LLP 0299#decision
+  if (interactive && !(await askYesNo(ctx, HOME_IGNORE_QUESTION))) {
+    getLogger('usage-policy').info('usage_policy.ignore_write', {
+      [Attr.COMPONENT]: 'cmd-ignore',
+      [Attr.OPERATION]: 'usage_policy.ignore_write',
+      status: 'cancelled',
+    })
+    // A decline is not an error: the cancel line and exit 0 follow `hyp purge`.
+    ctx.stdout.write('ignore cancelled\n')
+    return 0
+  }
   try {
-    await fs.writeFile(file, HYPIGNORE_TEMPLATE)
+    // Exclusive create: a marker that appeared after the check above (while
+    // the question waited, or from another process) is kept, never replaced.
+    await fs.writeFile(file, HYPIGNORE_TEMPLATE, { flag: 'wx' })
   } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
+      const now = createUsagePolicyResolver().resolve(base)
+      if (now.governedBy) {
+        ctx.stdout.write(`already ignored (governed by ${now.governedBy})\n`)
+        return 0
+      }
+    }
     const message = err instanceof Error ? err.message : String(err)
     ctx.stderr.write(`error: could not write ${file}: ${message}\n`)
     return 1
@@ -2486,8 +2514,10 @@ export async function runIgnore(argv, ctx) {
   getLogger('usage-policy').info('usage_policy.ignore_write', {
     [Attr.COMPONENT]: 'cmd-ignore',
     [Attr.OPERATION]: 'usage_policy.ignore_write',
-    status: 'ok',
+    status: homeWide && !interactive ? 'warned' : 'ok',
   })
+  // @ref LLP 0652#no-tty [implements]: with no terminal to answer, the write goes ahead as before and the warning is printed, never waited on
+  if (homeWide && !interactive) ctx.stderr.write(HOME_IGNORE_WARNING)
   // A running daemon holds its own usage-policy resolver, so this new file is
   // honored within the matcher's cache TTL, not instantly (matcher.js
   // CACHE_TTL_MS). Future enhancement: signal the daemon here to invalidate and
@@ -2495,6 +2525,45 @@ export async function runIgnore(argv, ctx) {
   ctx.stdout.write(`wrote ${file}\n`)
   ctx.stdout.write(`${FOLDER_PURGE_NOTE}\n`)
   return 0
+}
+
+/**
+ * The interactive prompt before a home-wide `.hypignore`: the issue's words
+ * (#3252), verbatim.
+ */
+const HOME_IGNORE_QUESTION =
+  'This will create ~/.hypignore and exclude projects under your home directory from recording and history imports. ' +
+  'To exclude just one project, run `hyp privacy ignore /path/to/project`. Continue? [y/N] '
+
+/** The warning a caller with no terminal gets after a home-wide `.hypignore` is written. */
+const HOME_IGNORE_WARNING =
+  'warning: this created ~/.hypignore, which excludes projects under your home directory from recording and history imports. ' +
+  'To undo it, run `hyp privacy unignore` from your home directory. To exclude just one project, run `hyp privacy ignore /path/to/project`.\n'
+
+/**
+ * Whether `dir` is the user's home directory, compared as real paths (and
+ * case-insensitively on Windows). No home resolves to never.
+ * @ref LLP 0300#home-resolution [implements]: env.HOME wins, os.homedir() is the fallback, '' is never a home
+ * @param {string} dir
+ * @param {Record<string, string | undefined>} env
+ * @returns {boolean}
+ */
+function isHomeDir(dir, env) {
+  /** @type {string} */
+  let home = ''
+  try {
+    home = env.HOME || os.homedir()
+  } catch {
+    home = ''
+  }
+  if (!home) return false
+  /** @param {string} p */
+  const real = (p) => {
+    let resolved = path.resolve(p)
+    try { resolved = realpathSync.native(resolved) } catch {}
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  return real(dir) === real(home)
 }
 
 /**
@@ -2565,15 +2634,20 @@ export async function runMarkMachineLocal({ targetDir, ctx, targetClass, compone
     return 0
   }
 
-  const entries = await readLocalOnlyEntries({ stateDir })
   // Upsert identity is "denotes the same directory", not "is the same string":
   // re-marking a directory through a different spelling must update its class,
   // not append a second entry that governs the same directory at a different
   // class (which would make the resolver's nearest-governs tie-break decide the
   // user's privacy for them).
+  // A remembered marker stays while its folder is there: so does the marker.
   // @ref LLP 0050#canonicalization [implements]: one stored entry per directory, whichever spelling declared it
-  const withoutTarget = entries.filter((entry) => !sameDirectory(entry.dir, resolvedTarget))
-  await writeLocalOnlyEntries({ stateDir, entries: [...withoutTarget, { dir: resolvedTarget, class: targetClass }] })
+  await updateLocalOnlyEntries({
+    stateDir,
+    change: (entries) => [
+      ...entries.filter((entry) => !entryCounts(entry) || !sameDirectory(entry.dir, resolvedTarget)),
+      { dir: resolvedTarget, class: targetClass },
+    ],
+  })
   getLogger('usage-policy').info('usage_policy.mark', {
     [Attr.COMPONENT]: component,
     [Attr.OPERATION]: 'usage_policy.mark',
@@ -2635,6 +2709,11 @@ export async function runUnignore(argv, ctx) {
     return 0
   }
   try {
+    // @ref LLP 0655#forget [implements]: what was remembered of the marker goes with it
+    await updateLocalOnlyEntries({
+      stateDir: readObservabilityEnv(ctx.env).stateDir,
+      change: (entries) => entries.filter((entry) => !entry.from || !sameDirectory(entry.dir, path.dirname(governedBy))),
+    })
     await fs.rm(governedBy, { force: true })
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -2661,12 +2740,20 @@ export async function runUnignore(argv, ctx) {
  */
 export async function runUnmarkMachineLocal({ targetDir, ctx, targetClass, component, vocabulary = INTERNAL_VOCABULARY }) {
   const stateDir = readObservabilityEnv(ctx.env).stateDir
-  const entries = await readLocalOnlyEntries({ stateDir })
-  const governing = entries.filter(
-    (entry) =>
-      (targetClass === undefined || entry.class === targetClass) &&
-      scopeGoverns(targetDir, entry.dir, { component })
-  )
+  /** @type {LocalOnlyEntry[]} */
+  let governing = []
+  await updateLocalOnlyEntries({
+    stateDir,
+    change: (entries) => {
+      governing = entries.filter(
+        (entry) =>
+          entryCounts(entry) &&
+          (targetClass === undefined || entry.class === targetClass) &&
+          scopeGoverns(targetDir, entry.dir, { component })
+      )
+      return entries.filter((entry) => !governing.includes(entry))
+    },
+  })
   if (governing.length === 0) {
     if (targetClass === undefined) {
       ctx.stdout.write(`not governed (no machine-local entry governs ${targetDir})\n`)
@@ -2677,9 +2764,6 @@ export async function runUnmarkMachineLocal({ targetDir, ctx, targetClass, compo
     return 0
   }
 
-  const governingDirs = new Set(governing.map((entry) => entry.dir))
-  const remaining = entries.filter((entry) => !governingDirs.has(entry.dir))
-  await writeLocalOnlyEntries({ stateDir, entries: remaining })
   getLogger('usage-policy').info('usage_policy.unmark', {
     [Attr.COMPONENT]: component,
     [Attr.OPERATION]: 'usage_policy.unmark',

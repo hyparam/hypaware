@@ -554,8 +554,12 @@ hyp report publish hypaware-report-2026-08-01-to-2026-08-31 --kind usage-review 
 hyp report list [--local] [--kind <kind>] [--period <period>] [--limit <n>] [--before <publishedAt>] [--org <org>] [--json] [--remote <target>]
 ```
 
-Lists the newest reports visible to the selected organization, then this
-host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
+Lists the newest reports you can open in the selected organization: the team's,
+your own personal ones, and, if you are an organization admin, any for admins.
+Other members' personal reports are never in this list. An admin who knows the
+kind, period and ID of one marked for its member and the admins can still open
+it, with [`hyp report get <kind> <period> <id>`](#hyp-report-get). After those
+come this host's saved reports (`$HYP_HOME/reports`, as `hyp report save` leaves
 them) in their own section, newest first by `report.md` mtime, at most 100
 with the rest counted. A host with nothing saved prints no section.
 `--local` prints the saved section alone, with no remote read, and takes none
@@ -574,7 +578,10 @@ saved reports (/Users/me/.hyp/reports):
 ```
 
 An empty remote list
-succeeds. A report the server recorded as incomplete ends its line with a
+succeeds. After its title, a report says who it is for, in the dashboard's
+words: `For the team`, `For admins`, `For you and your admins`, or `Only you`.
+A report with no title shows `(no title)` there. A remote that does not say
+adds nothing. A report the server recorded as incomplete ends its line with a
 notice: `incomplete:` and then `N of M slices analyzed` when the survey
 analyzed fewer slices than it found, `N days not inventoried` for days it
 could not list, and `generation cut short` when generation stopped early,
@@ -590,10 +597,12 @@ none, shows no label: a missing status does not say the recommendation is
 open. The page is the artifact path
 `hyp report get` takes. A remote that does not read the page's opening at
 publish, or a report published before it did, lists the id and page alone.
-`--json` prints the records whole, `recommendations` included.
+`--json` prints the records whole, `recommendations` included, with who a
+report is for as the remote's `readers`: `team`, `admins`, `person`, or
+`person_before`.
 
 ```text
-  2026-08-24T09:00:00.000Z	usage-review/2026-W34	REPORT_ID	48213 bytes	Usage review	incomplete: 3 of 5 slices analyzed
+  2026-08-24T09:00:00.000Z	usage-review/2026-W34	REPORT_ID	48213 bytes	Usage review	For the team	incomplete: 3 of 5 slices analyzed
       hyprec-0123456789abcdef	[applied]	recommendation-batch-the-retries	Batch the retries
           Every retry is its own call, 506 times a month. One queue fixes it.
       hyprec-fedcba9876543210	recommendation-tenant-check
@@ -624,7 +633,8 @@ prints fetches that page without spelling out how it was published.
 hyp report get usage-review 2026-W34 REPORT_ID --output ./usage-review.html
 ```
 
-Replace `REPORT_ID` with the ID from `hyp report list`.
+For a report that `hyp report list` shows, replace `REPORT_ID` with the ID it
+prints.
 
 A recommendation's page is read by id with
 [`hyp recommendation get`](#hyp-recommendation-get).
@@ -636,8 +646,21 @@ hyp report delete <kind> <period> <id> [--yes] [--org <org>] [--remote <target>]
 ```
 
 **Warning:** This operation permanently deletes the report and its artifacts
-for every member of the organization. It prompts on a
-terminal. A non-interactive call without `--yes` refuses with exit code `2`.
+for everyone who can open it. It prompts on a terminal. A non-interactive call
+without `--yes` refuses with exit code `2`.
+
+Who can delete a report depends on who it is for, in the words of
+[`hyp report list`](#hyp-report-list):
+
+- `For the team`: the member who made or published it, and organization admins.
+- `For admins`: organization admins.
+- `For you and your admins`: the member it is for. An organization admin can
+  delete it only after that member was removed from the organization and has not
+  been added back or signed in again since. If an invite to the organization, or
+  a domain it claimed, still covers the email address they last signed in with,
+  an admin cannot delete it. Nor can an admin if the member was removed before
+  the server began to record removals.
+- `Only you`: the member it is for, and nobody else in the organization.
 
 ```sh
 hyp report delete usage-review 2026-W34 REPORT_ID
@@ -957,9 +980,7 @@ later sets and HypAware's plugin sets on 1.x).
 From a separate terminal only a Codex chat resolves, through the one recent
 Codex session started in that folder. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
-and daemon restarts until you unignore it. The Cursor recorder is the
-exception: it advertises the control route but still holds its set in memory,
-so a restart clears Cursor's exclusions. A fork has a new session ID. A Claude
+and daemon restarts until you unignore it. A fork has a new session ID. A Claude
 fork of an ignored session is ignored automatically (see below); a Codex fork
 needs its own ignore. Supported routes include the gateway, Claude telemetry,
 OpenCode, Pi, Droid, and Cursor. Droid requires an explicitly verified native
@@ -1386,7 +1407,10 @@ hyp backfill [provider...] [--since <iso>] [--until <iso>] [--folder <path>] [--
 Scans selected providers, materializes records into live datasets, appends
 rows, and flushes the cache. Provider failures don't stop sibling providers.
 `--folder <path>` limits the import to sessions recorded in that folder or
-beneath it.
+beneath it. A Claude chat that changed its folder counts when a message that is
+still to be imported is in it, and is taken whole, each message by its own folder.
+Of a Codex chat it takes the parts with a message in that folder, and the other
+messages of those parts, each by its own folder.
 `--dry-run` runs the same full scan and projection and writes no row, so it
 reports what an import would take at nearly the cost of one: only
 materialization, the row write, and the cache flush are skipped.
@@ -1699,7 +1723,7 @@ hyp privacy set <path> sync|local-only|ignore
 Upserts an exact host-local path marking. It doesn't write a dotfile or
 delete rows. An `ignore` marking prints a line naming
 `hyp purge --ignored`, which deletes what was already recorded in
-every ignored folder.
+ignored folders, with [one exception](#hyp-purge) for deleted folders.
 
 ```sh
 hyp privacy set ./private-research local-only
@@ -1725,8 +1749,10 @@ hyp privacy list [--json]
 ```
 
 Lists host-local path and client policy plus the new-folder prompt
-preference. It can't globally enumerate `.hypignore` files; use
-`hyp privacy show PATH` for a specific path.
+preference. It also lists deleted folders that keep the class of their
+`.hypignore`, such as a clone or worktree you never marked yourself. It can't
+globally enumerate `.hypignore` files; use `hyp privacy show PATH` for a
+specific path.
 
 ```sh
 hyp privacy list --json
@@ -1741,10 +1767,20 @@ hyp privacy ignore [path]
 Writes a shareable `.hypignore` file in an existing directory at the explicit
 path. With no path, uses
 the repository root, or the current directory when outside a repository.
+
+The `.hypignore` this command writes at home stops recording and history
+imports for projects it governs. A closer `.hypignore` takes precedence. Check
+a project with `hyp privacy show <path>`.
+
+Before creating the file at home, even through a symlink, the command asks
+`[y/N]` if standard input is a terminal. Only `y` or `yes` confirms. With piped
+or redirected input it writes without asking and warns on standard error. To
+undo that write, run `hyp privacy unignore` from your home directory.
+
 Use `hyp privacy set <path> sync|local-only|ignore` for host-local markings
 and `hyp privacy show [path]` to report without writing. The receipt names
 `hyp purge --ignored` to delete what was already recorded in ignored
-folders.
+folders, with [one exception](#hyp-purge) for deleted folders.
 
 ```sh
 hyp privacy ignore ./customer-data
@@ -1833,6 +1869,10 @@ failed or that the files remain.
 
 The `<path>`, `--ignored`, and `--all` targets purge locally only. They never
 contact a sink or HypAware Cloud and can't retract exported copies.
+
+`--ignored` leaves the chats of a deleted folder whose `.hypignore` said
+`ignore`, unless another marking covers them. To delete those too, run
+`hyp purge <path>` with the folder's path.
 
 ```sh
 hyp purge --session SESSION_ID
@@ -2366,7 +2406,7 @@ agent or CI job that queries and publishes as you. It holds two permissions
 until it expires or you revoke it: `read` (Query organization)
 reads your organization's recorded history, and `report-publish` (Publish and
 manage reports) publishes reports and recommendations, changes a
-recommendation's status, and deletes any report in your organization.
+recommendation's status, and deletes reports.
 `--label` names it, and `--expires-days` sets its lifetime; without it, the
 server's default applies. As with the CI token, only the token goes to
 standard output, and HypAware keeps no copy. At your own computer you don't
