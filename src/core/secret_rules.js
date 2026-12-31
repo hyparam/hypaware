@@ -57,16 +57,23 @@ const PATTERNS = [
 const ASSIGNMENT = /(\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])(?:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])session[_-]?token(?:\\?["'])?\s*[=:]\s*b?\\?["'])[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
 // The same names with a prefix that `\b` cannot start after (`ACME_PASSWORD=`,
 // `acmePassword=`, `PGPASSWORD=`). The prefix is only looked at, never matched:
-// a pattern that read it would try every start in a long run. Two values are
-// left out:
+// a pattern that read it would try every start in a long run. The value stands
+// on the line of its name: after an empty value (`DB_PASSWORD=`) the next line
+// is another setting, and masking its name would leave its value. Two values on
+// the line are left out:
 // - an unquoted one that is only a word of code (`resetPassword = async () =>`,
 //   `dbPassword: string`). A call is not: `hunter(2)` can be a password.
-// - the next name after an empty value (`DB_PASSWORD=`, and `ACME_API_KEY=` on
-//   the line below), which would hide that name and leave its value.
+// - the next name after an empty value (`DB_PASSWORD= ACME_API_KEY="..."`). A
+//   quoted name needs both quotes: `"aPassword=="` can be a password.
 const NAMES = String.raw`(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)`
-const CODE_WORD = String.raw`(?:async|await|boolean|false|function|none|null|number|string|true|undefined)(?:[\s,;}]|$)`
-const NEXT_NAME = String.raw`(?<=\s)[\w.-]*(?:${NAMES}|session[_-]?token)(?:\\?["'])?\s*[=:]`
-const PREFIXED_ASSIGNMENT = new RegExp(String.raw`(?<=\w)(${NAMES}(?:\\?["'])?\s*[=:]\s*(?!${CODE_WORD}|${NEXT_NAME})(?:\\?["'])?|session[_-]?token(?:\\?["'])?\s*[=:]\s*b?\\?["'])[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*`, 'gi')
+const BLANKS = String.raw`[^\S\r\n]*`
+const CODE_WORD = String.raw`(?:async|await|boolean|false|function|none|null|number|string|true|undefined)(?:[\s,;}]|\\[nr]|$)`
+const ANY_NAME = String.raw`[\w.-]*(?:${NAMES}|session[_-]?token)`
+const NEXT_NAME = String.raw`(?<=\s)(?:${ANY_NAME}|\\?["']${ANY_NAME}\\?["'])${BLANKS}[=:]`
+const PREFIXED_NAME = new RegExp(String.raw`(?<=\w)(?:${NAMES}(?:\\?["'])?${BLANKS}[=:]${BLANKS}(?!${CODE_WORD}|${NEXT_NAME})(?:\\?["'])?|session[_-]?token(?:\\?["'])?${BLANKS}[=:]${BLANKS}(?!${NEXT_NAME})b?\\?["'])`, 'gi')
+// Where its value ends. In escaped text a line break is written `\n` or `\r`.
+const VALUE_END = /[\s"'<>;,}{]|\\[nr]/g
+const MIN_VALUE = 4
 // An AWS session token in a presigned URL's query or a request header. In a
 // URL the value ends at the next `&`, so the rest of the URL is kept.
 const AMZ_SECURITY_TOKEN = /((?<![A-Za-z0-9])x[_-]?amz[_-]?security[_-]?token(?:\\?["'])?\s*[=:]\s*b?(?:\\?["'])?)[^\s"'<>;,}{&]{4}[^\s"'<>;,}{&]*/gi
@@ -333,7 +340,32 @@ export function redactSecretText(text) {
   result = maskRandomTokens(result)
   // Last, over what the other rules left: it can only add a mask, never take
   // the text another rule would have matched.
-  return result.replace(PREFIXED_ASSIGNMENT, maskValue)
+  return maskPrefixed(result)
+}
+
+/**
+ * Masks the value after each PREFIXED_NAME. Its end is searched apart: a
+ * pattern that looked for a written line break at each character would save a
+ * backtrack entry for each (issue #2991). The search goes on where the value
+ * ends, so the cost is linear in the text.
+ * @param {string} text
+ */
+function maskPrefixed(text) {
+  /** @type {string[] | undefined} */
+  let parts
+  let copied = 0
+  PREFIXED_NAME.lastIndex = 0
+  while (PREFIXED_NAME.test(text)) {
+    const start = PREFIXED_NAME.lastIndex
+    VALUE_END.lastIndex = start
+    const end = VALUE_END.exec(text)?.index ?? text.length
+    PREFIXED_NAME.lastIndex = end
+    if (end - start < MIN_VALUE) continue
+    ;(parts ??= []).push(text.slice(copied, start), SECRET_MASK)
+    // The backslash of an escaped quote is kept, as in maskValue.
+    copied = text.charCodeAt(end - 1) === 92 ? end - 1 : end
+  }
+  return parts ? parts.join('') + text.slice(copied) : text
 }
 
 /**

@@ -565,9 +565,10 @@ another rule here matches it. The quoted-key and HTTP Basic rules need
 HypAware 1.59.0 or later. They also run when content is recorded, where they
 can mask text that only looks like a credential, such as
 `"apiKey": process.env.API_KEY` or "Visual Basic ApplicationsForOffice", and
-what they mask there cannot be restored. After a name with a prefix, a value that
-is only a word of code, such as `true`, `null` or `string`, is kept. The
-built-ins also mask file-tool
+what they mask there cannot be restored. After a name whose prefix ends in a
+letter, a digit or `_`, such as `ACME_PASSWORD` or `acmePassword`, the value has
+to stand on the same line, and an unquoted value that is only a word of code,
+such as `true`, `null` or `string`, is kept. The built-ins also mask file-tool
 payloads for `.env` variants, private-key files, common credential stores and
 shell configuration/history, and the content that Cursor's file-read hook reports
 for such a file. Template files such as `.env.example` do not

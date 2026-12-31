@@ -272,13 +272,36 @@ test('an unquoted word of code is no value of a prefixed name, anything more is'
   }
 })
 
-test('an empty value does not take the next name for itself', () => {
+test('an empty value takes nothing from the next line, nor the next name on its own', () => {
+  // The last three are line breaks as escaped text writes them.
+  for (const end of ['\n', '\r\n', '\n\n  ', '\r\n\t', '\\n', '\\r\\n', '\\\\n']) {
+    for (const [text, expected] of [
+      ['DB_PASSWORD=@PORT=3000', 'DB_PASSWORD=@PORT=3000'],
+      ['DB_PASSWORD=made-up-1234@PORT=3000', `DB_PASSWORD=${MASK}@PORT=3000`],
+      ['DB_PASSWORD=@ACME_API_KEY="made-up-1234"', `DB_PASSWORD=@ACME_API_KEY="${MASK}"`],
+      ['adminPassword:@dbPassword: made-up-1234', `adminPassword:@dbPassword: ${MASK}`],
+      ['adminPassword:@"dbPassword": "made-up-1234"', `adminPassword:@"dbPassword": "${MASK}"`],
+      ["adminPassword: @'dbPassword': 'made-up-1234'", `adminPassword: @'dbPassword': '${MASK}'`],
+      ['db_password =@service.api-key = made-up-1234', `db_password =@service.api-key = ${MASK}`],
+      ['acmeSessionToken:@"dbPassword": "made-up-1234"', `acmeSessionToken:@"dbPassword": "${MASK}"`],
+    ]) assert.equal(redactSecretText(text.replace('@', end)), expected.replace('@', end))
+  }
   for (const [text, expected] of [
-    ['DB_PASSWORD=\nACME_API_KEY="made-up-1234"', `DB_PASSWORD=\nACME_API_KEY="${MASK}"`],
-    ['DB_PASSWORD=\nPORT=3000', `DB_PASSWORD=\n${MASK}`],
-    ['adminPassword:\n  dbPassword: made-up-1234', `adminPassword:\n  dbPassword: ${MASK}`],
-    ['db_password =\nservice.api-key = made-up-1234\n', `db_password =\nservice.api-key = ${MASK}\n`],
+    ['DB_PASSWORD= ACME_API_KEY="made-up-1234"', `DB_PASSWORD= ACME_API_KEY="${MASK}"`],
+    ["DB_PASSWORD=\tdbPassword='made-up-1234'", `DB_PASSWORD=\tdbPassword='${MASK}'`],
     ['ACME_PASSWORD= ACME_SESSION_TOKEN="made-up-1234"', `ACME_PASSWORD= ACME_SESSION_TOKEN="${MASK}"`],
+    ['adminPassword: "dbPassword": "made-up-1234"', `adminPassword: "dbPassword": "${MASK}"`],
+    ["adminPassword: 'dbPassword' : 'made-up-1234'", `adminPassword: 'dbPassword' : '${MASK}'`],
+    ['adminPassword: \\"dbPassword\\": \\"made-up-1234\\"', `adminPassword: \\"dbPassword\\": \\"${MASK}\\"`],
+    ['acmeSessionToken: "dbPassword": "made-up-1234"', `acmeSessionToken: "dbPassword": "${MASK}"`],
+    // Without the second quote before the sign it is a value.
+    ['dbPassword: "aPassword=="', `dbPassword: "${MASK}"`],
+    ["dbPassword: 'aPassword:1'", `dbPassword: '${MASK}'`],
+    // Escaped text: each line for itself, and a value ends at the break.
+    ['DB_PASSWORD=made-up-1234\\nACME_API_KEY=\\"made-up-5678\\"', `DB_PASSWORD=${MASK}\\nACME_API_KEY=\\"${MASK}\\"`],
+    ['dbPassword: string\\n  acmeApiKey: string\\r\\n', 'dbPassword: string\\n  acmeApiKey: string\\r\\n'],
+    ['ACME_PASSWORD=made\\up\\1234 rest', `ACME_PASSWORD=${MASK} rest`],
+    ['ACME_PASSWORD=made-up\\nine', `ACME_PASSWORD=${MASK}\\nine`],
   ]) assert.equal(redactSecretText(text), expected)
 })
 
@@ -298,7 +321,8 @@ test('a prefixed name takes nothing from what the other rules mask', () => {
 })
 
 test('a long run of prefix-like characters is read in linear time', () => {
-  for (const unit of ['A', 'ACME_', 'acme_password', 'secret_', 'API_KEY ', 'password  =', 'password: true ', 'password=' + ' '.repeat(5000), 'ACME_PASSWORD= ', 'ACME_PASSWORD=\n' + 'a'.repeat(5000) + '_password=']) {
+  for (const unit of ['A', 'ACME_', 'acme_password', 'secret_', 'API_KEY ', 'password  =', 'password: true ', 'password=' + ' '.repeat(5000), 'ACME_PASSWORD= ', 'ACME_PASSWORD= ' + 'a'.repeat(5000) + '_password=',
+    'ACME_PASSWORD=made-up\\n', 'ACME_PASSWORD=\\n', 'ACME_PASSWORD= "']) {
     const text = unit.repeat(2_000_000 / unit.length)
     const started = performance.now()
     redactSecretText(text)
