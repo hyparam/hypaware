@@ -4,8 +4,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { DEFAULT_RETENTION_DAYS } from './maintenance_defaults.js'
-import { parquetReadObjects } from 'hyparquet'
-import { concat } from 'hyparquet/src/utils.js'
 import {
   fileCatalog,
   icebergDelete,
@@ -22,7 +20,7 @@ import { discardCacheCleanup } from './purge-cleanup.js'
 import { pendingSpoolMtimeSync } from './spool.js'
 import { reportPlantedSweepPath } from './sweep_guard.js'
 import { createLocalIcebergIO, tableUrlForDir } from './iceberg/resolver.js'
-import { physicalProjection, readRowsFromTable, scanRowsFromTable, tableExists } from './iceberg/store.js'
+import { scanFileForMatchingRows, scanRowsFromTable, tableExists } from './iceberg/store.js'
 
 /**
  * @import { DatasetRegistration } from '../../../hypaware-plugin-kernel-types.js'
@@ -223,13 +221,13 @@ export function createRetentionEnforcer({ cacheRoot, config, getDataset }) {
           )
           if (positions.length === 0) continue
           candidateFileCount++
-          concat(pendingDeletes, positions.map(pos => ({ file_path: filePath, pos })))
-
-          while (pendingDeletes.length >= DELETE_BATCH_SIZE) {
-            const batch = pendingDeletes.splice(0, DELETE_BATCH_SIZE)
-            await commitDeleteBatch(catalog, url, batch, part.dataset, source, cutoffDate)
-            totalDeleted += batch.length
+          for (const pos of positions) {
+            pendingDeletes.push({ file_path: filePath, pos })
+            if (pendingDeletes.length < DELETE_BATCH_SIZE) continue
+            await commitDeleteBatch(catalog, url, pendingDeletes, part.dataset, source, cutoffDate)
+            totalDeleted += pendingDeletes.length
             batchCount++
+            pendingDeletes = []
           }
         }
 
@@ -253,15 +251,7 @@ export function createRetentionEnforcer({ cacheRoot, config, getDataset }) {
           }
           // Count actual visible rows to avoid drift from re-scanning
           // positions that were already deleted in prior retention passes.
-          try {
-            let count = 0
-            for await (const _ of scanRowsFromTable(tableDir)) {
-              count++
-            }
-            newRowCount = count
-          } catch {
-            // Fall back to decrement if scan fails
-          }
+          newRowCount = await countRows(tableDir, newRowCount)
         }
 
         counter.add(totalDeleted, {
@@ -518,26 +508,19 @@ export function createRetentionEnforcer({ cacheRoot, config, getDataset }) {
 async function scanFileForExpiredRows(filePath, cutoffMs, resolver, timestampColumns, deletedPositions) {
   /** @type {number[]} */
   const positions = []
+  // Share purge's row-group reader, including absolute positions and
+  // per-file schema narrowing. Stage only positions until the file succeeds
+  // so a corrupt last group still skips the entire file.
+  const expired = (/** @type {Record<string, unknown>} */ row) => {
+    const ts = extractTimestampMs(row, timestampColumns)
+    return ts !== null && ts < cutoffMs
+  }
   try {
-    const file = await Promise.resolve(resolver.reader(filePath))
-    // `timestampColumns` is a candidate list (`extractTimestampMs` takes the
-    // first one the row carries) already narrowed to the TABLE schema, so a
-    // file written before one of them was added still has to be narrowed
-    // again: since hyparquet 1.29 an absent projected name throws, and the
-    // catch below would read that as an unreadable file and silently stop
-    // expiring its rows.
-    const rows = /** @type {Record<string, unknown>[]} */ (
-      await parquetReadObjects({ file, ...await physicalProjection(file, timestampColumns) })
-    )
-    for (let i = 0; i < rows.length; i++) {
-      if (deletedPositions?.has(BigInt(i))) continue
-      const ts = extractTimestampMs(rows[i], timestampColumns)
-      if (ts !== null && ts < cutoffMs) {
-        positions.push(i)
-      }
+    for await (const pos of scanFileForMatchingRows(filePath, resolver, expired, timestampColumns, deletedPositions)) {
+      positions.push(pos)
     }
   } catch {
-    // unreadable file: skip rather than block retention
+    return []
   }
   return positions
 }
@@ -684,14 +667,18 @@ function partitionMtime(dir) {
 }
 
 /**
+ * Count visible rows without decoding payloads. The scan pads a missing
+ * internal column on legacy files and still applies position deletes.
  * @param {string} tableDir
+ * @param {number} [fallback]
  * @returns {Promise<number>}
  */
-async function countRows(tableDir) {
+async function countRows(tableDir, fallback = 0) {
   try {
-    const rows = await readRowsFromTable(tableDir)
-    return rows.length
+    let count = 0
+    for await (const _ of scanRowsFromTable(tableDir, ['_hyp_cache_row_id'])) count++
+    return count
   } catch {
-    return 0
+    return fallback
   }
 }

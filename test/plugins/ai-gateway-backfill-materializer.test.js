@@ -490,3 +490,25 @@ test('backfill dedupe: a storage stub without readSpooledRows still dedupes agai
   assert.equal(rows.length, 1)
   assert.equal(rows[0].message_id, 'm2')
 })
+
+test('committed parts skip payload expansion but still link later messages and tool results', async () => {
+  const storage = dedupeStorage([{ part_id: 'call-native' }, { message_id: 'm2', part_index: 0 }])
+  const ctx = matCtx(storage, 'partial', {})
+  const projection = {
+    ...nativeProjection(),
+    messages: [
+      { role: 'assistant', message_id: 'm1', content: [
+        { type: 'tool_use', id: 't', name: 'read', part_id: 'call-native', get input() { throw Error('expanded stored call') } },
+      ] },
+      { role: 'user', message_id: 'm2', content: [
+        { type: 'text', get text() { throw Error('expanded stored text') } },
+        { type: 'tool_result', tool_use_id: 't', content: 'done' },
+      ] },
+    ],
+  }
+  const rows = await aiGatewayBackfillMaterializer().materialize(item(projection), ctx)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].part_id, 'm2#1')
+  assert.equal(rows[0].tool_name, 'read')
+  assert.deepEqual(rows[0].previous_message_id, ['m1'])
+})

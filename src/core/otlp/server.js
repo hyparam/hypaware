@@ -466,6 +466,11 @@ function readDecodedBody(req, decoder) {
     function settle(result) {
       stream.off('data', onData)
       stream.off('end', onEnd)
+      req.off('close', onClose)
+      // The error listener can outlive this read. Detach the closure
+      // retaining both the chunks and the resolved promise's joined body.
+      stream.off('error', onError)
+      stream.on('error', ignoreLateBodyError)
       resolve(result)
     }
     /** @param {Buffer} chunk */
@@ -483,22 +488,26 @@ function readDecodedBody(req, decoder) {
       chunks.push(chunk)
     }
     function onEnd() {
-      settle({ status: 'ok', body: Buffer.concat(chunks, size) })
+      settle({ status: 'ok', body: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size) })
     }
-    // Kept for the stream's life: a decoder destroyed above must not throw an
-    // unhandled error into the daemon if anything is still in flight.
-    stream.on('error', (err) => {
+    /** @param {Error} err */
+    function onError(err) {
       settle({ status: 'error', message: err instanceof Error ? err.message : String(err) })
-    })
+    }
     // A sender that hangs up mid-upload ends neither the request nor a decoder
     // piped from it, which the iterator this replaced reported as an error.
-    req.once('close', () => {
+    function onClose() {
       if (!req.complete) settle({ status: 'error', message: 'request closed before its body ended' })
-    })
+    }
+    stream.on('error', onError)
+    req.once('close', onClose)
     stream.on('data', onData)
     stream.on('end', onEnd)
   })
 }
+
+// A destroyed decoder may still emit an error after the caller has a result.
+function ignoreLateBodyError() {}
 
 /**
  * @param {http.ServerResponse} res

@@ -109,7 +109,9 @@ export const AI_GATEWAY_MESSAGE_COLUMNS = Object.freeze([
   { name: 'date', type: 'STRING', nullable: false },
 ])
 
-const SCHEMA_COLUMN_NAMES = new Set(AI_GATEWAY_MESSAGE_COLUMNS.map((column) => column.name))
+// Adding 60 properties one at a time puts every row into dictionary mode
+// on V8. Clone the same schema shape and fill its existing slots instead.
+const EMPTY_ROW = Object.fromEntries(AI_GATEWAY_MESSAGE_COLUMNS.map(({ name }) => [name, undefined]))
 
 /**
  * Build the exchange-projector dispatcher. The dispatcher is owned by
@@ -172,7 +174,7 @@ export function createAiGatewayMessageProjector(opts) {
   // and dedup span the whole session, matching pre-extraction behavior.
   const state = createAiGatewayConversationState()
 
-  // In-flight (or settled) committed-row seed promise per session_id.
+  // In-flight committed-row seed promise per session_id, null once seeded.
   // A live listener is rebuilt fresh on every daemon start/reload
   // (source.js launchListener), so without seeding the seen-set starts
   // empty and a replay of already-committed history re-emits
@@ -181,7 +183,7 @@ export function createAiGatewayMessageProjector(opts) {
   // session must await the same scan before projecting, or the second
   // races past a still-empty seen-set and re-emits the rows this guards
   // against.
-  /** @type {Map<string, Promise<void>>} */
+  /** @type {Map<string, Promise<void> | null>} */
   const seedPromises = new Map()
 
   // Which session_ids have committed rows at all. Directory partitioning
@@ -313,16 +315,16 @@ export function createAiGatewayMessageProjector(opts) {
  *
  * @param {string} sessionId
  * @param {ReturnType<typeof createAiGatewayConversationState>} state
- * @param {Map<string, Promise<void>>} seedPromises
+ * @param {Map<string, Promise<void> | null>} seedPromises
  * @param {ExtendedQueryStorageService | QueryStorageService | undefined} storage
  * @param {{ warn?: (m: string, f?: Record<string, unknown>) => void } | undefined} log
  * @param {ReturnType<typeof createCommittedSessionIndex>} [sessionIndex]
- * @returns {Promise<void>}
+ * @returns {Promise<void> | null}
  */
 function seedSeenMessagesForSession(sessionId, state, seedPromises, storage, log, sessionIndex) {
   if (!sessionId) return Promise.resolve()
   let pending = seedPromises.get(sessionId)
-  if (!pending) {
+  if (pending === undefined) {
     // This body runs to here synchronously (no prior await), so the map is
     // populated before any concurrent caller can observe a missing entry.
     //
@@ -332,7 +334,7 @@ function seedSeenMessagesForSession(sessionId, state, seedPromises, storage, log
     // duplicate the seed exists to prevent (which settlement/compaction
     // still collapse), while a rejection costs a real row.
     //
-    // Nothing ever REWRITES a memo entry, so absorbing the rejection alone
+    // Treating a rejection as a completed seed
     // would cache "could not seed" as this session's verdict for the
     // listener's lifetime. That is right for a scan that RAN and came back
     // empty-handed, and wrong for one that broke: every later exchange
@@ -345,7 +347,11 @@ function seedSeenMessagesForSession(sessionId, state, seedPromises, storage, log
     // quiet while every row for it was dropped.
     // @ref LLP 0204#fix [constrained-by]: the per-session seed exists to
     //   save a scan, so nothing in it may end an exchange or outlive itself
-    pending = seedSessionIfCommitted(sessionId, state, storage, log, sessionIndex).catch((err) => {
+    pending = seedSessionIfCommitted(sessionId, state, storage, log, sessionIndex).then(() => {
+      // A settled promise can retain AsyncLocalStorage from the request
+      // that first touched the session. Only the completion bit is needed.
+      seedPromises.set(sessionId, null)
+    }, (err) => {
       log?.warn?.('aigw.seed_seen_messages_failed', {
         session_id: sessionId,
         error_kind: 'seed_rejected',
@@ -707,7 +713,7 @@ function threadMessageIds(state, threadScope, agentId) {
   const key = agentId ? `${threadScope}\u0000${agentId}` : threadScope
   let chain = state.messageIdsByConversation.get(key)
   if (!chain) {
-    chain = { seen: new Set(), last: undefined, replayLinks: new Map() }
+    chain = { last: undefined }
     state.messageIdsByConversation.set(key, chain)
   }
   return chain
@@ -748,6 +754,8 @@ function threadMessageIds(state, threadScope, agentId) {
  *   tsStart?: string,
  *   state?: ReturnType<typeof createAiGatewayConversationState>,
  *   journal?: (() => void)[],
+ *   skipPart?: (key: string) => boolean,
+ *   fallbackIds?: Map<AiGatewayProjectedMessage, string>,
  * }} [opts]
  * @returns {Record<string, unknown>[]}
  */
@@ -778,12 +786,6 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
     )
   }
   const conversationStarted = state.conversationStartedAt.get(threadScope) ?? tsStart
-
-  let conversationLookup = state.toolCallLookupByConversation.get(threadScope)
-  if (!conversationLookup) {
-    conversationLookup = new Map()
-    state.toolCallLookupByConversation.set(threadScope, conversationLookup)
-  }
 
   /** @type {Record<string, unknown>[]} */
   const rows = []
@@ -817,6 +819,7 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
       role,
       content,
       lastMessageId: chain.last,
+      fallbackId: opts.fallbackIds?.get(message),
     })
 
     // A message a rollback un-marked but could NOT unchain (a later
@@ -826,7 +829,7 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
     // whatever tail has since been chained on. Issue #879. Only the
     // gateway-derived link is restored, because a projector-supplied
     // `previous_message_id` already replays identically.
-    const buriedLink = chain.replayLinks.get(identity.messageId)
+    const buriedLink = chain.replayLinks?.get(identity.messageId)
     if (buriedLink && !Array.isArray(message.previous_message_id)) {
       identity.previousMessageId = buriedLink
     }
@@ -847,7 +850,9 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
       tsStart,
       projection,
       identity,
-      conversationLookup,
+      toolLookups: state.toolCallLookupByConversation,
+      threadScope,
+      skipPart: opts.skipPart,
       metadataOnly,
     })
 
@@ -914,16 +919,18 @@ export function aiGatewayRowsFromProjectedExchange(projection, opts = {}) {
  * @returns {void}
  */
 function chainMessageId(chain, messageId, previousMessageId, journal) {
-  if (chain.seen.has(messageId)) return
   const previousLast = chain.last
-  chain.seen.add(messageId)
+  if (previousLast === messageId || chain.seen?.has(messageId)) return
+  if (previousLast !== undefined && !chain.seen) chain.seen = new Set([previousLast])
+  chain.seen?.add(messageId)
   chain.last = messageId
   journal?.push(() => {
     if (chain.last !== messageId) {
+      chain.replayLinks ??= new Map()
       chain.replayLinks.set(messageId, previousMessageId)
       return
     }
-    chain.seen.delete(messageId)
+    chain.seen?.delete(messageId)
     chain.last = previousLast
   })
 }
@@ -1055,6 +1062,7 @@ function isValidProjection(value) {
  *   role: string,
  *   content: Array<Record<string, unknown>>,
  *   lastMessageId: string | undefined,
+ *   fallbackId?: string,
  * }} ctx
  */
 // @ref LLP 0026#consequences [implements]: store only the immediate
@@ -1084,10 +1092,48 @@ function resolveIdentity(ctx) {
     }
   }
   return {
-    messageId: computeMessageId(ctx.threadScope, ctx.role, ctx.content, ctx.agentId),
+    messageId: ctx.fallbackId ?? computeMessageId(ctx.threadScope, ctx.role, ctx.content, ctx.agentId),
     previousMessageId,
     fromFallback: true,
   }
+}
+
+/**
+ * @param {Record<string, unknown>} block
+ * @param {string} messageId
+ * @param {number} index
+ */
+function projectedPartId(block, messageId, index) {
+  // @ref LLP 0306#recovery-lane [implements]: native ids win in both the lookup and the write
+  return stringValue(block.part_id) ?? `${messageId}#${index}`
+}
+
+/**
+ * @ref LLP 0651#incoming [implements]: only identity is needed before the committed scan
+ * @param {AiGatewayProjectedExchange} projection
+ */
+export function projectedPartIds(projection) {
+  /** @type {Set<string>} */
+  const keys = new Set()
+  // Reuse the content hash only for this exact batch. A preview never
+  // supplies the authoritative reader's fallback identities.
+  /** @type {Map<AiGatewayProjectedMessage, string> | undefined} */
+  let fallbackIds
+  const scope = stringValue(projection.conversation_id) ?? projection.session_id
+  for (const message of projection.messages) {
+    const role = stringValue(message.role)
+    if (!role) continue
+    const content = normalizeContent(message.content)
+    if (!content.length) continue
+    let id = stringValue(message.message_id)
+    if (!id) {
+      id = computeMessageId(scope, role, content, stringValue(message.agent_id) ?? stringValue(projection.agent_id))
+      fallbackIds ??= new Map()
+      fallbackIds.set(message, id)
+    }
+    for (let i = 0; i < content.length; i++) keys.add(projectedPartId(content[i], id, i))
+  }
+  return { keys, fallbackIds }
 }
 
 /**
@@ -1109,8 +1155,10 @@ function resolveIdentity(ctx) {
  *   tsStart: string,
  *   projection: AiGatewayProjectedExchange,
  *   identity: { messageId: string, previousMessageId: string[], fromFallback: boolean },
- *   conversationLookup: Map<string, { tool_name?: string }>,
+ *   toolLookups: Map<string, Map<string, { tool_name?: string }>>,
+ *   threadScope: string,
  *   metadataOnly: boolean,
+ *   skipPart?: (key: string) => boolean,
  * }} ctx
  * @returns {Record<string, unknown>[]}
  */
@@ -1193,17 +1241,29 @@ function expandMessageParts(ctx) {
     compact_metadata: ctx.message.compact_metadata,
   }
 
-  return ctx.content.map((block, partIndex) => {
+  /** @type {Record<string, unknown>[]} */
+  const parts = []
+  for (let partIndex = 0; partIndex < ctx.content.length; partIndex++) {
+    const block = ctx.content[partIndex]
     const isLast = partIndex === ctx.content.length - 1
     const blockType = typeof block?.type === 'string' ? block.type : undefined
     const partType = mapPartType(blockType)
     const toolCallId = extractToolCallId(block)
-    const toolName = extractToolName(block, toolCallId, ctx.conversationLookup)
-    const row = {
+    let lookup = toolCallId ? ctx.toolLookups.get(ctx.threadScope) : undefined
+    const toolName = extractToolName(block, toolCallId, lookup)
+    // A stored tool call still names a fresh result, even across batches.
+    if (partType === 'tool_call' && toolCallId && toolName) {
+      if (!lookup) {
+        lookup = new Map()
+        ctx.toolLookups.set(ctx.threadScope, lookup)
+      }
+      lookup.set(toolCallId, { tool_name: toolName })
+    }
+    const partId = projectedPartId(block, ctx.identity.messageId, partIndex)
+    if (ctx.skipPart?.(partId)) continue
+    parts.push({
       ...base,
-      // @ref LLP 0306#recovery-lane [implements]: an adapter-supplied native
-      //   part id is the canonical dedupe identity across live and replay
-      part_id: stringValue(block.part_id) ?? `${ctx.identity.messageId}#${partIndex}`,
+      part_id: partId,
       part_index: partIndex,
       // @ref LLP 0642#others [implements]: a part the adapter marks itself overrides its message, for a client that flags harness text part by part
       ...(typeof block.is_user_input === 'boolean' ? { is_user_input: block.is_user_input } : {}),
@@ -1229,16 +1289,9 @@ function expandMessageParts(ctx) {
       raw_frame: isPlainObject(block.raw_frame)
         ? block.raw_frame
         : isPlainObject(ctx.message.raw_frame) ? ctx.message.raw_frame : undefined,
-    }
-    if (
-      partType === 'tool_call' &&
-      typeof toolCallId === 'string' &&
-      typeof toolName === 'string'
-    ) {
-      ctx.conversationLookup.set(toolCallId, { tool_name: toolName })
-    }
-    return row
-  })
+    })
+  }
+  return parts
 }
 
 /**
@@ -1568,10 +1621,8 @@ function mergeJsonObjects(a, b) {
 /** @param {Record<string, unknown>} row */
 function stripToSchema(row) {
   /** @type {Record<string, unknown>} */
-  const out = {}
-  for (const column of AI_GATEWAY_MESSAGE_COLUMNS) {
-    if (SCHEMA_COLUMN_NAMES.has(column.name)) out[column.name] = row[column.name]
-  }
+  const out = { ...EMPTY_ROW }
+  for (const { name } of AI_GATEWAY_MESSAGE_COLUMNS) out[name] = row[name]
   return out
 }
 

@@ -331,3 +331,19 @@ test('graph compact CLI surfaces skipped partitions on stderr and exits nonzero 
 
   await fs.rm(cacheRoot, { recursive: true, force: true })
 })
+
+test('graph compaction finds repeats within one partition and in every later partition', async t => {
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-graph-many-'))
+  t.after(() => fs.rm(cacheRoot, { recursive: true, force: true }))
+  const storage = /** @type {any} */ ({ cacheRoot })
+  for (const name of ['a', 'b', 'c']) {
+    const rows = [nodeRow({ node_id: 'shared', props: { [name]: 1 } }), nodeRow({ node_id: name })]
+    if (name === 'b') rows.push(nodeRow({ node_id: name }))
+    await appendRowsToSourceTable(cacheRoot, 'node', ['source=' + name], NODE_COLUMNS, rows)
+  }
+  const result = (await compactGraphTables({ storage })).datasets[0]
+  assert.equal(result.duplicateIds, 2)
+  assert.equal(result.rowsMerged, 3)
+  assert.equal(result.partitionsRewritten, 3)
+  assert.equal((await compactGraphTables({ storage })).datasets[0].duplicateIds, 0)
+})

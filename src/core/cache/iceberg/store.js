@@ -2,7 +2,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
+import { isDeepStrictEqual, types } from 'node:util'
 // icebird, hyparquet and squirreling are imported inside the functions that use
 // them: together they are about 180 modules, and nearly every `hyp` command and
 // test reaches this file without touching a table. The `icebird/src/*` paths
@@ -550,7 +550,7 @@ function physicalColumns(schema, columns) {
  * @param {Set<bigint>} [deletedPositions]
  * @returns {AsyncGenerator<number>}
  */
-async function* scanFileForMatchingRows(filePath, resolver, predicate, columns, deletedPositions) {
+export async function* scanFileForMatchingRows(filePath, resolver, predicate, columns, deletedPositions) {
   const { parquetReadObjects } = await import('hyparquet')
   const file = await Promise.resolve(resolver.reader(filePath))
   const projection = await physicalProjection(file, columns)
@@ -761,7 +761,7 @@ export async function listLiveDataFiles(tablePath, opts) {
  * @ref LLP 0040#storage-api-extension [implements]: since-filtered incremental scan; null-seq new on first export, then excluded
  * @param {string} tablePath
  * @param {string[]} [columns]
- * @param {{ since?: bigint, includeLegacy?: boolean, metadata?: TableMetadata, whereIn?: Record<string, string[]> }} [opts]
+ * @param {{ since?: bigint, includeLegacy?: boolean, metadata?: TableMetadata, whereIn?: Record<string, string[]>, candidates?: { column: string, values: ReadonlySet<string> } }} [opts]
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
 export async function* scanRowsFromTable(tablePath, columns, opts) {
@@ -802,7 +802,7 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
     whereInExpr(source, opts?.whereIn),
     pushSince ? seqAfterExpr(/** @type {bigint} */ (since)) : undefined,
   )
-  for await (const resolved of scanResolvedRows(source, projected, where)) {
+  for await (const resolved of scanResolvedRows(source, projected, where, opts?.candidates)) {
     if (filtering) {
       const seq = hasSeqColumn ? seqValue(resolved[INGEST_SEQ_COLUMN.name]) : null
       if (seq === null) {
@@ -827,9 +827,10 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
  * @param {ScannableDataSource} source
  * @param {string[]} columns
  * @param {ExprNode | undefined} where
+ * @param {{ column: string, values: ReadonlySet<string> }} [candidates]
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
-async function* scanResolvedRows(source, columns, where) {
+async function* scanResolvedRows(source, columns, where, candidates) {
   const { executePlan, readBatchColumn, selectedRowCount, valueAt } = await import('squirreling')
   if (source.schema && source.prepareScan) {
     // @ref LLP 0417#performance [implements]: optional fence columns must not disable native scans
@@ -842,10 +843,24 @@ async function* scanResolvedRows(source, columns, where) {
     })
     if (result.batches) {
       const indices = physical.map((name) => result.columns.indexOf(name))
+      // This is before the purge fence. Never pass a raw value to a
+      // caller-defined has() implementation, even on a Set subclass.
+      const wanted = candidates?.values
+      const probe = candidates && types.isSet(wanted) ? physical.indexOf(candidates.column) : -1
       for await (const batch of result.batches()) {
-        const vectors = await Promise.all(indices.map((columnIndex) => readBatchColumn({ batch, columnIndex })))
         const count = selectedRowCount(batch.selection)
+        // A miss needs no row object, legacy identity columns or purge
+        // fields. A missing/empty ID still needs the caller's fallback.
+        // Keep this out of WHERE so older files retain the session filter.
+        const ids = probe < 0 ? undefined : await readBatchColumn({ batch, columnIndex: indices[probe] })
+        let vectors
         for (let i = 0; i < count; i++) {
+          if (ids) {
+            const id = valueAt(ids, i)
+            if (typeof id === 'string' && id && !Set.prototype.has.call(wanted, id)) continue
+          }
+          vectors ??= await Promise.all(indices.map((columnIndex, j) =>
+            j === probe && ids ? ids : readBatchColumn({ batch, columnIndex })))
           /** @type {Record<string, unknown>} */
           const row = {}
           for (let j = 0; j < physical.length; j++) row[physical[j]] = valueAt(vectors[j], i)

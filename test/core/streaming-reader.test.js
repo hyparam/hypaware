@@ -448,3 +448,43 @@ test('lines that end on, and characters that straddle, the 64 KiB read boundary 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('spool candidate pruning keeps split literals, JSON escapes and unterminated tails', async t => {
+  const { createCacheSpool, SPOOL_DIR } = await import('../../src/core/cache/spool.js')
+  const dir = await makeTmpDir()
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const tablePath = path.join(dir, 'table')
+  await fs.mkdir(path.join(tablePath, SPOOL_DIR), { recursive: true })
+  const file = path.join(tablePath, SPOOL_DIR, 'active.jsonl')
+  const spool = createCacheSpool({ cacheRoot: dir, appendChunk: async () => ({ bytesWritten: 0 }) })
+  const key = 'abc'.repeat(15)
+  const miss = envelope([{ id: 0, msg: 'miss' }])
+  const hit = envelope([{ id: 1, msg: key + '界'.repeat(100000) }])
+  const escaped = envelope([{ id: 2, msg: 'abc' }]).replace('abc', 'a\\u0062c')
+  const tail = envelope([{ id: 3, msg: key }]).trimEnd()
+  const offset = 256 * 1024 - 5 - miss.length - hit.indexOf(key)
+  await fs.writeFile(file, miss + ' '.repeat(offset) + hit + escaped + miss + tail)
+  const ids = async (literal) => {
+    const out = []
+    for await (const row of spool.readSpooledRows(tablePath, [literal])) out.push(row.id)
+    return out
+  }
+  assert.deepEqual(await ids(key), [1, 2, 3])
+  assert.deepEqual(await ids('a"b'), [0, 1, 2, 0, 3])
+})
+
+test('flush byte accounting preserves the original JSON length and stable hashes', async t => {
+  const dir = await makeTmpDir()
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const filePath = path.join(dir, 'bytes.jsonl')
+  const first = { msg: '界', id: 1, nested: { ['__proto__']: 'x'.repeat(128) } }
+  const second = { id: 1, nested: first.nested, msg: '界' }
+  await fs.writeFile(filePath, envelope([first, second]).replaceAll('__proto__', '__pr\\u006fto__'))
+  const ids = []
+  for await (const { chunk } of streamFlushFile({ filePath, batchId: 'b', batchByteLimit: Buffer.byteLength(JSON.stringify(first)) })) {
+    assert.equal(chunk.rows.length, 1)
+    ids.push(chunk.rows[0]._hyp_cache_row_id)
+  }
+  assert.equal(ids.length, 2)
+  assert.equal(ids[0], ids[1])
+})

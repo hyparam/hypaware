@@ -709,12 +709,12 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
     // Exact lookup sibling for plugin hot paths. Keeping this separate from
     // the incremental read options prevents a pruning hint from being
     // confused with a predicate whose result callers rely on.
-    async *readRowsWhere(tablePath, columns, whereIn) {
+    async *readRowsWhere(tablePath, columns, whereIn, candidates) {
       sessionPurges.refresh()
       const projected = columns?.filter((c) => !INTERNAL_FIELDS.includes(c))
       const scanColumns = projected ? [...new Set([...projected, 'session_id', 'org', 'node_id', 'src_id', 'dst_id'])] : projected
       let scanned = 0
-      for await (const row of scanRowsFromTable(resolveIcebergDir(tablePath), scanColumns, { whereIn })) {
+      for await (const row of scanRowsFromTable(resolveIcebergDir(tablePath), scanColumns, { whereIn, candidates })) {
         if (scanned++ % 1024 === 0) sessionPurges.refresh()
         if (sessionPurges.has(row)) continue
         for (const f of INTERNAL_FIELDS) delete row[f]
@@ -1048,7 +1048,7 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
     // `hyp backfill` can dedupe against rows captured live but not yet flushed,
     // which the committed-partition scan cannot see. Inspection-only: never
     // rotates or advances flush progress, so it is safe alongside live capture.
-    async *readSpooledRows(dataset, columns) {
+    async *readSpooledRows(dataset, columns, literals) {
       if (!dataset) return
       sessionPurges.refresh()
       /** @type {string[]} */
@@ -1061,7 +1061,7 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
       let scanned = 0
       for (const tablePath of tables) {
         if (datasetForTablePath(cacheRoot, tablePath) !== dataset) continue
-        for await (const row of spool.readSpooledRows(tablePath)) {
+        for await (const row of spool.readSpooledRows(tablePath, literals)) {
           if (scanned++ % 1024 === 0) sessionPurges.refresh()
           if (sessionPurges.has(row)) continue
           for (const f of INTERNAL_FIELDS) delete row[f]

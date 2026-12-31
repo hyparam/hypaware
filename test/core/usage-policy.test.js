@@ -490,3 +490,29 @@ test('findRepoRoot: defaults fs to node:fs without throwing', () => {
   const result = findRepoRoot(process.cwd())
   assert.ok(result === null || typeof result === 'string')
 })
+
+test('expired working directories are reclaimed without evicting live verdicts', () => {
+  let now = 0
+  const fs = fakeFs({ '/live/.hypignore': 'ignore' })
+  const resolver = createUsagePolicyResolver({ ...fs, now: () => now, ttlMs: 100 })
+  const original = Map.prototype.set
+  /** @type {Map<string, unknown>[]} */
+  const observed = []
+  try {
+    Map.prototype.set = function (key, value) {
+      if (key === P('/old') && value?.expiresAt === 100) observed.push(this)
+      return original.call(this, key, value)
+    }
+    resolver.resolve('/old')
+  } finally {
+    Map.prototype.set = original
+  }
+  now = 80
+  resolver.resolve('/live')
+  now = 101
+  resolver.resolve('/next')
+  assert.equal(observed.length, 1)
+  assert.equal(observed[0].has(P('/old')), false)
+  assert.equal(resolver.isIgnored('/live'), true)
+  assert.equal(fs.reads[P('/live/.hypignore')], 1)
+})

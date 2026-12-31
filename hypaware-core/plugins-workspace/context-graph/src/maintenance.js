@@ -112,15 +112,20 @@ async function compactGraphDataset({ storage, dataset, dryRun }) {
   /** @type {SkippedPartition[]} */
   const partitionsSkipped = []
 
-  // Pass 1: count id occurrences and remember which partitions hold them.
+  // Pass 1: remember only the first partition for each id. Every repeat
+  // marks both partitions for the merge, even when they are the same.
   // Only ids and partition paths are kept in memory, not rows. The cursor
   // read here is positive (tryReadCursorSync) and remembered per partition:
   // the eventual generation swap is conditional on the cursor still
   // matching it, and a partition whose cursor cannot be positively read is
   // never rewritten. A corrupt cursor.json must not be mistaken for the
   // epoch-0 default when the old generation is about to be retired.
-  /** @type {Map<string, { count: number, parts: Set<string> }>} */
-  const occurrences = new Map()
+  /** @type {Map<string, string>} */
+  const firstPartById = new Map()
+  /** @type {Set<string>} */
+  const duplicateIds = new Set()
+  /** @type {Set<string>} */
+  const affectedParts = new Set()
   /** @type {Map<string, { cursor: PartitionCursor, tableDir: string }>} */
   const liveByPart = new Map()
   /** @type {Set<string>} */
@@ -146,27 +151,17 @@ async function compactGraphDataset({ storage, dataset, dryRun }) {
     for await (const row of scanRowsFromTable(tableDir, [idCol])) {
       const id = row[idCol]
       if (typeof id !== 'string') continue
-      let entry = occurrences.get(id)
-      if (!entry) {
-        entry = { count: 0, parts: new Set() }
-        occurrences.set(id, entry)
+      const first = firstPartById.get(id)
+      if (first === undefined) {
+        firstPartById.set(id, part.path)
+        continue
       }
-      entry.count += 1
-      entry.parts.add(part.path)
+      duplicateIds.add(id)
+      affectedParts.add(first)
+      affectedParts.add(part.path)
     }
   }
-
-  /** @type {Set<string>} */
-  const duplicateIds = new Set()
-  /** @type {Set<string>} */
-  const affectedParts = new Set()
-  for (const [id, entry] of occurrences) {
-    if (entry.count <= 1) continue
-    duplicateIds.add(id)
-    for (const p of entry.parts) affectedParts.add(p)
-  }
-  // Every id is held here; release them before the rewrites stream rows.
-  occurrences.clear()
+  firstPartById.clear()
 
   if (duplicateIds.size === 0 && unsortedParts.size === 0 || dryRun) {
     return {

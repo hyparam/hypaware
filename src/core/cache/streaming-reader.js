@@ -144,12 +144,20 @@ export async function* streamFlushFile(opts) {
     currentColumns = envelope.columns
     currentSignature = signature
 
+    // Sorting JSON keys preserves byte length, except that the historical
+    // hash replacer can omit __proto__. Keep the old size calculation for
+    // envelopes that may contain that key, including escaped spellings.
+    const measureOriginal = line.includes('"__proto__"') || line.includes('\\u')
     for (let idx = 0; idx < envelope.rows.length; idx++) {
       const row = envelope.rows[idx]
-      const decorated = decorateRow(row, batchId)
-      const rowBytes = Buffer.byteLength(JSON.stringify(row), 'utf8')
-      currentRows.push(decorated)
-      currentBatchBytes += rowBytes
+      const serialized = JSON.stringify(row, stableReplacer)
+      currentBatchBytes += Buffer.byteLength(measureOriginal ? JSON.stringify(row) : serialized)
+      currentRows.push({
+        ...row,
+        _hyp_cache_row_id: createHash('sha256').update(serialized).digest('hex'),
+        _hyp_cache_batch_id: batchId,
+        [INGEST_SEQ_COLUMN.name]: null,
+      })
 
       if (currentRows.length >= batchRowLimit || currentBatchBytes >= batchByteLimit) {
         const sealed = sealBatch()
@@ -206,22 +214,6 @@ export async function* streamSpoolLines(stream, includeTrailing = false) {
     if (start < text.length) fragments.push(text.slice(start))
   }
   if (includeTrailing && fragments.length) yield fragments.join('')
-}
-
-/**
- * @param {Record<string, unknown>} row
- * @param {string} batchId
- * @returns {Record<string, unknown>}
- */
-function decorateRow(row, batchId) {
-  const serialized = JSON.stringify(row, stableReplacer)
-  const hash = createHash('sha256').update(serialized).digest('hex')
-  return {
-    ...row,
-    _hyp_cache_row_id: hash,
-    _hyp_cache_batch_id: batchId,
-    [INGEST_SEQ_COLUMN.name]: null,
-  }
 }
 
 /**

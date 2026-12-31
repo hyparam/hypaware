@@ -293,3 +293,23 @@ test('the single-pass scan splits blocks exactly where the probe scan did', () =
   walk('')
   assert.ok(checked > 80000, `only ${checked} split points compared`)
 })
+
+test('a long unfinished event never passes the growing buffer into a string search', () => {
+  const parser = new SseParser()
+  const chunk = 'x'.repeat(4096)
+  const indexOf = String.prototype.indexOf
+  let largest = 0
+  try {
+    String.prototype.indexOf = function (needle, from) {
+      largest = Math.max(largest, this.length)
+      return indexOf.call(this, needle, from)
+    }
+    parser.feed('data: ')
+    for (let i = 0; i < 50; i++) parser.feed(chunk)
+    parser.feed('\r\n\r')
+  } finally {
+    String.prototype.indexOf = indexOf
+  }
+  assert.ok(largest <= chunk.length + 3)
+  assert.deepEqual(parser.feed('\n'), [{ event: 'message', data: chunk.repeat(50) }])
+})

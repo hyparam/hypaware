@@ -164,6 +164,7 @@ export function createUsagePolicyResolver({
 } = {}) {
   /** @type {Map<string, { result: ResolveResult, expiresAt: number }>} */
   const cache = new Map()
+  let nextSweep = -Infinity
   /** @type {{ scopes: ListScope[], remembered: Map<string, UsageClass>, expiresAt: number } | null} */
   let listCache = null
   const met = localOnlyListPath ? metMarkersFor(localOnlyListPath) : null
@@ -199,6 +200,15 @@ export function createUsagePolicyResolver({
     const at = now()
     const cached = cache.get(key)
     if (cached && cached.expiresAt > at) return cached.result
+    // A one-off cwd may never be looked up again. Sweep on a miss once
+    // per TTL window so the listener retains recent paths only. Preserve
+    // unexpired verdicts to avoid repeating their filesystem walks.
+    if (at >= nextSweep) {
+      cache.forEach((entry, cwd) => {
+        if (entry.expiresAt <= at) cache.delete(cwd)
+      })
+      nextSweep = at + ttlMs
+    }
     // The mode is read before the list: a mode this window sees flip drops
     // the list memo first, so the markings a switch to `ask` wrote just
     // before the mode are matched here rather than a list read before them.

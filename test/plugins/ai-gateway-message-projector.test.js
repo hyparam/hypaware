@@ -1736,7 +1736,7 @@ for (const scenario of [
           ...(scenario.thread !== undefined ? { conversation_id: scenario.thread } : {}),
           messages: [
             { role: 'user', content: 'committed', message_id: 'committed-id' },
-            { role: 'assistant', content: 'new fallback' },
+            { role: 'assistant', content: [{ type: 'tool_use', id: 'tool', name: 'read' }] },
           ],
         }),
       })],
@@ -1748,6 +1748,11 @@ for (const scenario of [
     assert.equal(first.length, 1, 'committed explicit identity is seeded and suppressed')
     assert.ok(journal.length > 0, 'ordinary fallback expansion remains journaled')
     assert.ok(collections.every((collection) => collection.size > 0), 'observer sees real shared-state retention')
+    for (const collection of collections) {
+      for (const value of collection.values()) {
+        assert.ok(!(value instanceof Promise), 'completed seeds release the request context')
+      }
+    }
     rollbackAiGatewayStateJournal(journal)
     const retry = await projector.projectExchange(input)
     assert.deepEqual(retry, first, 'ordinary fallback IDs and links survive failed-append retry')
@@ -1855,3 +1860,16 @@ function observeListenerCollections(build) {
     globalThis.Set = NativeSet
   }
 }
+
+test('short conversations keep their tail without empty tool and rollback maps', () => {
+  const state = createAiGatewayConversationState()
+  const first = { role: 'user', message_id: 'm1', content: 'hi' }
+  const second = { role: 'assistant', message_id: 'm2', content: 'hello' }
+  const base = { provider: 'native', session_id: 'session' }
+  aiGatewayRowsFromProjectedExchange({ ...base, messages: [first] }, { state })
+  assert.equal(state.toolCallLookupByConversation.size, 0)
+  assert.equal(state.messageIdsByConversation.get('session')?.replayLinks, undefined)
+  const next = aiGatewayRowsFromProjectedExchange({ ...base, messages: [second, first,
+    { ...first, message_id: 'm3' }] }, { state })
+  assert.deepEqual(next.map(r => r.previous_message_id), [['m1'], ['m2']])
+})

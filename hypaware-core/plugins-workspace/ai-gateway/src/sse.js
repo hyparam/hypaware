@@ -27,6 +27,7 @@ export class SseParser {
     // within the buffer and drops to 0 whenever the buffer is consumed.
     /** @type {number} */
     this.scanFrom = 0
+    this.tail = ''
   }
 
   /**
@@ -38,11 +39,14 @@ export class SseParser {
    * @returns {SseEvent[]}
    */
   feed(chunk) {
-    if (typeof chunk === 'string') {
-      this.buffer += this.decoder.decode() + chunk
-    } else {
-      this.buffer += this.decoder.decode(chunk, { stream: true })
-    }
+    const text = typeof chunk === 'string'
+      ? this.decoder.decode() + chunk
+      : this.decoder.decode(chunk, { stream: true })
+    // indexOf can flatten the entire growing string even at a late offset.
+    // Search only new text and the three possible separator prefix bytes.
+    const base = this.scanFrom
+    const search = this.tail + text
+    this.buffer += text
     /** @type {SseEvent[]} */
     const events = []
     // One forward pass per feed. Each terminator search resumes where the
@@ -51,14 +55,14 @@ export class SseParser {
     // recorder the entire decoded stream in one call) costs O(bytes), not
     // O(events x bytes) as it did when every event re-scanned the remainder.
     let pos = 0
-    let from = this.scanFrom
+    let from = 0
     const next = { lf: -2, cr: -2 }
     while (true) {
-      const sep = findSeparator(this.buffer, from, next)
+      const sep = findSeparator(search, from, next)
       if (sep === -1) break
-      const block = this.buffer.slice(pos, sep.idx)
-      pos = sep.idx + sep.len
-      from = pos
+      const block = this.buffer.slice(pos, base + sep.idx)
+      from = sep.idx + sep.len
+      pos = base + from
       const ev = parseBlock(block)
       if (ev) events.push(ev)
     }
@@ -67,6 +71,7 @@ export class SseParser {
     // next chunk can complete starts in the last 3 chars (the longest
     // terminator is 4) and runs into the new bytes.
     this.scanFrom = Math.max(0, this.buffer.length - 3)
+    this.tail = search.slice(search.length - Math.min(3, this.buffer.length))
     return events
   }
 }
