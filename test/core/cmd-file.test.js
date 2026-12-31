@@ -17,38 +17,51 @@ test('isCmdFile names exactly what only cmd.exe can run', () => {
   assert.equal(isCmdFile('C:\\apps\\claude.exe'), false)
   assert.equal(isCmdFile('/usr/local/bin/claude'), false)
   assert.equal(isCmdFile('claude'), false)
+  // Windows drops trailing dots and spaces, so cmd.exe still runs these.
+  assert.equal(isCmdFile('C:\\apps\\claude.cmd.'), true)
+  assert.equal(isCmdFile('C:\\apps\\claude.bat . '), true)
+  assert.equal(isCmdFile('C:\\apps\\claude.cmdx'), false)
 })
 
-test('cmdFileSpawnPlan hands ComSpec one quoted line under /d /s /c, Node quoting off', () => {
+test('cmdFileSpawnPlan hands ComSpec one quoted line under /d /e:on /v:off /s /c, Node quoting off', () => {
   const plan = cmdFileSpawnPlan('C:\\apps\\claude.cmd', ['hello world'], { ComSpec: 'C:\\WINDOWS\\system32\\cmd.exe' })
   assert.equal(plan.command, 'C:\\WINDOWS\\system32\\cmd.exe')
-  assert.deepEqual(plan.args.slice(0, 3), ['/d', '/s', '/c'])
-  assert.match(plan.args[3], /^".*"$/)
-  assert.match(plan.args[3], /claude\.cmd/)
+  // Extensions on for the `%cd:~,%` trick, delayed expansion off so
+  // `!NAME!` stays text whatever the registry says.
+  assert.deepEqual(plan.args.slice(0, 5), ['/d', '/e:on', '/v:off', '/s', '/c'])
+  assert.equal(plan.args[5], '""C:\\apps\\claude.cmd" "hello world""')
   assert.deepEqual(plan.options, { windowsVerbatimArguments: true })
   // An env without ComSpec falls back to the calling process's own, and a
   // bare name is left for cmd.exe to resolve over PATH and PATHEXT.
   const bare = cmdFileSpawnPlan('opencode', ['export', 'ses_1'], {})
   assert.equal(bare.command, process.env.ComSpec ?? 'cmd.exe')
-  assert.match(bare.args[3], /^"opencode /)
+  assert.match(bare.args[5], /^""opencode" /)
 })
 
-test('every cmd metacharacter in an argument is caret-escaped, twice for the script re-parse', () => {
-  const plan = cmdFileSpawnPlan('c.cmd', ['pct %PATH% & echo pwned | x > y'], {})
-  const line = plan.args[3]
-  // No metacharacter survives bare: each is preceded by its caret(s).
-  assert.doesNotMatch(line, /[^^][&|><]/)
-  assert.doesNotMatch(line, /[^^]%/)
-  // Double-escaped: the script's own `%*` is parsed again as batch text.
-  assert.match(line, /\^\^\^&/)
+test('an argument is quoted, inner quotes doubled, so both cmd parses keep it in one quoted run', () => {
+  const plan = cmdFileSpawnPlan('c.cmd', ['amp & echo pwned | x > y', 'say "hi"', 'a\\"b', 'ends\\'], {})
+  // No caret escaping: a script's `%*` or `"%~1"` re-parse would see a
+  // spent caret's metacharacter bare. The quotes hold in both parses.
+  assert.equal(plan.args[5], '""c.cmd" "amp & echo pwned | x > y" "say ""hi""" "a\\\\""b" "ends\\\\""')
+  assert.doesNotMatch(plan.args[5], /\^/)
+})
+
+test('a percent sign never forms a variable, quoted or caret-escaped', () => {
+  const plan = cmdFileSpawnPlan('c.cmd', ['pct %PATH% and 50% done'], {})
+  // Each `%` is followed by an empty `%cd:~,%` substring, which breaks
+  // `%NAME%` even where an environment defines `NAME^`.
+  assert.equal(plan.args[5], '""c.cmd" "pct %%cd:~,%PATH%%cd:~,% and 50%%cd:~,% done""')
+})
+
+test('a quote or a line break in the command itself is refused', () => {
+  assert.throws(() => cmdFileSpawnPlan('c".cmd', [], {}), /quote or a line break/)
+  assert.throws(() => cmdFileSpawnPlan('c\n.cmd', [], {}), /quote or a line break/)
 })
 
 test('a line break collapses to a space: cmd ends a command at one, quoted or not', () => {
   const plan = cmdFileSpawnPlan('c.cmd', ['line one\nline two\r\nline three'], {})
-  assert.doesNotMatch(plan.args[3], /[\r\n]/)
-  // The words stay in order on the one line (the spaces between them are
-  // caret-escaped like any other cmd metacharacter).
-  assert.match(plan.args[3], /line.+one.+line.+two.+line.+three/)
+  assert.doesNotMatch(plan.args[5], /[\r\n]/)
+  assert.match(plan.args[5], /"line one line two line three"/)
 })
 
 test('a NUL byte is refused outright, never truncated where an attacker chose', () => {
@@ -77,6 +90,7 @@ test('the escaped line survives an npm-style shim byte for byte, and injects not
       'quote " in the middle',
       'backslash-quote \\" pair',
       'pct %PATH% and %USERNAME% and 50% done',
+      'pct %PATH^% caret-suffixed name',
       'bang !PATH! delayed',
       'amp & echo pwned > pwned.txt',
       'pipe | findstr x && echo also',
