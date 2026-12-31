@@ -9,7 +9,8 @@ export const SECRET_MASK = '[REDACTED]'
 // @ref LLP 0503#export-seam: AWS credentials are among the built-ins; the
 // secret access key and session token are named fields in every form AWS
 // writes them (the credentials file, the CLI cache, the environment)
-export const CREDENTIAL_KEYS = /^(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:aws[_-]?)?session[_-]?token|x[_-]?amz[_-]?security[_-]?token|authorization)$/i
+// Not anchored at the start: a key can carry a prefix (`ACME_PASSWORD`).
+export const CREDENTIAL_KEYS = /(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|secret[_-]?access[_-]?key|session[_-]?token|x[_-]?amz[_-]?security[_-]?token|authorization)$/i
 
 // Small, maintained patterns with recognizable credential syntax. Avoid a
 // thousands-of-regex pass over every string in a growing transcript.
@@ -54,6 +55,18 @@ const PATTERNS = [
 // Node prints SDK credentials; `"SessionToken": "..."`; Python's `b'...'`),
 // so `sessionToken: string` and `sessionToken = getToken()` are kept.
 const ASSIGNMENT = /(\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])(?:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)(?:\\?["'])?\s*[=:]\s*(?:\\?["'])?|(?<![A-Za-z0-9])session[_-]?token(?:\\?["'])?\s*[=:]\s*b?\\?["'])[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*/gi
+// The same names with a prefix that `\b` cannot start after (`ACME_PASSWORD=`,
+// `acmePassword=`, `PGPASSWORD=`). The prefix is only looked at, never matched:
+// a pattern that read it would try every start in a long run. Two values are
+// left out:
+// - an unquoted one that is only a word of code (`resetPassword = async () =>`,
+//   `dbPassword: string`). A call is not: `hunter(2)` can be a password.
+// - the next name after an empty value (`DB_PASSWORD=`, and `ACME_API_KEY=` on
+//   the line below), which would hide that name and leave its value.
+const NAMES = String.raw`(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|secret[_-]?key|secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)`
+const CODE_WORD = String.raw`(?:async|await|boolean|false|function|none|null|number|string|true|undefined)(?:[\s,;}]|$)`
+const NEXT_NAME = String.raw`(?<=\s)[\w.-]*(?:${NAMES}|session[_-]?token)(?:\\?["'])?\s*[=:]`
+const PREFIXED_ASSIGNMENT = new RegExp(String.raw`(?<=\w)(${NAMES}(?:\\?["'])?\s*[=:]\s*(?!${CODE_WORD}|${NEXT_NAME})(?:\\?["'])?|session[_-]?token(?:\\?["'])?\s*[=:]\s*b?\\?["'])[^\s"'<>;,}{]{4}[^\s"'<>;,}{]*`, 'gi')
 // An AWS session token in a presigned URL's query or a request header. In a
 // URL the value ends at the next `&`, so the rest of the URL is kept.
 const AMZ_SECURITY_TOKEN = /((?<![A-Za-z0-9])x[_-]?amz[_-]?security[_-]?token(?:\\?["'])?\s*[=:]\s*b?(?:\\?["'])?)[^\s"'<>;,}{&]{4}[^\s"'<>;,}{&]*/gi
@@ -315,10 +328,20 @@ export function redactSecretText(text) {
   // Before the key-id pattern masks the id this rule anchors on.
   result = keyIdSecrets(result)
   for (const pattern of PATTERNS) result = result.replace(pattern, SECRET_MASK)
-  // A value that ends in a backslash ends at an escaped quote: keep the escape.
-  result = result.replace(ASSIGNMENT, (match, prefix) => prefix + SECRET_MASK + (match.endsWith('\\') ? '\\' : ''))
+  result = result.replace(ASSIGNMENT, maskValue)
   result = result.replace(AMZ_SECURITY_TOKEN, (match, prefix) => prefix + SECRET_MASK)
-  return maskRandomTokens(result)
+  result = maskRandomTokens(result)
+  // Last, over what the other rules left: it can only add a mask, never take
+  // the text another rule would have matched.
+  return result.replace(PREFIXED_ASSIGNMENT, maskValue)
+}
+
+/**
+ * A value that ends in a backslash ends at an escaped quote: keep the escape.
+ * @param {string} match @param {string} prefix
+ */
+function maskValue(match, prefix) {
+  return prefix + SECRET_MASK + (match.endsWith('\\') ? '\\' : '')
 }
 
 /** @param {string} file */
