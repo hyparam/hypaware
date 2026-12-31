@@ -1820,11 +1820,6 @@ export interface DatasetColumnBackfill {
   observeColumns: string[]
   /** A fresh pass for one partition rewrite. */
   createPass(): DatasetColumnBackfillPass
-  /** Optional row-local pass for only missing columns. The kernel uses it
-   * only after proving the pinned snapshot needs no dedup or resettlement,
-   * and that there are no outstanding delete files. Undefined keeps the
-   * full observe/apply path. A returned pass must not require observation. */
-  createMissingOnlyPass?(first: ReadonlySet<string>, current: ReadonlySet<string>): DatasetColumnBackfillPass | undefined
 }
 
 export interface DatasetColumnBackfillPass {

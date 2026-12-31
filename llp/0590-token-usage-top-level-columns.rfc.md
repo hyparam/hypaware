@@ -179,6 +179,29 @@ The daemon logs `daemon.cache_backfilled` for each partition it backfills.
 Docs, skills, and `hyp query overview` keep using `attributes.usage` until the
 backfill has covered every table. Only then do they switch.
 
+### The rewrite reads and writes in small pieces {#rewrite-memory}
+
+A wide VARIANT value takes far more heap decoded than on disk, and one row
+group can hold thousands of them. So this rewrite reads the wide columns in
+slices, in every scan it makes. A slice holds at most 128 rows and spans at
+most 128 positions, because the reader decodes the deleted rows between two
+chosen ones too. Holes add no slices: a group never needs more of them than it
+would with no row deleted.
+
+It closes an output batch at 8 MiB, or at `compact_batch_bytes` when that is
+smaller. That is the output only. The rows held for settling
+([LLP 0620](./0620-tool-call-pairs-settle-by-tool-id.decision.md#local),
+LLP 0301) keep `compact_batch_bytes`, or fewer pairs would merge.
+
+Rows that wait for their transcript are settled in this rewrite and not left
+for a later one: that would be a second whole rewrite, and the transcript can
+be gone by then. The token columns are always computed anew, also when only
+`is_user_input` is missing. A first schema that has them does not prove that
+every row was filled: a batch from an older process can lack them (LLP 0631).
+
+Both limits count rows or estimated bytes. One very large value can still
+exceed the heap.
+
 ### The backfill repairs double carriers {#dedupe}
 
 Older data carries usage twice for some responses, and the columns would copy

@@ -835,7 +835,7 @@ export async function* scanRowsFromTable(tablePath, columns, opts) {
  * @param {string[]} columns
  * @param {ExprNode | undefined} where
  * @param {readonly string[]} [slicedColumns] payload columns decoded in bounded ranges
- * @param {number} [sliceRows] maximum selected rows in each payload range
+ * @param {number} [sliceRows] maximum rows in each payload range, deleted ones between them included
  * @returns {AsyncGenerator<Record<string, unknown>>}
  */
 async function* scanResolvedRows(source, columns, where, slicedColumns = [], sliceRows) {
@@ -854,12 +854,19 @@ async function* scanResolvedRows(source, columns, where, slicedColumns = [], sli
       const sliced = physical.map(name => slicedColumns.includes(name))
       for await (const batch of result.batches()) {
         const count = selectedRowCount(batch.selection)
-        const step = sliceRows && sliced.some(Boolean) ? sliceRows : Math.max(1, count)
+        const bounded = sliceRows && sliced.some(Boolean)
+        const step = bounded ? sliceRows : count
+        const positions = bounded && batch.selection.type === 'indices' ? batch.selection.indices : undefined
         // A narrow vector is read once, not once per small payload range.
         const narrow = await Promise.all(indices.map((columnIndex, j) =>
           sliced[j] ? undefined : readBatchColumn({ batch, columnIndex })))
-        for (let start = 0; start < count; start += step) {
-          const end = Math.min(count, start + step)
+        for (let start = 0, end; start < count; start = end) {
+          end = Math.min(count, start + step)
+          // A VARIANT read decodes every row from the first to the last one
+          // asked for, the deleted ones between them too. Each slice starts at
+          // least `step` positions after the last, so holes add no slices.
+          // @ref LLP 0590#rewrite-memory [implements]: a slice is bounded by position, not only by count
+          while (positions && positions[end - 1] - positions[start] >= step) end--
           const sub = start === 0 && end === count ? batch : selectBatch(batch, { type: 'range', start, end, length: count })
           // Scope the payload vectors to one range; do not hold the previous
           // range's vectors while allocating the next. The output batch has

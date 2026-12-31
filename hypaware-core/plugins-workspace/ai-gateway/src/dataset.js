@@ -704,16 +704,6 @@ const USAGE_COLUMN_BACKFILL = Object.freeze({
 const MESSAGE_COLUMN_BACKFILL = Object.freeze({
   columns: [...USAGE_COLUMN_BACKFILL.columns, ...AI_GATEWAY_MESSAGE_COLUMNS.filter((column) => column.name === 'is_user_input')],
   observeColumns: USAGE_COLUMN_BACKFILL.observeColumns,
-  createMissingOnlyPass(first, current) {
-    // LLP 0590 has already covered every row only if the FIRST schema
-    // contains the six columns, not merely the evolved current schema.
-    // The kernel proves no row identity changes before taking this path.
-    if (first.has('is_user_input') || !USAGE_COLUMN_NAMES.every(name => first.has(name) && current.has(name))) return undefined
-    return {
-      observe() {},
-      apply(row) { return { ...row, is_user_input: deriveIsUserInput(row) } },
-    }
-  },
   createPass() {
     const usage = createUsageBackfillPass()
     return {
