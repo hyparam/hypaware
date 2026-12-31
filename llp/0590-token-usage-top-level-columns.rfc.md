@@ -188,16 +188,23 @@ most 128 positions, because the reader decodes the deleted rows between two
 chosen ones too. Holes add no slices: a group never needs more of them than it
 would with no row deleted.
 
-It closes an output batch at 8 MiB, or at `compact_batch_bytes` when that is
-smaller. That is the output only. The rows held for settling
+It flushes an output batch once its estimated bytes reach 8 MiB, or
+`compact_batch_bytes` when that is smaller. The last row can cross that. The
+limit is for the output only. The rows held for settling
 ([LLP 0620](./0620-tool-call-pairs-settle-by-tool-id.decision.md#local),
-LLP 0301) keep `compact_batch_bytes`, or fewer pairs would merge.
+LLP 0301) keep `compact_batch_bytes`, or fewer pairs would merge. Smaller
+groups fill the budget for kept metadata sooner (LLP 0209), so a large table
+can end with more data files.
 
-Rows that wait for their transcript are settled in this rewrite and not left
-for a later one: that would be a second whole rewrite, and the transcript can
-be gone by then. The token columns are always computed anew, also when only
-`is_user_input` is missing. A first schema that has them does not prove that
-every row was filled: a batch from an older process can lack them (LLP 0631).
+When settling is enabled, this rewrite attempts it too, for the rows that wait
+for their transcript. Leaving them for a later one would mean a second whole
+rewrite, and the transcript can be gone by then. A row whose transcript is not
+found goes on waiting.
+
+The token columns are always computed anew, also when only `is_user_input` is
+missing. A first schema that has them does not prove that every row was filled:
+a batch from an older process can lack them (LLP 0631). That holds for a merged
+tool-call pair too, where LLP 0620#survivor otherwise copies them.
 
 Both limits count rows or estimated bytes. One very large value can still
 exceed the heap.

@@ -1593,8 +1593,8 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
 
   // The one-time column rewrite reads wide payload columns before the
   // byte-bounded output batch gets to see them. Cap decoding during this
-  // migration, in BOTH the observe and write scans. Other compaction and
-  // query paths retain their current read behavior.
+  // migration, in every scan it makes. Other compaction and query paths
+  // retain their current read behavior.
   const scanOpts = { ...(tableInfo?.metadata ? { metadata: tableInfo.metadata } : {}),
     ...(backfill ? { rewriteSliceRows: 128 } : {}) }
 

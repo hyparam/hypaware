@@ -164,7 +164,6 @@ test('compaction sizes output files by bytes written, not the in-memory batch es
   }
 })
 
-// @ref LLP 0209#decision [tests]: the file boundary follows `target_file_bytes`.
 // @ref LLP 0590#rewrite-memory [tests]: a column backfill writes smaller row groups into the same file
 test('a column backfill closes a row group at 8 MiB, and another compaction at compact_batch_bytes', async () => {
   for (const { backfill, groups } of [{ backfill: true, groups: [3] }, { backfill: false, groups: [1] }]) {
@@ -193,6 +192,7 @@ test('a column backfill closes a row group at 8 MiB, and another compaction at c
   }
 })
 
+// @ref LLP 0209#decision [tests]: the file boundary follows `target_file_bytes`.
 test('compaction rolls to a new data file once target_file_bytes is written', async () => {
   const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-compact-roll-'))
   try {

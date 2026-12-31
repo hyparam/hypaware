@@ -206,7 +206,7 @@ test('maintenance fills is_user_input into a partition written before it, once',
   }
 })
 
-test('the is_user_input rewrite repairs the token columns of a batch written without them', async () => {
+for (const deletes of [false, true]) test(`the is_user_input rewrite repairs the token columns of a batch written without them, ${deletes ? 'with' : 'without'} deleted rows`, async () => {
   const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-is-user-input-usage-'))
   try {
     /** @param {string} id @param {number} output @param {Record<string, unknown>} [fields] */
@@ -222,7 +222,7 @@ test('the is_user_input rewrite repairs the token columns of a batch written wit
       answer('counted', 7, { input_tokens: 0, output_tokens: 7 }),
       answer('twice-a', 5, { request_id: 'req-twice', input_tokens: 0, output_tokens: 5 }),
       answer('twice-b', 9, { request_id: 'req-twice', input_tokens: 0, output_tokens: 9 }),
-      answer('removed', 90, { request_id: 'req-late', input_tokens: 0, output_tokens: 90 }),
+      ...deletes ? [answer('removed', 90, { request_id: 'req-late', input_tokens: 0, output_tokens: 90 })] : [],
     ])
     // An older process spooled this batch, so it lacks them (LLP 0631#jam).
     await append(OLD_COLUMNS.filter((column) => !backfill.columns.some((filled) => filled.name === column.name)), [
@@ -230,7 +230,7 @@ test('the is_user_input rewrite repairs the token columns of a batch written wit
     ])
     const dir = path.join(cacheRoot, 'datasets', 'ai_gateway_messages', 'source=claude')
     const live = () => path.join(dir, readCursorSync(dir).tableDir ?? 'table')
-    await deleteMatchingRows(live(), (row) => row.message_id === 'removed', { columns: ['message_id'] })
+    if (deletes) await deleteMatchingRows(live(), (row) => row.message_id === 'removed', { columns: ['message_id'] })
 
     const run = () => maintainCache({ cacheRoot, compactOnly: true, getDeclaration: () => declaration, getColumnBackfill: () => backfill })
     assert.equal((await run()).partitions[0].backfilled, true)

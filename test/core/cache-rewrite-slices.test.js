@@ -97,7 +97,7 @@ const CASES = [
   { name: 'a long deleted middle', isDeleted: (n) => n >= 100 && n < 600, reads: 2 },
   { name: 'only both ends left', isDeleted: (n) => n > 0 && n < ROWS - 1, reads: 2 },
   { name: 'nine of ten deleted', isDeleted: (n) => n % 10 !== 0, reads: 6 },
-  { name: 'kept rows exactly one slice apart', isDeleted: (n) => n % 64 !== 0, reads: 6 },
+  { name: 'every 64th row kept, so every other one sits one slice apart', isDeleted: (n) => n % 64 !== 0, reads: 6 },
 ]
 
 for (const { name, isDeleted, reads } of CASES) {
