@@ -389,3 +389,33 @@ test('the version hint is published by rename with no sync: it is advisory', asy
   assert.deepEqual(order, ['rename'])
   await fsp.rm(dir, { recursive: true, force: true })
 })
+
+test('the event loop gets a turn between two finished files, each already published', async () => {
+  const dir = await tempDir('hyp-iceberg-durable-')
+  const newWriter = await localWriterFactory()
+  let turns = 0
+  /** @type {NodeJS.Immediate} */
+  let next
+  const count = () => {
+    turns++
+    next = setImmediate(count)
+  }
+  next = setImmediate(count)
+  /** @type {number[]} */
+  const seen = []
+  try {
+    for (const name of ['one.parquet', 'two.parquet']) {
+      const target = path.join(dir, 'data', name)
+      const writer = newWriter(pathToFileURL(target).href)
+      writer.appendBytes(new TextEncoder().encode(name))
+      const finished = writer.finish()
+      assert.equal(fs.readFileSync(target, 'utf8'), name)
+      await finished
+      seen.push(turns)
+    }
+  } finally {
+    clearImmediate(next)
+  }
+  assert.ok(seen[0] > 0 && seen[1] > seen[0], `turns after each file: ${seen}`)
+  await fsp.rm(dir, { recursive: true, force: true })
+})

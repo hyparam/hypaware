@@ -271,7 +271,12 @@ function localWriter(ByteWriter, filePath, options) {
       // The rename is durable only once its directory entry is: a data file
       // or manifest the next metadata version names has to survive a crash
       // as surely as that metadata does.
-      if (durable) fsyncDirectorySync(path.dirname(filePath))
+      if (durable) {
+        fsyncDirectorySync(path.dirname(filePath))
+        // A rewrite finishes hundreds of files in a row. A turn of the event
+        // loop after each keeps their syncs from adding up to one long block.
+        await new Promise((resolve) => setImmediate(resolve))
+      }
       return
     }
     // `ifNoneMatch: '*'` is a create-only precondition, so the publish
