@@ -9,6 +9,8 @@ import path from 'node:path'
 import { createQueryStorageService, repairMaskedTypedValues } from '../../src/core/cache/storage.js'
 import { SECRET_MASK as MASK } from '../../src/core/secret_rules.js'
 import { createExportRedactor, createRecordRedactor } from '../../src/core/sinks/redaction.js'
+import { projectCursorHook } from '../../hypaware-core/plugins-workspace/cursor/src/projector.js'
+import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
 import { withLogRecords } from '../helpers/log_records.js'
 
 /** @import { ColumnSpec } from '../../hypaware-plugin-kernel-types.js' */
@@ -155,6 +157,67 @@ test('a sensitive-file read is masked when its call and its result arrive in sep
   const spooled = await Array.fromAsync(storage.readSpooledRows('messages'))
   assert.deepEqual(spooled.map(row => [row.part_id, row.content_text]), [['call', MASK], ['result', MASK], ['other', 'plain source text']])
   assert.equal(spooled[0].tool_args, '{"file_path":"/work/.env"}', 'the path itself is kept')
+})
+
+// Issue #3300: a file Cursor's hook reports has its path in the attributes, not in
+// tool_args. No text rule knows the value, so only the file rule can mask it.
+test('a sensitive file read through the Cursor hook is masked when recorded and when exported', async t => {
+  const content = 'ACME_WEBHOOK_KEY=made-up-Value-1234'
+  const files = ['/work/.env', '/work/.env.local', '/work/.npmrc', '/work/.env.example', '/work/src/index.js']
+  const rows = files.flatMap((file_path, i) => {
+    const exchange = projectCursorHook({ delivery_id: `delivery-${i}`, observed_at: '2026-12-31T00:00:00.000Z', event: {
+      conversation_id: 'record-session', generation_id: 'turn', workspace_roots: [path.dirname(file_path)],
+      hook_event_name: 'beforeReadFile', file_path, content,
+    } })
+    assert.ok(exchange)
+    return aiGatewayRowsFromProjectedExchange(exchange)
+  })
+  const kept = files.map(file => /example|index/.test(file) ? content : MASK)
+  const recorded = createRecordRedactor()(rows).rows
+  assert.deepEqual(recorded.map(row => row.content_text), kept)
+  assert.deepEqual(recorded.map(row => /** @type {any} */ (row.attributes).cursor.file_path), files, 'the path itself is kept')
+
+  // Rows an older client recorded in the clear, read by a sink that asks only for the text.
+  const storage = createQueryStorageService({ cacheRoot: await tempCache(t), recordRedaction: false })
+  const table = storage.cacheTablePath('ai_gateway_messages', ['source=cursor'])
+  // Its record pass masked the path of a sensitive file, not the content.
+  const older = files.map((file, i) => ({ ...rows[i], attributes: JSON.stringify({ cursor: { hook: MASK, file_path: kept[i] === MASK ? MASK : file } }) }))
+  await storage.appendRows(table, COLUMNS, [...rows.map(row => ({ ...row, attributes: JSON.stringify(row.attributes) })), ...older])
+  await storage.flushTable(table, { reason: 'manual' })
+  assert.ok((await committedRows(storage)).every(row => row.content_text === content))
+  const exported = await Array.fromAsync(storage.readRowsSince(table, { columns: ['content_text'] }))
+  assert.deepEqual(exported.map(entry => entry.row), [...kept, ...kept].map(content_text => ({ content_text })))
+})
+
+test('a sensitive file whose content is JSON is masked whole, for every client', async () => {
+  const content = '{"made_up_field":1234,"nested":{"other_field":[5678]}}'
+  const rows = [
+    { part_type: 'text', content_text: content, attributes: { cursor: { file_path: '/work/service-account.json' } } },
+    { part_type: 'text', content_text: content, attributes: JSON.stringify({ cursor: { file_path: MASK } }) },
+    { part_type: 'tool_result', tool_name: 'Read', tool_args: { file_path: '/work/service-account.json' }, content_text: content, raw_frame: { text: content } },
+    { part_type: 'tool_result', tool_name: 'Read', tool_args: '{"file_path":"/work/service-account.json"}', content_text: content, raw_frame: JSON.stringify({ text: content }) },
+  ].map(row => ({ client_name: 'any', session_id: 's', ...row }))
+  const exporter = createExportRedactor()
+  const seams = [createRecordRedactor()(rows).rows, await Promise.all(rows.map(row => exporter.redact(row)))]
+  await exporter.close()
+  for (const redacted of seams) {
+    assert.deepEqual(redacted.map(row => row.content_text), rows.map(() => MASK))
+    assert.doesNotMatch(JSON.stringify(redacted), /made_up_field|1234|other_field|5678/)
+    assert.deepEqual(JSON.parse(String(redacted[3].raw_frame)), { text: MASK }, 'an encoded column stays JSON')
+    assert.equal(redacted[3].tool_args, rows[3].tool_args, 'the path itself is kept')
+  }
+})
+
+test('beside the path of a sensitive file, Cursor attributes keep no text', () => {
+  const [row] = createRecordRedactor()([{ part_type: 'text', content_text: 'x', attributes: { client: { name: 'cursor' },
+    cursor: { hook: 'beforeReadFile', file_path: '/work/.env', some_new_field: 'ACME_WEBHOOK_KEY=made-up-Value-1234' } } }]).rows
+  assert.deepEqual(row.attributes, { client: { name: 'cursor' }, cursor: { hook: MASK, file_path: '/work/.env', some_new_field: MASK } })
+})
+
+test('KNOWN MISS: attributes past the text budget are not parsed for the path of a Cursor file read', () => {
+  const attributes = JSON.stringify({ cursor: { file_path: '/work/.env' }, pad: repeat('x', 9 * 1024 * 1024) })
+  const [row] = createRecordRedactor()([{ part_type: 'text', content_text: 'DB_HOST=internal-only', attributes }]).rows
+  assert.equal(row.content_text, 'DB_HOST=internal-only')
 })
 
 test('a sensitive-file read written again after its first write is still masked', async t => {

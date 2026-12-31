@@ -26,7 +26,7 @@ import { claimReconcileScope as claimReconcileScopeImpl, reconcileCacheRows, rec
 import { createCacheSpool, discoverSpoolTables, DEFAULT_SPOOL_BYTES_THRESHOLD } from './spool.js'
 import { INGEST_SEQ_COLUMN, INTERNAL_FIELDS } from './streaming-reader.js'
 import { createSessionPurgeStore, filterPurgedSessions } from './session-purges.js'
-import { createExportRedactor, createRecordRedactor, isExportIdentityColumn } from '../sinks/redaction.js'
+import { createExportRedactor, createRecordRedactor, isExportIdentityColumn, keptUnderFileMask } from '../sinks/redaction.js'
 import { SECRET_MASK } from '../secret_rules.js'
 
 import { createHash } from 'node:crypto'
@@ -787,6 +787,8 @@ export function createQueryStorageService({ cacheRoot, getDeclaration, getSettle
       // sink asks only for content_text. Project again after redaction.
       if (needsRedaction && scanColumns && dataset === 'ai_gateway_messages') {
         scanColumns = [...new Set([...scanColumns, 'part_type', 'tool_name', 'tool_call_id', 'tool_result_for', 'tool_args', 'conversation_id'])]
+        // A Cursor file read has its path in the attributes instead.
+        if (projected?.some(column => !keptUnderFileMask(column)) && !scanColumns.includes('attributes')) scanColumns.push('attributes')
       }
       // Running high-water of REAL (non-null) seqs seen so far, seeded with the
       // incoming watermark. `after` is this monotonic max, so a null-seq legacy

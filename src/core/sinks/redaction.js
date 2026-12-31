@@ -71,8 +71,13 @@ export function isExportIdentityColumn(key) {
 const FILE_MASK_COLUMNS = new Set(['content_text', 'tool_args', 'raw_frame'])
 
 /** @param {string} key @returns {boolean} */
-function keptUnderFileMask(key) {
+export function keptUnderFileMask(key) {
   return !FILE_MASK_COLUMNS.has(key)
+}
+
+/** The JSON columns whose own structure is read under a file mask. @param {string} key */
+function columnMode(key) {
+  return key === 'tool_args' ? 'args' : key === 'raw_frame' ? 'frame' : key === 'attributes' ? 'attributes' : undefined
 }
 
 /** @param {unknown} value @returns {Record<string, unknown> | undefined} */
@@ -92,6 +97,21 @@ function isBudgetError(error) {
 /** @param {Record<string, unknown> | undefined} object */
 function sensitivePathIn(object) {
   return object !== undefined && PATH_KEY_LIST.some(key => typeof object[key] === 'string' && sensitiveFile(/** @type {string} */ (object[key])))
+}
+
+/**
+ * Whether Cursor's hook reported reading a sensitive file. That row is no tool
+ * call, so it has no `tool_args`: its path is in `attributes.cursor.file_path`.
+ * Before #3300 the record pass masked a sensitive path there and kept the
+ * content, so a masked path is one too. An encoded column is parsed only when
+ * it can hold a path and is within the budget of the walk; the hook's own
+ * attributes are a few hundred characters beside the path.
+ * @param {unknown} attributes
+ */
+function cursorReadSensitive(attributes) {
+  if (typeof attributes === 'string' && (attributes.length * 2 > MAX_BYTES || !attributes.includes('"file_path"'))) return false
+  const file = objectValue(objectValue(attributes)?.cursor)?.file_path
+  return typeof file === 'string' && (file === MASK || sensitiveFile(file))
 }
 
 /**
@@ -160,7 +180,7 @@ export function createRowRedactor(config = {}, customOnly = false, options = {})
     const key = (row.part_type === 'tool_call' || row.part_type === 'tool_result') &&
       typeof session === 'string' && session && typeof call === 'string' && call
       ? JSON.stringify([session, call]) : undefined
-    let mask = !customOnly && typeof path === 'string' && sensitiveFile(path)
+    let mask = !customOnly && (typeof path === 'string' ? sensitiveFile(path) : cursorReadSensitive(row.attributes))
     if (!customOnly && row.part_type === 'tool_call' && key && typeof path === 'string') {
       if (toolPaths.size >= MAX_TOOL_PATHS) toolPaths.delete(toolPaths.keys().next().value)
       toolPaths.set(key, mask)
@@ -181,18 +201,21 @@ export function createRowRedactor(config = {}, customOnly = false, options = {})
 
     // `mode` narrows what a hidden file's content may keep: a top-level
     // identity column is kept verbatim, and only the row's own tool_args may
-    // keep its path keys. The same names nested in masked content are content.
-    /** @param {unknown} value @param {boolean} hide @param {number} depth @param {'preserve' | 'args' | 'path'} [mode] @returns {any} */
+    // keep its path keys, and its attributes.cursor the path of a file read.
+    // The same names nested in masked content are content.
+    /** @param {unknown} value @param {boolean} hide @param {number} depth @param {'preserve' | 'args' | 'path' | 'frame' | 'attributes' | 'cursor'} [mode] @returns {any} */
     function visit(value, hide, depth, mode) {
       if (++nodes > MAX_NODES || depth > 64) throw new Error('export redaction row exceeds traversal budget')
       if (typeof value === 'string') {
         bytes += value.length * 2
         if (bytes > MAX_BYTES) throw new Error('export redaction row exceeds text budget')
         if (mode === 'preserve') return value
+        // Content is masked whole: parsed, its numbers and key names would stay.
+        if (hide && mode !== 'path' && mode !== 'args' && mode !== 'frame') return MASK
         if (/^\s*[{[]/.test(value)) {
           try {
             const parsed = JSON.parse(value)
-            const changed = visit(parsed, hide, depth + 1, mode === 'args' ? 'args' : undefined)
+            const changed = visit(parsed, hide, depth + 1, mode === 'args' || mode === 'attributes' ? mode : undefined)
             return changed === parsed ? value : JSON.stringify(changed)
           } catch (error) {
             if (error instanceof Error && error.message.startsWith('export redaction')) throw error
@@ -216,9 +239,10 @@ export function createRowRedactor(config = {}, customOnly = false, options = {})
       const step = (key, child) => {
         const childMode = mode === 'preserve' ||
           (depth === 0 && typeof key === 'string' && (isExportIdentityColumn(key) || preserve?.has(key))) ? 'preserve'
-          : depth === 0 && key === 'tool_args' ? 'args'
-            : mode === 'args' && typeof key === 'string' && PATH_KEYS.has(key) ? 'path'
-              : undefined
+          : depth === 0 && typeof key === 'string' ? columnMode(key)
+            : (mode === 'args' && typeof key === 'string' && PATH_KEYS.has(key)) || (mode === 'cursor' && key === 'file_path') ? 'path'
+              : mode === 'attributes' && key === 'cursor' ? 'cursor'
+                : undefined
         const fileHide = hide && !(depth === 0 && typeof key === 'string' && keptUnderFileMask(key))
         const changed = visit(child, fileHide || (!customOnly && typeof key === 'string' && CREDENTIAL_KEYS.test(key)), depth + 1, childMode)
         if (changed !== child) (changes ??= []).push([key, changed])
@@ -252,7 +276,7 @@ export function createRowRedactor(config = {}, customOnly = false, options = {})
       bytes = 0
       let changed
       try {
-        changed = visit(value, hideKey, 1, key === 'tool_args' ? 'args' : undefined)
+        changed = visit(value, hideKey, 1, columnMode(key))
       } catch (error) {
         if (!isBudgetError(error)) throw error
         changed = redactFlatColumn(key, value, hideKey, redactText)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SECRET_MASK as MASK, isSensitiveFile, redactSecretText } from '../../src/core/secret_rules.js'
+import { CREDENTIAL_KEYS, SECRET_MASK as MASK, isSensitiveFile, redactSecretText } from '../../src/core/secret_rules.js'
 
 // Seeded so a failure names the same token on every run. Tokens are built at
 // runtime rather than written out, so no literal in this file looks like a
@@ -234,6 +234,101 @@ test('an AWS secret access key and session token are masked in the credentials f
     [`credentials: { secretAccessKey: '${secret}' }`, `credentials: { secretAccessKey: '${MASK}' }`],
   ]
   for (const [text, expected] of masked) assert.equal(redactSecretText(text), expected)
+})
+
+// Issue #3300: `\b` cannot start a name after an underscore or inside camelCase.
+test('a credential name is masked with a prefix as without one, in every form it is written', () => {
+  const value = 'made-up-Value-1234'
+  for (const name of ['password', 'passwd', 'api_key', 'access_token', 'client_secret', 'secret_key', 'secret_access_key', 'aws_session_token']) {
+    const camel = name.replace(/_(.)/g, (_, letter) => letter.toUpperCase())
+    const names = [name, 'acme_' + name, 'acme-' + name.replaceAll('_', '-'), 'acme' + camel[0].toUpperCase() + camel.slice(1)]
+    for (const written of [...names, ...names.map(each => each.toUpperCase())]) {
+      for (const form of [`${written}=@`, `export ${written}='@'`, `${written}: @`, `{"${written}": "@"}`, `{\\"${written}\\":\\"@\\"}`]) {
+        assert.equal(redactSecretText(form.replace('@', value)), form.replace('@', MASK))
+      }
+      assert.ok(CREDENTIAL_KEYS.test(written), written)
+    }
+  }
+})
+
+test('a name that only looks like a credential name keeps its value', () => {
+  for (const text of ['PORT=3000', 'MONKEY=banana', 'ACME_PASSWORD_MIN_LENGTH=12', 'acmePasswordLabel: "Your password"',
+    'KEYBOARD_LAYOUT=german', 'primary_key: account_id', 'PASSWORDLESS=enabled', 'the ACME_API_KEY field is shown once']) {
+    assert.equal(redactSecretText(text), text)
+  }
+  for (const name of ['monkey', 'password_min_length', 'keyboard', 'primary_key', 'tokens']) assert.ok(!CREDENTIAL_KEYS.test(name), name)
+})
+
+test('an unquoted word of code is no value of a prefixed name, anything more is', () => {
+  for (const text of ['resetPassword = async () => {', 'forgotPassword: true', 'const dbPassword = await read()', 'openaiApiKey: string',
+    'dbPassword: string | null', '{ dbPassword: string }', '"ACME_API_KEY": null,', 'ACME_PASSWORD=None']) {
+    assert.equal(redactSecretText(text), text)
+  }
+  for (const value of ['trueblue1', 'string-1234', 'null.and.void', 'async1', 'hunter(2)', 'true!', 'function(x', 'true)zzz']) {
+    assert.equal(redactSecretText(`ACME_PASSWORD=${value} next`), `ACME_PASSWORD=${MASK} next`)
+  }
+  for (const value of ['true', 'string', 'function(x']) {
+    assert.equal(redactSecretText(`ACME_PASSWORD="${value}"`), `ACME_PASSWORD="${MASK}"`)
+  }
+})
+
+test('an empty value takes nothing from the next line, nor the next name on its own', () => {
+  // The last three are line breaks as escaped text writes them.
+  for (const end of ['\n', '\r\n', '\n\n  ', '\r\n\t', '\\n', '\\r\\n', '\\\\n']) {
+    for (const [text, expected] of [
+      ['DB_PASSWORD=@PORT=3000', 'DB_PASSWORD=@PORT=3000'],
+      ['DB_PASSWORD=made-up-1234@PORT=3000', `DB_PASSWORD=${MASK}@PORT=3000`],
+      ['DB_PASSWORD=@ACME_API_KEY="made-up-1234"', `DB_PASSWORD=@ACME_API_KEY="${MASK}"`],
+      ['adminPassword:@dbPassword: made-up-1234', `adminPassword:@dbPassword: ${MASK}`],
+      ['adminPassword:@"dbPassword": "made-up-1234"', `adminPassword:@"dbPassword": "${MASK}"`],
+      ["adminPassword: @'dbPassword': 'made-up-1234'", `adminPassword: @'dbPassword': '${MASK}'`],
+      ['db_password =@service.api-key = made-up-1234', `db_password =@service.api-key = ${MASK}`],
+      ['acmeSessionToken:@"dbPassword": "made-up-1234"', `acmeSessionToken:@"dbPassword": "${MASK}"`],
+    ]) assert.equal(redactSecretText(text.replace('@', end)), expected.replace('@', end))
+  }
+  for (const [text, expected] of [
+    ['DB_PASSWORD= ACME_API_KEY="made-up-1234"', `DB_PASSWORD= ACME_API_KEY="${MASK}"`],
+    ["DB_PASSWORD=\tdbPassword='made-up-1234'", `DB_PASSWORD=\tdbPassword='${MASK}'`],
+    ['ACME_PASSWORD= ACME_SESSION_TOKEN="made-up-1234"', `ACME_PASSWORD= ACME_SESSION_TOKEN="${MASK}"`],
+    ['adminPassword: "dbPassword": "made-up-1234"', `adminPassword: "dbPassword": "${MASK}"`],
+    ["adminPassword: 'dbPassword' : 'made-up-1234'", `adminPassword: 'dbPassword' : '${MASK}'`],
+    ['adminPassword: \\"dbPassword\\": \\"made-up-1234\\"', `adminPassword: \\"dbPassword\\": \\"${MASK}\\"`],
+    ['acmeSessionToken: "dbPassword": "made-up-1234"', `acmeSessionToken: "dbPassword": "${MASK}"`],
+    // Without the second quote before the sign it is a value.
+    ['dbPassword: "aPassword=="', `dbPassword: "${MASK}"`],
+    ["dbPassword: 'aPassword:1'", `dbPassword: '${MASK}'`],
+    // Escaped text: each line for itself, and a value ends at the break.
+    ['DB_PASSWORD=made-up-1234\\nACME_API_KEY=\\"made-up-5678\\"', `DB_PASSWORD=${MASK}\\nACME_API_KEY=\\"${MASK}\\"`],
+    ['dbPassword: string\\n  acmeApiKey: string\\r\\n', 'dbPassword: string\\n  acmeApiKey: string\\r\\n'],
+    ['ACME_PASSWORD=made\\up\\1234 rest', `ACME_PASSWORD=${MASK} rest`],
+    ['ACME_PASSWORD=made-up\\nine', `ACME_PASSWORD=${MASK}\\nine`],
+  ]) assert.equal(redactSecretText(text), expected)
+})
+
+test('a prefixed name takes nothing from what the other rules mask', () => {
+  for (const [text, expected] of [
+    ['password="function(x"', `password="${MASK}"`],
+    ['api_key=true)zzz', `api_key=${MASK}`],
+    ['password: string', `password: ${MASK}`],
+    ['password = async () => {', `password = ${MASK} () => {`],
+    // Two names, one value: the plain name keeps it.
+    ['dbPassword: password = "madeup82"', `dbPassword: password = "${MASK}"`],
+    ['acmeApiKey=password:madeup82', `acmeApiKey=${MASK}`],
+    ['dbPassword=api_key="madeup82" rest', `dbPassword=${MASK}"${MASK}" rest`],
+    ['dbPassword: X-Amz-Security-Token="madeup82"', `dbPassword: ${MASK}"${MASK}"`],
+    [`dbPassword: a,${generator(41).string(40, ALNUM)}`, `dbPassword: a,${MASK}`],
+  ]) assert.equal(redactSecretText(text), expected)
+})
+
+test('a long run of prefix-like characters is read in linear time', () => {
+  for (const unit of ['A', 'ACME_', 'acme_password', 'secret_', 'API_KEY ', 'password  =', 'password: true ', 'password=' + ' '.repeat(5000), 'ACME_PASSWORD= ', 'ACME_PASSWORD= ' + 'a'.repeat(5000) + '_password=',
+    'ACME_PASSWORD=made-up\\n', 'ACME_PASSWORD=\\n', 'ACME_PASSWORD= "']) {
+    const text = unit.repeat(2_000_000 / unit.length)
+    const started = performance.now()
+    redactSecretText(text)
+    CREDENTIAL_KEYS.test(text)
+    assert.ok(performance.now() - started < 2000, unit)
+  }
 })
 
 test('a session token key counts only where AWS writes it: quoted, or with the aws prefix', () => {
