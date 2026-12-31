@@ -422,6 +422,32 @@ export const CORE_COMMAND_ARGS = {
       positional: ['id'],
     },
   },
+  'insight get': {
+    usage: 'hyp insight get <id> [--remote <target>]',
+    schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        remote: { type: 'string' },
+      },
+      positional: ['id'],
+    },
+  },
+  'insight mark': {
+    usage: 'hyp insight mark <id> <open|fixed|dismissed> [--reason <text>] [--link <url>]... [--remote <target>]',
+    schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        state: { type: 'string', enum: ['open', 'fixed', 'dismissed'] },
+        reason: { type: 'string' },
+        // Repeatable; a URL with a literal comma must percent-encode it, as in `recommendation mark`.
+        link: { type: 'array', items: { type: 'string' } },
+        remote: { type: 'string' },
+      },
+      positional: ['id', 'state'],
+    },
+  },
   'report get': {
     usage: 'hyp report get <kind> <period> <id> [path] | <rec-id> [--output <file>] [--org <org>] [--remote <target>]',
     schema: {

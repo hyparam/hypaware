@@ -34,6 +34,8 @@ const runRemoteMint = lazy(() => import('./remote_commands.js'), 'runRemoteMint'
 const runRemoteRemove = lazy(() => import('./remote_commands.js'), 'runRemoteRemove')
 const runRemoteTokens = lazy(() => import('./remote_commands.js'), 'runRemoteTokens')
 const runRemoteTokensRevoke = lazy(() => import('./remote_commands.js'), 'runRemoteTokensRevoke')
+const runInsightGet = lazy(() => import('./insight_commands.js'), 'runInsightGet')
+const runInsightMark = lazy(() => import('./insight_commands.js'), 'runInsightMark')
 const runRecommendationDelete = lazy(() => import('./report_commands.js'), 'runRecommendationDelete')
 const runRecommendationGet = lazy(() => import('./report_commands.js'), 'runRecommendationGet')
 const runRecommendationList = lazy(() => import('./report_commands.js'), 'runRecommendationList')
@@ -1183,6 +1185,44 @@ function buildCoreCommands(registry) {
       ].join('\n'),
       run: runRecommendationDelete,
     },
+    // @ref LLP 0659#commands [implements]: operators only on the server, so not in primary help
+    makeGroupCommand({
+      registry,
+      name: 'insight',
+      category: 'additional',
+      audience: 'operator',
+      summary: "Read and close the server's daily insights",
+      help: [
+        'An insight is a problem the server found in the recorded AI work of the',
+        "organization. Copy its id (hypins-qcyx22sjav) from the Insights feed.",
+        'For operators, signed in with hyp remote login. --remote <target> names',
+        'the server.',
+        '',
+        "To start a client on one, see 'hyp fix'.",
+      ].join('\n'),
+    }),
+    {
+      name: 'insight get',
+      summary: 'Read one insight, with its likely cause and the evidence behind it',
+      usage: coreUsage('insight get'),
+      help: [
+        'Printed as Markdown: the problem, the goal, its likely cause, what was',
+        'not established, the proposed fix, the recorded moments behind it, and',
+        'who closed it, if someone did.',
+      ].join('\n'),
+      run: runInsightGet,
+    },
+    {
+      name: 'insight mark',
+      summary: 'Close an insight as fixed or dismissed, or open it again',
+      usage: coreUsage('insight mark'),
+      help: [
+        'A closed insight leaves the feed for the whole team. --link (repeatable)',
+        'takes absolute http(s) URLs, such as the pull request. --reason says why,',
+        'and later runs read it. Neither is required.',
+      ].join('\n'),
+      run: runInsightMark,
+    },
     {
       // @ref LLP 0610#decision [implements]: acting on a recommendation is a top-level journey; `report fix` is the alias
       name: 'fix',
@@ -1193,10 +1233,12 @@ function buildCoreCommands(registry) {
       usage: coreUsage('fix'),
       help: [
         "The id is a recommendation's, as 'hyp recommendation list' prints",
-        '(hyprec-qcyx22sjav). HypAware checks the recommendation still',
+        "(hyprec-qcyx22sjav), or an insight's from the Insights feed",
+        '(hypins-qcyx22sjav). HypAware checks the recommendation still',
         'exists and starts a recorded client in the current directory with',
         "instructions to read it through 'hyp recommendation get <id>' and make the",
-        'change here; nothing is written to disk. Recorded means attached, or',
+        'change here; nothing is written to disk. For an insight the client gives',
+        'you a short plan first and waits. Recorded means attached, or',
         'configured with no attach marker to write, as codex is in its transcript',
         'mode. With no id on a terminal, pick a report (newest first), then one',
         'of its recommendations (--kind, --period and --limit narrow which',

@@ -51,7 +51,7 @@ const execFileAsync = promisify(execFile)
  * @param {unknown} value
  * @returns {string}
  */
-const esc = (value) => escapeForDisplay(String(value))
+export const esc = (value) => escapeForDisplay(String(value))
 
 /**
  * The client picker, asked under the deadline `hyp ask` puts on the same
@@ -1111,10 +1111,23 @@ export async function runReportFix(argv, ctx, deps = {}) {
   let report
   const id = gate.params.id !== undefined ? String(gate.params.id).trim() : ''
   if (id) {
+    // @ref LLP 0659#fix [implements]: an insight's id starts a client on it the same way
+    const insights = await import('./insight_commands.js')
+    if (insights.INSIGHT_ID_RE.test(id)) {
+      if (gate.params.org !== undefined) {
+        ctx.stderr.write('hyp fix: --org does not apply to an insight - it is looked up in the organization you are signed in to\n')
+        return 2
+      }
+      const insight = await insights.readInsight({ ctx, params: gate.params, cmd: 'fix', id })
+      if (typeof insight === 'number') return insight
+      const launcher = await fixLauncher(ctx, deps, { interactive, ask, io })
+      if (typeof launcher === 'number') return launcher
+      return startFix(ctx, deps, { launcher, title: insight.title, prompt: insights.insightPrompt(insight, gate.params) })
+    }
     // Grammar first, as the server does: an id that could never have been
     // minted is refused without a round trip.
     if (!RECOMMENDATION_ID_RE.test(id)) {
-      ctx.stderr.write(`hyp fix: '${id}' is not a recommendation id - take one from 'hyp recommendation list' (they look like hyprec-qcyx22sjav)\n`)
+      ctx.stderr.write(`hyp fix: '${id}' is not a recommendation id - take one from 'hyp recommendation list' (they look like hyprec-qcyx22sjav), or an insight's from the Insights feed (hypins-qcyx22sjav)\n`)
       return 2
     }
     const found = await resolveRecommendation({ ctx, gate, resolved, cmd: 'fix' }, id)
@@ -1256,36 +1269,9 @@ export async function runReportFix(argv, ctx, deps = {}) {
     report = hit.report
   }
 
-  // 2. Which client: attached and on PATH, asked only when that is ambiguous.
-  const clients = await askableClients(ctx, deps.collectStatus ? { collectStatus: deps.collectStatus } : {})
-  const descriptors = await buildWalkthroughClientDescriptorMap()
-  const launchers = await (deps.resolveLaunchers ?? resolveLaunchers)({ clients, descriptors, env: ctx.env })
-  if (launchers.length === 0) {
-    ctx.stderr.write('hyp fix: no recorded client can be started here.\n')
-    ctx.stderr.write(`  ${attachHint(descriptors)}\n`)
-    return 1
-  }
-  /** @type {FirstAskLauncher | undefined} */
-  let launcher = launchers[0]
-  if (launchers.length > 1 && interactive) {
-    const outcome = await pickClient(ask, ctx, {
-      box: true,
-      title: 'Which client should make the change?',
-      options: launchers.map((l) => ({ value: l.client, label: l.label })),
-      ...io,
-    }, deps.pickDeadlineMs)
-    // An expired deadline leaves `launcher` as it was: the first one, which
-    // is what a run that could not prompt at all starts.
-    if ('timedOut' in outcome) {
-      ctx.stdout.write(PICK_DEADLINE_NOTICE)
-    } else {
-      launcher = 'client' in outcome ? launchers.find((l) => l.client === outcome.client) : undefined
-      if (!launcher) {
-        ctx.stdout.write('Nothing started.\n')
-        return 0
-      }
-    }
-  }
+  // 2. Which client.
+  const launcher = await fixLauncher(ctx, deps, { interactive, ask, io })
+  if (typeof launcher === 'number') return launcher
 
   // 3. The page, fetched here only to prove the id still names one and to
   // put its title on the launch line. The client reads it itself, through
@@ -1323,6 +1309,60 @@ export async function runReportFix(argv, ctx, deps = {}) {
       : '') +
     ` When the change is landed, run \`${markCommand} applied --reason "<one line>" --link <PR url>${markFlags}\`; ` +
     `if the recommendation should not be done, run \`${markCommand} dismissed --reason "<why>"${markFlags}\`.`
+  return startFix(ctx, deps, { launcher, title, prompt })
+}
+
+/**
+ * Which client `hyp fix` starts: attached and on PATH, asked only when that is
+ * ambiguous.
+ *
+ * @param {CommandRunContext} ctx
+ * @param {NonNullable<Parameters<typeof runReportFix>[2]>} deps
+ * @param {{ interactive: boolean, ask: typeof select, io: { stdin?: any, stdout: NodeJS.WritableStream, env: NodeJS.ProcessEnv } }} how
+ * @returns {Promise<FirstAskLauncher | number>} an exit code when none is started
+ */
+async function fixLauncher(ctx, deps, { interactive, ask, io }) {
+  const clients = await askableClients(ctx, deps.collectStatus ? { collectStatus: deps.collectStatus } : {})
+  const descriptors = await buildWalkthroughClientDescriptorMap()
+  const launchers = await (deps.resolveLaunchers ?? resolveLaunchers)({ clients, descriptors, env: ctx.env })
+  if (launchers.length === 0) {
+    ctx.stderr.write('hyp fix: no recorded client can be started here.\n')
+    ctx.stderr.write(`  ${attachHint(descriptors)}\n`)
+    return 1
+  }
+  /** @type {FirstAskLauncher | undefined} */
+  let launcher = launchers[0]
+  if (launchers.length > 1 && interactive) {
+    const outcome = await pickClient(ask, ctx, {
+      box: true,
+      title: 'Which client should make the change?',
+      options: launchers.map((l) => ({ value: l.client, label: l.label })),
+      ...io,
+    }, deps.pickDeadlineMs)
+    // An expired deadline leaves `launcher` as it was: the first one, which
+    // is what a run that could not prompt at all starts.
+    if ('timedOut' in outcome) {
+      ctx.stdout.write(PICK_DEADLINE_NOTICE)
+    } else {
+      launcher = 'client' in outcome ? launchers.find((l) => l.client === outcome.client) : undefined
+      if (!launcher) {
+        ctx.stdout.write('Nothing started.\n')
+        return 0
+      }
+    }
+  }
+  return launcher
+}
+
+/**
+ * Start the client, in the directory the command was typed in.
+ *
+ * @param {CommandRunContext} ctx
+ * @param {NonNullable<Parameters<typeof runReportFix>[2]>} deps
+ * @param {{ launcher: FirstAskLauncher, title: string, prompt: string }} brief
+ * @returns {Promise<number>}
+ */
+async function startFix(ctx, deps, { launcher, title, prompt }) {
   ctx.stdout.write(`\nStarting ${launcher.label} on "${esc(title)}"...\n\n`)
   const result = await (deps.launchClient ?? launchClient)({ launcher, prompt, cwd: ctx.cwd, env: ctx.env })
   if (!result.ok) {
@@ -1483,7 +1523,7 @@ function shellWord(s) {
  * @param {Record<string, unknown>} params the gate's parsed params
  * @returns {string[]}
  */
-function targetFlags(params) {
+export function targetFlags(params) {
   return ['org', 'remote'].flatMap((f) => params[f] !== undefined ? [`--${f} ${shellWord(String(params[f]))}`] : [])
 }
 
@@ -1698,7 +1738,7 @@ function statusLines({ status, history }) {
  * @param {string} s
  * @returns {string}
  */
-function oneLine(s) {
+export function oneLine(s) {
   return s.replace(/\s+/g, ' ').trim()
 }
 
@@ -1710,7 +1750,7 @@ function oneLine(s) {
  * @param {string} s
  * @returns {boolean}
  */
-function isHttpUrl(s) {
+export function isHttpUrl(s) {
   try {
     const u = new URL(s)
     return u.protocol === 'http:' || u.protocol === 'https:'
@@ -1998,7 +2038,7 @@ export async function runRecommendationDelete(argv, ctx) {
  * @ref LLP 0155#target [implements]: target defaults like bare --remote; the endpoint derives from the one registered URL
  * @ref LLP 0293#one-contract [implements]: a token the gate validated is the token the command acts on
  */
-function resolveReportsTarget(params, ctx, cmd) {
+export function resolveReportsTarget(params, ctx, cmd) {
   const remote = params.remote
   const target = remote !== undefined ? canonicalRemoteName(String(remote), ctx.config) : effectiveDefaultRemote(ctx.config)
   // Own-key read: an inherited Object.prototype member is truthy, so a target
@@ -2051,7 +2091,7 @@ function applyOrgParam(params, url) {
  * @returns {Promise<{ ok: true, response: Response } | { ok: false, error: string, exitCode: number }>}
  * @ref LLP 0155#write-401 [implements]: a write 401 that survives the retry is ambiguous - say both expiry and missing scope
  */
-async function reportsRequest({ ctx, target, identityBase, write, cmd }, send) {
+export async function reportsRequest({ ctx, target, identityBase, write, cmd }, send) {
   if (typeof (/** @type {unknown} */ (globalThis.fetch)) !== 'function') {
     return { ok: false, error: `${NO_FETCH_MESSAGE} for 'hyp ${cmd}'`, exitCode: 1 }
   }
@@ -2136,7 +2176,7 @@ function mapRefreshError(err, target) {
  * @param {string} [unnamed] what to say when the body names no error
  * @returns {Promise<string>}
  */
-async function describeErrorResponse(response, unnamed) {
+export async function describeErrorResponse(response, unnamed) {
   const parsed = /** @type {any} */ (await response.json().catch(() => null))
   const code = typeof parsed?.error === 'string' ? parsed.error : null
   const detail = typeof parsed?.detail === 'string' ? parsed.detail : null
