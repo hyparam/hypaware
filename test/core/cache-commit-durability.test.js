@@ -503,3 +503,104 @@ test('a version published by another writer during the sync still wins', async (
   assert.deepEqual(staged(path.dirname(target)), [])
   await fsp.rm(dir, { recursive: true, force: true })
 })
+
+test('files finished together are opened a few at a time, and one aborted while it waits never is', async () => {
+  const dir = await tempDir('hyp-iceberg-durable-')
+  const newWriter = await localWriterFactory()
+  const realOpen = fs.openSync
+  const realClose = fs.closeSync
+  /** @type {Set<number>} */
+  const open = new Set()
+  let most = 0
+  let droppedOpened = false
+  const targets = Array.from({ length: 40 }, (_, i) => path.join(dir, 'data', `${i}-deletes.puffin`))
+  try {
+    fs.openSync = /** @type {typeof fs.openSync} */ ((/** @type {any[]} */ ...args) => {
+      const fd = /** @type {any} */ (realOpen)(...args)
+      if (String(args[0]).includes('.tmp.')) open.add(fd)
+      if (String(args[0]).includes('dropped')) droppedOpened = true
+      most = Math.max(most, open.size)
+      return fd
+    })
+    fs.closeSync = (fd) => {
+      open.delete(fd)
+      return realClose(fd)
+    }
+    const dropped = newWriter(pathToFileURL(path.join(dir, 'data', 'dropped.puffin')).href)
+    const finishes = targets.map((target) => {
+      const writer = newWriter(pathToFileURL(target).href)
+      writer.appendBytes(new TextEncoder().encode(target))
+      return writer.finish()
+    })
+    dropped.appendBytes(new TextEncoder().encode('dropped'))
+    const droppedFinish = Promise.resolve(dropped.finish())
+    dropped.abort?.()
+    await assert.rejects(droppedFinish, /local iceberg write aborted/)
+    await Promise.all(finishes)
+  } finally {
+    fs.openSync = realOpen
+    fs.closeSync = realClose
+  }
+  assert.equal(droppedOpened, false)
+  assert.ok(most <= 3, `${most} staged files were open at once`)
+  for (const target of targets) assert.equal(fs.readFileSync(target, 'utf8'), target)
+  await fsp.rm(dir, { recursive: true, force: true })
+})
+
+test('a file whose table is removed while it waits fails, and the directory stays gone', async () => {
+  const dir = await tempDir('hyp-iceberg-durable-')
+  const newWriter = await localWriterFactory()
+  const realFsync = fs.fsync
+  /** @type {((err: Error | null) => void)[]} */
+  const held = []
+  const finish = (/** @type {string} */ name) => {
+    const writer = newWriter(pathToFileURL(path.join(dir, name)).href)
+    writer.appendBytes(new TextEncoder().encode(name))
+    return Promise.resolve(writer.finish())
+  }
+  try {
+    fs.fsync = /** @type {typeof fs.fsync} */ ((/** @type {number} */ _fd, /** @type {(err: Error | null) => void} */ callback) => {
+      held.push(callback)
+    })
+    const [failing, ...others] = ['a', 'b', 'c'].map((name) => finish(path.join('other', name)))
+    const late = finish(path.join('events', 'late.puffin'))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(held.length, 3)
+    fs.rmSync(path.join(dir, 'events'), { recursive: true })
+
+    // The turn of the file that fails goes to the one that waits.
+    held[0](errno('ENOSPC: no space left on device, fsync', 'ENOSPC'))
+    await assert.rejects(failing, { code: 'ENOSPC' })
+    await assert.rejects(late, { code: 'ENOENT' })
+    held[1](null)
+    held[2](null)
+    await Promise.all(others)
+  } finally {
+    fs.fsync = realFsync
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'events')), false)
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'other')).sort(), ['b', 'c'])
+  await fsp.rm(dir, { recursive: true, force: true })
+})
+
+test('a close that fails is not repeated, and the staged file goes', async () => {
+  const dir = await tempDir('hyp-iceberg-durable-')
+  const target = path.join(dir, 'data', 'one.parquet')
+  const writer = (await localWriterFactory())(pathToFileURL(target).href)
+  writer.appendBytes(new TextEncoder().encode('bytes'))
+  const realClose = fs.closeSync
+  let closes = 0
+  try {
+    fs.closeSync = (fd) => {
+      closes++
+      realClose(fd)
+      throw errno('EIO: i/o error, close', 'EIO')
+    }
+    await assert.rejects(Promise.resolve(writer.finish()), { code: 'EIO' })
+  } finally {
+    fs.closeSync = realClose
+  }
+  assert.equal(closes, 1)
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'data')), [])
+  await fsp.rm(dir, { recursive: true, force: true })
+})
