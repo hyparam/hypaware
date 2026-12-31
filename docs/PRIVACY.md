@@ -557,13 +557,21 @@ or without a `Bearer` prefix, bearer tokens, HTTP Basic credentials (`Basic`
 followed by 16 or more base64 characters; the scheme name must be capitalized),
 credential-bearing database URLs, private keys, named credential fields, and
 password/API-key assignments, including JSON keys written in quotes or escaped
-quotes (`"password": "..."`). The quoted-key and HTTP Basic rules need
+quotes (`"password": "..."`). The names are password, passwd, API key, access
+token, client secret and secret key, also with a prefix, such as `ACME_PASSWORD`,
+`acmePassword` or `ANTHROPIC_API_KEY`. The value of another name, such as
+`ACME_TOKEN`, `ACME_WEBHOOK_KEY` or `ACME_SIGNING_SECRET`, is masked only when
+another rule here matches it. The quoted-key and HTTP Basic rules need
 HypAware 1.59.0 or later. They also run when content is recorded, where they
 can mask text that only looks like a credential, such as
 `"apiKey": process.env.API_KEY` or "Visual Basic ApplicationsForOffice", and
-what they mask there cannot be restored. They also mask file-tool
+what they mask there cannot be restored. After a name whose prefix ends in a
+letter, a digit or `_`, such as `ACME_PASSWORD` or `acmePassword`, the value has
+to stand on the same line, and an unquoted value that is only a word of code,
+such as `true`, `null` or `string`, is kept. The built-ins also mask file-tool
 payloads for `.env` variants, private-key files, common credential stores and
-shell configuration/history. Template files such as `.env.example` do not
+shell configuration/history, and the content that Cursor's file-read hook reports
+for such a file. Template files such as `.env.example` do not
 trigger full-file masking, though credential patterns still apply.
 
 AWS secret access keys and session tokens are recognized by the name AWS writes
@@ -609,7 +617,8 @@ embedded in a path or URL, most secrets in standard base64 (they usually
 contain `+` or `/`), and about 3% of random 32-character tokens. It is on by
 default, like the other built-ins, with no switch to turn it off.
 
-File masking uses recorded tool arguments and call/result links. A named file
+File masking uses recorded tool arguments and call/result links, and for Cursor's
+file-read hook the path it reports. A named file
 read whose path cannot be established within the current export scan has its
 output masked conservatively. This can remove ordinary read output, especially
 when its call was exported on an earlier tick. Arbitrary shell commands are
