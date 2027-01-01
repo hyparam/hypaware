@@ -1550,7 +1550,7 @@ export function targetFlags(params) {
  * @param {Record<string, unknown>} params the gate's parsed params
  * @returns {string}
  */
-function queryTargetFlags(resolved, params) {
+export function queryTargetFlags(resolved, params) {
   const org = params.org === undefined ? '' : String(params.org)
   return `--remote ${shellWord(resolved.target)}${org ? ` --org ${shellWord(org)}` : ''}`
 }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 
 import { runInsightGet, runInsightMark } from '../../src/core/cli/insight_commands.js'
 import { runReportFix } from '../../src/core/cli/report_commands.js'
+import { remoteTokenEnvVar } from '../../src/core/remote/credentials.js'
 
 /** @import { TestContext } from 'node:test' */
 
@@ -33,12 +34,12 @@ function stub(t, status, json) {
   return calls
 }
 
-function context(url = 'https://hyp.internal') {
+function context(url = 'https://hyp.internal', remote = 'prod') {
   /** @type {string[]} */ const out = []
   /** @type {string[]} */ const err = []
   const ctx = /** @type {any} */ ({
-    cwd: '/work', env: { HYP_HOME: '/tmp/none', HYP_REMOTE_TOKEN_PROD: 'tok' },
-    config: { version: 2, query: { remotes: { prod: { url } }, default_remote: 'prod' } },
+    cwd: '/work', env: { HYP_HOME: '/tmp/none', [remoteTokenEnvVar(remote)]: 'tok' },
+    config: { version: 2, query: { remotes: { [remote]: { url } }, default_remote: remote } },
     stdin: { isTTY: false },
     stdout: { write: (/** @type {string} */ s) => out.push(s) }, stderr: { write: (/** @type {string} */ s) => err.push(s) },
   })
@@ -107,8 +108,22 @@ test('insight mark sends the state with its link and reason, and needs neither',
   assert.equal(calls[0].url, `https://hyp.internal/v1/org/daily-insights/${ID}/mark`)
   assert.deepEqual(calls[0].body, { state: 'fixed', reason: 'Landed', links: ['https://github.com/a/b/pull/1'], via: 'cli' })
   assert.equal(out.join(''), `marked ${ID} [fixed]\tMigration run on staging\n  reason: Landed\n  link: https://github.com/a/b/pull/1\n`)
+  const dismissals = stub(t, 200, { run: { ...RUN, state: 'dismissed' } })
+  out.length = 0
   assert.equal(await runInsightMark([ID, 'dismissed'], ctx), 0)
-  assert.deepEqual(calls[1].body, { state: 'dismissed', via: 'cli' })
+  assert.deepEqual(dismissals[0].body, { state: 'dismissed', via: 'cli' })
+  assert.equal(out.join(''), `marked ${ID} [dismissed]\tMigration run on staging\n`)
+})
+
+test('a remote registered under a path and with a query keeps both on each insight route', async (t) => {
+  const calls = stub(t, 200, ANSWER)
+  const { ctx } = context('https://hyp.internal/base/v1/mcp?region=eu')
+  assert.equal(await runInsightGet([ID], ctx), 0)
+  assert.equal(await runInsightMark([ID, 'fixed'], ctx), 0)
+  assert.deepEqual(calls.map(({ method, url }) => [method, url]), [
+    ['GET', `https://hyp.internal/base/v1/org/daily-insights/${ID}?region=eu`],
+    ['PUT', `https://hyp.internal/base/v1/org/daily-insights/${ID}/mark?region=eu`],
+  ])
 })
 
 test('a wrong id, state or link is refused before a request, and a refusal says why', async (t) => {
@@ -143,6 +158,14 @@ test('fix starts a client on an insight, and on one that is only a question', as
   assert.match(launches[1].prompt, /only a question\. Answer it/)
   assert.match(launches[1].prompt, /If the answer calls for a change, give the user a short plan and wait/)
   assert.doesNotMatch(launches[1].prompt, /The goal|proposed fix/)
+})
+
+test('fix quotes a remote whose name is not one shell word', async (t) => {
+  stub(t, 200, ANSWER)
+  const { ctx } = context(undefined, 'dev&qa'), { launches, deps } = client()
+  assert.equal(await runReportFix([ID, '--remote', 'dev&qa'], ctx, deps), 0)
+  assert.ok(launches[0].prompt.includes("`hyp sql --remote 'dev&qa'`"))
+  assert.equal(launches[0].prompt.replaceAll("'dev&qa'", '').includes('dev&qa'), false, 'quoted wherever it stands')
 })
 
 test('fix refuses --org with an insight and starts nothing when it cannot be read', async (t) => {

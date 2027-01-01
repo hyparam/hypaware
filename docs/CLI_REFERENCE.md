@@ -851,9 +851,9 @@ hyp insight get <id> [--remote <target>]
 Prints one of the server's daily insights as Markdown: the problem, the goal
 (what will be true once it is dealt with), its likely cause, what was not established, the proposed fix, the recorded moments behind
 it, and who closed it. Copy the id from the Insights feed. Insights are open to
-operators signed in with `hyp remote login`, and an id is looked up in the
-organization that session is for. A malformed id returns `2`. An unknown id, or
-a server too old to look one up, returns `1`.
+HypAware Cloud operators signed in with `hyp remote login`, and an id is looked
+up in the organization that session is for. A malformed id returns `2`. An
+unknown id, or a server too old to look one up, returns `1`.
 
 ```sh
 hyp insight get hypins-qcyx22sjav
@@ -867,8 +867,9 @@ hyp insight mark <id> <open|fixed|dismissed> [--reason <text>] [--link <url>]...
 
 Closes an insight as `fixed` or `dismissed`, or opens it again. A closed insight
 leaves the feed for the whole team. `--link` is repeatable and takes absolute
-`http(s)` URLs, such as the pull request. `--reason` says why, and later runs
-read it. Neither is required. The server keeps who did it and when.
+`http(s)` URLs, such as the pull request (a value with a literal comma is split
+on it, so percent-encode one). `--reason` says why, and later runs read it.
+Neither is required. The server keeps who did it and when.
 
 ```sh
 hyp insight mark hypins-qcyx22sjav fixed --link https://github.com/hyparam/hypaware/pull/912

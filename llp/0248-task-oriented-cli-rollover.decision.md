@@ -18,6 +18,7 @@
 **Extended-by:** LLP 0613 (#tree, #aliases: `plugin new|doctor` are canonical again; `dev plugin new|doctor` become aliases and the `dev` group leaves help)
 **Extended-by:** LLP 0614 (#tree: recommendations get their own `recommendation` group; `report` keeps the report commands)
 **Extended-by:** LLP 0628 (#tree, #aliases: `grep` and `sql` become top-level journeys; `query grep` and `query sql` become their aliases)
+**Extended-by:** LLP 0659 (#tree: `insight get|mark` joins it)
 
 ## Context {#context}
 
