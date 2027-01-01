@@ -12,7 +12,7 @@ import path from 'node:path'
 
 import { maintainCache } from '../../src/core/cache/maintenance.js'
 import { appendRowsToSourceTable, readCursorSync } from '../../src/core/cache/partition.js'
-import { readRowsFromTable } from '../../src/core/cache/iceberg/store.js'
+import { readRowsFromTable, deleteMatchingRows } from '../../src/core/cache/iceberg/store.js'
 import { aiGatewayDatasetRegistration } from '../../hypaware-core/plugins-workspace/ai-gateway/src/dataset.js'
 import { deriveIsUserInput } from '../../hypaware-core/plugins-workspace/ai-gateway/src/is_user_input.js'
 import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-workspace/ai-gateway/src/message_projector.js'
@@ -201,6 +201,46 @@ test('maintenance fills is_user_input into a partition written before it, once',
     const second = await run()
     assert.equal(second.totalCompacted, 0)
     assert.equal(second.partitions[0].backfilled, undefined)
+  } finally {
+    await fs.rm(cacheRoot, { recursive: true, force: true })
+  }
+})
+
+for (const deletes of [false, true]) test(`the is_user_input rewrite repairs the token columns of a batch written without them, ${deletes ? 'with' : 'without'} deleted rows`, async () => {
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-is-user-input-usage-'))
+  try {
+    /** @param {string} id @param {number} output @param {Record<string, unknown>} [fields] */
+    const answer = (id, output, fields) => ({
+      session_id: 's1', message_id: id, part_id: `${id}#0`, part_index: 0, part_type: 'text', request_id: `req-${id}`,
+      provider: 'anthropic', role: 'assistant', client_name: 'claude', client_version: '2.1.337', provider_uuid: id,
+      is_sidechain: false, raw_frame: null, attributes: { usage: { input_tokens: 0, output_tokens: output } }, date: '2026-11-20', ...fields,
+    })
+    /** @param {ColumnSpec[]} columns @param {Record<string, unknown>[]} rows */
+    const append = (columns, rows) => appendRowsToSourceTable(cacheRoot, 'ai_gateway_messages', ['source=claude'], columns, rows, { declaration })
+    // The table is born with the token columns. One response is counted twice under two ids.
+    await append(OLD_COLUMNS, [
+      answer('counted', 7, { input_tokens: 0, output_tokens: 7 }),
+      answer('twice-a', 5, { request_id: 'req-twice', input_tokens: 0, output_tokens: 5 }),
+      answer('twice-b', 9, { request_id: 'req-twice', input_tokens: 0, output_tokens: 9 }),
+      ...deletes ? [answer('removed', 90, { request_id: 'req-late', input_tokens: 0, output_tokens: 90 })] : [],
+    ])
+    // An older process spooled this batch, so it lacks them (LLP 0631#jam).
+    await append(OLD_COLUMNS.filter((column) => !backfill.columns.some((filled) => filled.name === column.name)), [
+      answer('late', 40),
+    ])
+    const dir = path.join(cacheRoot, 'datasets', 'ai_gateway_messages', 'source=claude')
+    const live = () => path.join(dir, readCursorSync(dir).tableDir ?? 'table')
+    if (deletes) await deleteMatchingRows(live(), (row) => row.message_id === 'removed', { columns: ['message_id'] })
+
+    const run = () => maintainCache({ cacheRoot, compactOnly: true, getDeclaration: () => declaration, getColumnBackfill: () => backfill })
+    assert.equal((await run()).partitions[0].backfilled, true)
+    const rows = await readRowsFromTable(live())
+    const count = (/** @type {unknown} */ value) => value === null || value === undefined ? null : Number(value)
+    assert.deepEqual(
+      Object.fromEntries(rows.map((r) => [r.message_id, [count(r.input_tokens), count(r.output_tokens), r.is_user_input]])),
+      { counted: [0, 7, false], 'twice-a': [null, null, false], 'twice-b': [0, 9, false], late: [0, 40, false] }
+    )
+    assert.equal((await run()).totalCompacted, 0)
   } finally {
     await fs.rm(cacheRoot, { recursive: true, force: true })
   }

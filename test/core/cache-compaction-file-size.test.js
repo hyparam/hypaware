@@ -164,6 +164,34 @@ test('compaction sizes output files by bytes written, not the in-memory batch es
   }
 })
 
+// @ref LLP 0590#rewrite-memory [tests]: a column backfill writes smaller row groups into the same file
+test('a column backfill closes a row group at 8 MiB, and another compaction at compact_batch_bytes', async () => {
+  for (const { backfill, groups } of [{ backfill: true, groups: [3] }, { backfill: false, groups: [1] }]) {
+    const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-compact-backfill-size-'))
+    try {
+      // Each row counts 6 MiB in memory (two bytes a letter), so two pass 8 MiB
+      // and all five stay under the 32 MiB default.
+      const attributes = 'word '.repeat(3 * 1024 * 1024 / 5)
+      const rows = Array.from({ length: 5 }, (_, id) => ({ id, attributes }))
+      await appendRowsToSourceTable(cacheRoot, 'ai_gateway_messages', ['source=claude'], COLUMNS, rows)
+      await maintainCache({
+        cacheRoot, compactOnly: true, force: true,
+        ...(backfill ? { getColumnBackfill: () => ({
+          columns: [{ name: 'filled', type: /** @type {const} */ ('BOOLEAN'), nullable: true }],
+          observeColumns: ['id'],
+          createPass: () => ({ observe() {}, apply: (/** @type {Record<string, unknown>} */ row) => ({ ...row, filled: true }) }),
+        }) } : {}),
+      })
+      const dir = path.join(cacheRoot, 'datasets', 'ai_gateway_messages', 'source=claude')
+      const live = path.join(dir, readCursorSync(dir).tableDir ?? 'table')
+      assert.deepEqual(await rowGroupsPerFile(live), groups)
+      assert.equal((await readRowsFromTable(live)).filter((row) => row.filled === true).length, backfill ? 5 : 0)
+    } finally {
+      await fs.rm(cacheRoot, { recursive: true, force: true })
+    }
+  }
+})
+
 // @ref LLP 0209#decision [tests]: the file boundary follows `target_file_bytes`.
 test('compaction rolls to a new data file once target_file_bytes is written', async () => {
   const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-compact-roll-'))
