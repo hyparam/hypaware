@@ -1517,7 +1517,8 @@ function specForColumns(spec, oldSchema, columns) {
  *
  * Rows are flushed out of the batch whenever it reaches either
  * `COMPACT_BATCH_SIZE` rows or `cfg.compact_batch_bytes` estimated
- * bytes, whichever comes first. The byte cap keeps peak heap bounded
+ * bytes (at most 8 MiB in a column backfill, LLP 0590#rewrite-memory),
+ * whichever comes first. The byte cap keeps peak heap bounded
  * regardless of per-row payload size: without it, a fat denormalized
  * column (e.g. tool definitions repeated on every row) pushes a
  * 10k-row batch into the gigabytes and OOMs the daemon mid-compaction.
@@ -1575,6 +1576,13 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
   let batchBytes = 0
   let totalRows = 0
   const maxBatchBytes = cfg.compact_batch_bytes
+  // For a column backfill, VARIANT values can occupy much more heap than the
+  // byte estimate (object/array overhead and writer encoding coexist). Keep
+  // a smaller output row group during this one-time rewrite, not a smaller
+  // target data file. The existing streaming writer still rolls files by bytes.
+  // Rows held for settling keep the usual cap, or fewer pairs would merge.
+  // @ref LLP 0590#rewrite-memory [implements]: 8 MiB for the output batch only
+  const maxOutputBytes = backfill ? Math.min(maxBatchBytes, 8 * 1024 * 1024) : maxBatchBytes
   const oldSchema = tableInfo?.metadata ? currentSchema(tableInfo.metadata) : undefined
   /** @type {AppendOptions | undefined} */
   const appendOpts = targetLayout
@@ -1583,6 +1591,13 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
       ? { partitionSpec: specForColumns(existingSpec, oldSchema, columns), sortOrder: sortColumns }
       : undefined
 
+  // The one-time column rewrite reads wide payload columns before the
+  // byte-bounded output batch gets to see them. Cap decoding during this
+  // migration, in every scan it makes. Other compaction and query paths
+  // retain their current read behavior.
+  const scanOpts = { ...(tableInfo?.metadata ? { metadata: tableInfo.metadata } : {}),
+    ...(backfill ? { rewriteSliceRows: 128 } : {}) }
+
   // A fallback may stream before its native twin, so de-twinning needs to
   // know every native part_id in the generation. Discover those keys in a
   // narrow first pass instead of retaining every fat fallback row until the
@@ -1590,9 +1605,8 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
   // byte-bounded batches used by parquet output.
   // @ref LLP 0301#bounded-resettle [implements]: retain identity keys across
   // the generation, never the full fallback rows.
-  const scanOpts = tableInfo?.metadata ? { metadata: tableInfo.metadata } : undefined
   const identity = settle
-    ? await scanNativeIdentity(oldDir, tableInfo?.metadata, usablePairs(settle.pairs, schemaColumns))
+    ? await scanNativeIdentity(oldDir, tableInfo?.metadata, usablePairs(settle.pairs, schemaColumns), scanOpts.rewriteSliceRows)
     : null
   const emittedPartIds = identity ? identity.partIds : null
   // @ref LLP 0620#local [implements]: a claimed key's rows are held and merged
@@ -1649,7 +1663,7 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
     if (backfillPass) row = backfillPass.apply(row)
     batch.push(row)
     batchBytes += estimateRowBytes(row)
-    if (columns && (batch.length >= COMPACT_BATCH_SIZE || batchBytes >= maxBatchBytes)) {
+    if (columns && (batch.length >= COMPACT_BATCH_SIZE || batchBytes >= maxOutputBytes)) {
       await flushBatch()
     }
     return true
@@ -2485,13 +2499,14 @@ function filesRemovedBeforeFailure(err) {
  * @param {string} tableDir
  * @param {TableMetadata | undefined} metadata
  * @param {DatasetResettlePairs | undefined} pairs
+ * @param {number} [rewriteSliceRows]
  * @returns {Promise<{ partIds: Set<string>, claimed?: Map<number, number>, ambiguous: number }>}
  */
-async function scanNativeIdentity(tableDir, metadata, pairs) {
+async function scanNativeIdentity(tableDir, metadata, pairs, rewriteSliceRows) {
   const partIds = new Set()
   const index = pairs ? createPairKeyIndex() : null
   const columns = ['attributes', 'part_id', 'message_id', 'part_index', ...(pairs?.columns ?? [])]
-  for await (const row of scanRowsFromTable(tableDir, [...new Set(columns)], metadata ? { metadata } : undefined)) {
+  for await (const row of scanRowsFromTable(tableDir, [...new Set(columns)], { metadata, rewriteSliceRows })) {
     const live = isGatewayFallbackRow(row)
     const partId = live ? undefined : rowPartId(row)
     const key = pairs?.key(row)
