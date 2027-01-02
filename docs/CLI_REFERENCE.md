@@ -1230,6 +1230,11 @@ default. Select Claude Desktop in `hyp setup`; the daemon reruns the Claude hist
 five minutes. This needs no Claude account credential and makes no changes to
 the Desktop app.
 
+Without Claude Desktop selected, its history is not imported. Claude Code
+capture can still record a Desktop session live; for such a session the
+import fills in what was missed since that recording began, under
+`client_name = 'claude'`.
+
 Selecting Claude Desktop also enables Claude Code capture: the capture set
 below includes `@hypaware/claude`, the shared transcript reader, so a
 Desktop-only selection imports existing Claude Code CLI history from
