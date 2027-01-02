@@ -286,7 +286,7 @@ function localWriter(ByteWriter, filePath, options) {
       // call exists to remove. Supporting such a filesystem would mean
       // publishing through `open(filePath, 'wx')` instead, trading atomic
       // content for atomic creation, which is the trade the `local-fs` blob
-      // store makes.
+      // store makes on such a disk only (LLP 0658).
       if (code === 'EPERM' || code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
         const unsupported = /** @type {Error & { code?: string }} */ (
           new Error(

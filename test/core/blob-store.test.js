@@ -7,6 +7,7 @@ import { unlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Buffer } from 'node:buffer'
+import { spawnSync } from 'node:child_process'
 import { Readable } from 'node:stream'
 
 import { compareStrings } from '../../src/core/util/compare_strings.js'
@@ -18,6 +19,7 @@ import {
 } from '../../hypaware-core/plugins-workspace/local-fs/src/blob-store.js'
 
 /**
+ * @import { TestContext } from 'node:test'
  * @import { BlobStore } from '../../hypaware-plugin-kernel-types.js'
  */
 
@@ -278,6 +280,179 @@ test('local-fs BlobStore ifNoneMatch="*" succeeds when the key is new', async ()
   }
 })
 
+// The same rules hold on a disk with hard links and on one without, such as exFAT.
+// @ref LLP 0658#whole-object [tests]
+for (const links of [true, false]) {
+  const disk = links ? 'with hard links' : 'without hard links'
+
+  test(`local-fs BlobStore ifNoneMatch="*" ${disk}: a write that fails leaves nothing, and the next one succeeds`, async (t) => {
+    const base = await makeTempBase()
+    try {
+      if (!links) noHardLinks(t)
+      const store = createLocalFsBlobStore({ baseDir: base })
+      const open = fs.open
+      let failed = 0
+      const full = t.mock.method(fs, 'open', async (/** @type {[string, string, number]} */ ...args) => {
+        const handle = await open(...args)
+        // The staged file has room, so without hard links the write under the name itself is the one that fails.
+        if (links || !args[0].endsWith('.tmp')) {
+          handle.writeFile = async () => {
+            failed += 1
+            throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
+          }
+        }
+        return handle
+      })
+      const put = () => store.putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from('{}'), ifNoneMatch: '*' })
+      await assert.rejects(put, { code: 'ENOSPC' })
+      assert.equal(failed, 1)
+      assert.deepEqual(await fs.readdir(path.join(base, 'metadata')), [])
+      full.mock.restore()
+      await put()
+      assert.deepEqual(await fs.readdir(path.join(base, 'metadata')), ['v2.metadata.json'])
+    } finally {
+      await fs.rm(base, { recursive: true, force: true })
+    }
+  })
+
+  test(`local-fs BlobStore ifNoneMatch="*" ${disk}: of several writers at once one wins, with its own content`, async (t) => {
+    const base = await makeTempBase()
+    try {
+      if (!links) noHardLinks(t)
+      const store = createLocalFsBlobStore({ baseDir: base })
+      const results = await Promise.allSettled(
+        Array.from({ length: 8 }, (_, i) => store.putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from(`writer ${i}`), ifNoneMatch: '*' })),
+      )
+      const won = results.flatMap((r, i) => r.status === 'fulfilled' ? [i] : [])
+      assert.equal(won.length, 1)
+      for (const r of results) if (r.status === 'rejected') assert.equal(r.reason.errorKind, 'blob_precondition_failed')
+      assert.deepEqual(await fs.readdir(path.join(base, 'metadata')), ['v2.metadata.json'])
+      assert.equal(await fs.readFile(path.join(base, 'metadata/v2.metadata.json'), 'utf8'), `writer ${won[0]}`)
+    } finally {
+      await fs.rm(base, { recursive: true, force: true })
+    }
+  })
+}
+
+test('local-fs BlobStore ifNoneMatch="*" without hard links: the second file is gone before the write, which does not sync', async (t) => {
+  const base = await makeTempBase()
+  try {
+    noHardLinks(t)
+    const store = createLocalFsBlobStore({ baseDir: base })
+    const open = fs.open
+    /** @type {string[][]} */
+    const inFolder = []
+    t.mock.method(fs, 'open', async (/** @type {[string, string, number]} */ ...args) => {
+      const handle = await open(...args)
+      if (!args[0].endsWith('.tmp')) {
+        inFolder.push(await fs.readdir(path.dirname(args[0])))
+        handle.sync = async () => { throw Object.assign(new Error('input/output error, fsync'), { code: 'EIO' }) }
+      }
+      return handle
+    })
+    await store.putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from('{}'), ifNoneMatch: '*' })
+    assert.deepEqual(inFolder, [['v2.metadata.json']])
+    assert.equal(await fs.readFile(path.join(base, 'metadata/v2.metadata.json'), 'utf8'), '{}')
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('local-fs BlobStore ifNoneMatch="*": only a disk without hard links gets the direct write', async (t) => {
+  for (const [code, direct] of /** @type {const} */ ([['EPERM', true], ['ENOSYS', true], ['ENOTSUP', true], ['EISDIR', true], ['EIO', false], ['EACCES', false]])) {
+    const base = await makeTempBase()
+    try {
+      noHardLinks(t, code)
+      const store = createLocalFsBlobStore({ baseDir: base })
+      const put = store.putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from('{}'), ifNoneMatch: '*' })
+      if (direct) await put
+      else await assert.rejects(put, { code })
+      assert.deepEqual(await fs.readdir(path.join(base, 'metadata')), direct ? ['v2.metadata.json'] : [])
+    } finally {
+      t.mock.restoreAll()
+      await fs.rm(base, { recursive: true, force: true })
+    }
+  }
+})
+
+test('local-fs BlobStore ifNoneMatch="*" takes a name as long as the disk allows', async () => {
+  const base = await makeTempBase()
+  try {
+    const store = createLocalFsBlobStore({ baseDir: base })
+    const key = `metadata/${'n'.repeat(220)}.json`
+    await store.putObject({ key, body: Buffer.from('{}'), ifNoneMatch: '*' })
+    assert.deepEqual(await fs.readdir(path.join(base, 'metadata')), [path.basename(key)])
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('local-fs BlobStore ifNoneMatch="*": a link that was made but is reported as failed counts as written', async (t) => {
+  // link(2), BUGS: on NFS the server can make the link and be gone before it says so.
+  for (const code of ['EIO', 'EEXIST']) {
+    const base = await makeTempBase()
+    try {
+      const store = createLocalFsBlobStore({ baseDir: base })
+      const link = fs.link
+      const lost = t.mock.method(fs, 'link', async (/** @type {[string, string]} */ ...args) => {
+        await link(...args)
+        throw Object.assign(new Error('the answer was lost'), { code })
+      })
+      await store.putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from('{}'), ifNoneMatch: '*' })
+      lost.mock.restore()
+      assert.deepEqual(await fs.readdir(path.join(base, 'metadata')), ['v2.metadata.json'])
+      assert.equal(await fs.readFile(path.join(base, 'metadata/v2.metadata.json'), 'utf8'), '{}')
+    } finally {
+      await fs.rm(base, { recursive: true, force: true })
+    }
+  }
+})
+
+test('local-fs BlobStore lists a folder while another write takes its second file away', async (t) => {
+  const base = await makeTempBase()
+  try {
+    const store = createLocalFsBlobStore({ baseDir: base })
+    await store.putObject({ key: 'metadata/v1.metadata.json', body: Buffer.from('{}') })
+    const staged = path.join(base, 'metadata', 'v2.metadata.json.made-up.tmp')
+    await fs.writeFile(staged, '')
+    const stat = fs.stat
+    t.mock.method(fs, 'stat', async (/** @type {[string]} */ ...args) => {
+      await fs.rm(staged, { force: true })
+      return stat(...args)
+    })
+    const keys = []
+    for await (const entry of store.listObjects({ prefix: 'metadata/' })) keys.push(entry.key)
+    assert.deepEqual(keys, ['metadata/v1.metadata.json'])
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
+test('local-fs BlobStore ifNoneMatch="*": a process killed in the write leaves the name free', async () => {
+  const base = await makeTempBase()
+  try {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { writeSync } from 'node:fs'
+      import fs from 'node:fs/promises'
+      const { createLocalFsBlobStore } = await import(${JSON.stringify(new URL('../../hypaware-core/plugins-workspace/local-fs/src/blob-store.js', import.meta.url).href)})
+      const open = fs.open
+      fs.open = async (...args) => {
+        const handle = await open(...args)
+        handle.writeFile = async () => { writeSync(1, 'writing'); process.kill(process.pid, 'SIGKILL') }
+        return handle
+      }
+      await createLocalFsBlobStore({ baseDir: process.argv[1] }).putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from('{}'), ifNoneMatch: '*' })
+      console.log('survived')
+    `, base], { encoding: 'utf8' })
+    assert.equal(child.stdout, 'writing', child.stderr)
+    const store = createLocalFsBlobStore({ baseDir: base })
+    assert.equal(await store.getObject({ key: 'metadata/v2.metadata.json' }), null)
+    await store.putObject({ key: 'metadata/v2.metadata.json', body: Buffer.from('{}'), ifNoneMatch: '*' })
+  } finally {
+    await fs.rm(base, { recursive: true, force: true })
+  }
+})
+
 test('local-fs BlobStore rejects keys that escape the configured root', async () => {
   const base = await makeTempBase()
   try {
@@ -313,6 +488,13 @@ test('local-fs BlobStore accepts a Readable stream as body', async () => {
     await fs.rm(base, { recursive: true, force: true })
   }
 })
+
+/** @param {TestContext} t @param {string} [code] */
+function noHardLinks(t, code = 'EPERM') {
+  t.mock.method(fs, 'link', async () => {
+    throw Object.assign(new Error('link failed'), { code })
+  })
+}
 
 /**
  * Build a minimal in-memory `BlobStore` fixture used to exercise the

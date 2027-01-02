@@ -425,6 +425,40 @@ test('probeTable propagates transient metadata read failures instead of masking 
   )
 })
 
+// @ref LLP 0658#whole-object [tests]
+test('a commit whose metadata file cannot be written leaves a table that reads and takes the next batch', async (t) => {
+  const fixture = await freshLocalFsStore()
+  try {
+    const { resolver, lister } = await createBlobStoreIO(fixture.blobStore)
+    const tableUrl = tableUrlForBlobPrefix('iceberg/datasets/full_disk')
+    /** @type {readonly ColumnSpec[]} */
+    const columns = [{ name: 'id', type: 'INT64', nullable: false }]
+    const commit = async (/** @type {bigint} */ id) => commitBatch({ tableUrl, columns, rows: [{ id }], resolver, lister }, await probeTable(tableUrl, resolver, lister))
+    const rows = async () => (await probeTable(tableUrl, resolver, lister)).metadata?.snapshots?.at(-1)?.summary['total-records']
+    await commit(1n)
+
+    const open = fs.open
+    const full = t.mock.method(fs, 'open', async (/** @type {[string, string, number]} */ ...args) => {
+      const handle = await open(...args)
+      if (args[0].endsWith('.tmp')) {
+        handle.writeFile = async () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }) }
+      }
+      return handle
+    })
+    await assert.rejects(commit(2n))
+    full.mock.restore()
+    // What a process killed in the write leaves behind.
+    const metadata = path.join(fixture.baseDir, 'iceberg/datasets/full_disk/metadata')
+    await fs.writeFile(path.join(metadata, '00000000-0000-4000-8000-000000000000.tmp'), '')
+
+    assert.equal(await rows(), '1')
+    await commit(3n)
+    assert.equal(await rows(), '2')
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
 test('commitBatch normalises blob_precondition_failed into iceberg_commit_conflict', async () => {
   // Build a stub BlobStore whose putObject always raises a
   // precondition-failed error for the metadata write. This proves the
