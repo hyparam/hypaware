@@ -229,6 +229,13 @@ A message or a name that is stored already is not taken back by a later visit. W
 a chat in a `sync` folder reads an ordinary file from another folder, what it read is
 recorded and can be synced with that chat.
 
+**A Codex chat can change its folder too.** Its history import goes by the folder of
+each turn. When a command names a stricter folder to work in, as plain text, the rest
+of that turn goes by that folder. A `cd` inside the command or a computed path does
+not count. A summary that Codex marks as one, and output that the import recognizes as
+coming from an earlier command, go by the strictest folder the chat has named so far.
+The chat's name goes by the strictest folder in the whole recording.
+
 On a host connected to HypAware Cloud, folders you have not marked sync
 without asking. You can instead make new folders wait for your answer:
 
@@ -256,10 +263,11 @@ that keep no history on disk cannot be caught up.
 A chat that records no folder is not recorded at all while `ask` is on. That
 covers raw API traffic through the proxy, Ollama, and any session whose folder
 HypAware could not work out. There is no question for these and no per-folder
-answer to give: to record them again, run `hyp privacy folders sync`. If your
-`ask` setting dates from an older version, where it was only a question, the
-daemon marks the folders you already record as `sync` the first time it starts
-on this version, so they keep being collected.
+answer to give: to record them again, run `hyp privacy folders sync`. Chats you
+have in the Cursor editor with no folder open are not recorded in either
+setting. If your `ask` setting dates from an older version, where it was only a
+question, the daemon marks the folders you already record as `sync` the first
+time it starts on this version, so they keep being collected.
 
 Turning `ask` on keeps the folders this host already records: each is
 marked `sync` at that moment, and `hyp privacy list` shows them. Your home
@@ -295,6 +303,9 @@ not yours, so local markings and `.hypignore` never classify them either;
 `hyp session ignore` and export settings still apply.
 
 > **Caution:** **A session is classed by its own directory, not by what it reads.**
+> A Claude Code or Codex chat can change its folder: what it writes in a `sync`
+> folder can be recorded and synced, even if the chat began in an `ignore` or
+> `local-only` one.
 > Local SQL, search and the activity graph normally hide local-only rows from a
 > caller that can sync. A graph node or edge is judged by the folders it was
 > built from: it is hidden if any of them is `local-only` or ignored, and a
@@ -384,19 +395,18 @@ working directory with `hyp privacy ignore <dir>` instead. The Claude listener
 deletes ignored sessions' spooled bodies unread. Use `hyp session unignore` to
 resume and `hyp session status` to check the result.
 
-Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Goose, Crush, and Mastra Code
-exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/` and survive
-restarts. **Cursor exclusions are currently in memory only and must be
-reapplied after a recorder restart.** OpenClaw and Hermes do not support this
-session control; use directory markings or disable their capture integrations.
+Gateway, Claude, OpenCode, Pi, Droid, Grok Build, Cursor, Goose, Crush, and
+Mastra Code exclusions are saved under `<HYP_HOME>/hypaware/session-ignores/`
+and survive restarts. OpenClaw and Hermes do not support this session control;
+use directory markings or disable their capture integrations.
 
 Claude (including Desktop transcripts), Codex, OpenCode, Pi, Droid, Grok Build,
-Goose, Crush, and Mastra Code backfill honor saved exclusions, including manual
-imports in a separate process. Saving must succeed before a persistent recorder
-reports success. If its exclusion store is unreadable or corrupt, capture and
-transcript imports pause while AI requests still forward. Commands and source
-status report the error. Repair the saved state and restart HypAware before
-relying on capture again.
+Cursor, Goose, Crush, and Mastra Code backfill honor saved exclusions, including
+manual imports in a separate process. Saving must succeed before a persistent
+recorder reports success. If its exclusion store is unreadable or corrupt,
+capture and transcript imports pause while AI requests still forward. Commands
+and source status report the error. Repair the saved state and restart HypAware
+before relying on capture again.
 
 A resumed session keeps its ID. A fork creates a new ID and needs its own
 exclusion, with two exceptions. On Grok Build, a fork or subagent inherits its
@@ -547,13 +557,21 @@ or without a `Bearer` prefix, bearer tokens, HTTP Basic credentials (`Basic`
 followed by 16 or more base64 characters; the scheme name must be capitalized),
 credential-bearing database URLs, private keys, named credential fields, and
 password/API-key assignments, including JSON keys written in quotes or escaped
-quotes (`"password": "..."`). The quoted-key and HTTP Basic rules need
+quotes (`"password": "..."`). The names are password, passwd, API key, access
+token, client secret and secret key, also with a prefix, such as `ACME_PASSWORD`,
+`acmePassword` or `ANTHROPIC_API_KEY`. The value of another name, such as
+`ACME_TOKEN`, `ACME_WEBHOOK_KEY` or `ACME_SIGNING_SECRET`, is masked only when
+another rule here matches it. The quoted-key and HTTP Basic rules need
 HypAware 1.59.0 or later. They also run when content is recorded, where they
 can mask text that only looks like a credential, such as
 `"apiKey": process.env.API_KEY` or "Visual Basic ApplicationsForOffice", and
-what they mask there cannot be restored. They also mask file-tool
+what they mask there cannot be restored. After a name whose prefix ends in a
+letter, a digit or `_`, such as `ACME_PASSWORD` or `acmePassword`, the value has
+to stand on the same line, and an unquoted value that is only a word of code,
+such as `true`, `null` or `string`, is kept. The built-ins also mask file-tool
 payloads for `.env` variants, private-key files, common credential stores and
-shell configuration/history. Template files such as `.env.example` do not
+shell configuration/history, and the content that Cursor's file-read hook reports
+for such a file. Template files such as `.env.example` do not
 trigger full-file masking, though credential patterns still apply.
 
 AWS secret access keys and session tokens are recognized by the name AWS writes
@@ -599,7 +617,8 @@ embedded in a path or URL, most secrets in standard base64 (they usually
 contain `+` or `/`), and about 3% of random 32-character tokens. It is on by
 default, like the other built-ins, with no switch to turn it off.
 
-File masking uses recorded tool arguments and call/result links. A named file
+File masking uses recorded tool arguments and call/result links, and for Cursor's
+file-read hook the path it reports. A named file
 read whose path cannot be established within the current export scan has its
 output masked conservatively. This can remove ordinary read output, especially
 when its call was exported on an earlier tick. Arbitrary shell commands are

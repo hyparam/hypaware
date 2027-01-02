@@ -143,21 +143,23 @@ function buildGateway(env) {
     tablePath,
     getSettleHook: (/** @type {string} */ dataset) => dataset === DATASET_NAME ? registration.resettleBatch : undefined,
     getResettlePairs: (/** @type {string} */ dataset) => dataset === DATASET_NAME ? registration.resettlePairs : undefined,
+    getColumnBackfill: (/** @type {string} */ dataset) => dataset === DATASET_NAME ? registration.columnBackfill : undefined,
   }
 }
 
 /**
  * @param {ReturnType<typeof buildGateway>} gw
  * @param {Record<string, unknown>[]} rows
+ * @param {typeof COLUMNS} [columns]
  */
-async function commit(gw, rows) {
-  await gw.storage.appendRows(gw.tablePath, COLUMNS, rows)
+async function commit(gw, rows, columns = COLUMNS) {
+  await gw.storage.appendRows(gw.tablePath, columns, rows)
   await gw.storage.flushTable(gw.tablePath, { force: true })
 }
 
 /**
  * @param {ReturnType<typeof buildGateway>} gw
- * @param {{ pairs?: boolean, config?: Record<string, number> }} [opts]
+ * @param {{ pairs?: boolean, backfill?: boolean, config?: Record<string, number> }} [opts]
  */
 async function maintain(gw, opts = {}) {
   return maintainCache({
@@ -167,6 +169,7 @@ async function maintain(gw, opts = {}) {
     storage: gw.storage,
     getSettleHook: gw.getSettleHook,
     ...(opts.pairs === false ? {} : { getResettlePairs: gw.getResettlePairs }),
+    ...(opts.backfill ? { getColumnBackfill: gw.getColumnBackfill } : {}),
     ...(opts.config ? { config: opts.config } : {}),
   })
 }
@@ -422,6 +425,42 @@ test('a key past the held-bytes cap is deferred unchanged, kept from the transcr
       { claimed: 2, merged: 1, deferred: 1, ambiguous: 0 },
       { claimed: 1, merged: 1, deferred: 0, ambiguous: 0 },
     ])
+  } finally {
+    await env.cleanup()
+  }
+})
+
+// @ref LLP 0590#rewrite-memory [tests]: the smaller output batch does not shrink the room for held pairs
+test('a column backfill merges two large pairs that are open at once, and fills usage only the native row carries', async (t) => {
+  const captured = captureLogs(t)
+  const env = await stageEnv()
+  try {
+    const gw = buildGateway(env)
+    // Born without `is_user_input`, so the table is due for the backfill.
+    const old = COLUMNS.filter((column) => column.name !== 'is_user_input')
+    const usageNames = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens', 'total_tokens']
+    const large = 'word '.repeat(1024 * 1024)
+    // Two halves with a text of 5 MiB (counted as 10), each before either twin:
+    // together past the 8 MiB of the output batch, and under the 32 MiB default.
+    await commit(gw, [
+      liveCall('toolu_big_a', { message_id: 'a0a0a0a0a0a0a0a0', part_id: 'a0a0a0a0a0a0a0a0#0', content_text: large }),
+      liveCall('toolu_big_b', {
+        message_id: 'b0b0b0b0b0b0b0b0', part_id: 'b0b0b0b0b0b0b0b0#0', content_text: large, input_tokens: null, output_tokens: null,
+        attributes: { gateway: { identity_source: 'gateway_fallback' }, claude: { match_key: 'k' } },
+      }),
+    ], old)
+    // From a process older than the token columns: usage in `attributes` only.
+    await commit(gw, [
+      nativeCall('toolu_big_a', 'a1a1a1a1-0000-4000-8000-000000000008'),
+      nativeCall('toolu_big_b', 'b1b1b1b1-0000-4000-8000-000000000009', { attributes: { usage: { input_tokens: 0, output_tokens: 40 } } }),
+    ], old.filter((column) => !usageNames.includes(column.name)))
+
+    await maintain(gw, { backfill: true })
+    const rows = await readToolRows(gw)
+    assert.deepEqual(rows.map((row) => [row.tool_call_id, Number(row.output_tokens)]), [['toolu_big_a', 34], ['toolu_big_b', 40]])
+    assert.equal(await pendingFallbacks(gw), 0)
+    const [stats] = await captured.pairStats()
+    assert.deepEqual({ claimed: stats.claimed, merged: stats.merged, deferred: stats.deferred }, { claimed: 2, merged: 2, deferred: 0 })
   } finally {
     await env.cleanup()
   }
