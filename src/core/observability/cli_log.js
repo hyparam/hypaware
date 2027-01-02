@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import { hrTimeToIso } from './runtime.js'
 import { redactSecretText } from '../secret_rules.js'
+import { cliLogPath, daemonRunDir } from '../runtime/paths.js'
 
 /**
  * @import { LogRecord } from '../../../src/core/observability/types.js'
@@ -224,6 +225,41 @@ export const CLI_LOG_PROCESS_BYTES = 10 * 1024 * 1024
 export function cliLogWanted(argv) {
   const command = argv[0] ?? ''
   return command !== 'daemon' && !command.endsWith('-hook')
+}
+
+/** A client hook that keeps failing writes one line per this long. */
+export const HOOK_FAILURE_LOG_INTERVAL_MS = 60 * 60 * 1000
+
+/**
+ * Log that a client hook could not run because its plugin is unavailable.
+ * Hooks get no CLI log of their own, so this writes the one line directly.
+ * The marker's mtime is when this hook command last logged. Never throws, and
+ * never creates the state root.
+ *
+ * @ref LLP 0638#hook-failures [implements]: a failed hook logs at most once an hour per hook command
+ * @param {{ stateRoot: string, command: string, attributes: Record<string, unknown>, nowMs?: number }} opts
+ */
+export function logHookUnavailable({ stateRoot, command, attributes, nowMs = Date.now() }) {
+  try {
+    if (!fs.existsSync(stateRoot)) return
+    const marker = path.join(daemonRunDir(stateRoot), `${command}-unavailable-logged`)
+    const age = nowMs - (fs.statSync(marker, { throwIfNoEntry: false })?.mtimeMs ?? -Infinity)
+    if (age >= 0 && age < HOOK_FAILURE_LOG_INTERVAL_MS) return
+    fs.mkdirSync(path.dirname(marker), { recursive: true })
+    fs.closeSync(fs.openSync(marker, 'a'))
+    fs.utimesSync(marker, new Date(nowMs), new Date(nowMs))
+    const file = new CliLogFile({ filePath: cliLogPath(stateRoot), command })
+    file.write({
+      ts: new Date(nowMs).toISOString(),
+      kind: 'log',
+      level: 'WARN',
+      event: 'dispatch.hook_unavailable',
+      attributes: withoutContent(attributes),
+    })
+    file.close()
+  } catch {
+    // A diagnostic must not fail the hook it describes.
+  }
 }
 
 /**

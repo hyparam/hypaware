@@ -104,13 +104,17 @@ test('inherited Claude hook executables exit quietly before loading an absent or
     }
     assert.deepEqual((await fs.readdir(home)).sort(), ['hypaware-config.json'])
     await fs.writeFile(path.join(home, 'hypaware-config.json'), '{"version":2,"plugins":[]}')
-    for (const [version, command] of [['', 'session-context'], ['3.19.19', 'not-a-hook']]) {
+    for (const { version, command, status } of [
+      { version: '', command: 'session-context', status: 0 },
+      { version: '3.19.19', command: 'not-a-hook', status: 2 },
+    ]) {
       const result = spawnSync(process.execPath, [fileURLToPath(new URL('../../bin/hypaware.js', import.meta.url)),
         'claude-hook', command], {
         env: { ...process.env, CURSOR_VERSION: version, HYP_HOME: home, HYP_CONFIG: '' },
         input: '{}', encoding: 'utf8', timeout: 15000,
       })
-      assert.equal(result.status, 2, 'other invocations still reach ordinary dispatch')
+      assert.equal(result.status, status, result.stderr)
+      assert.match(result.stderr, /^hyp: /, 'other invocations still reach ordinary dispatch')
     }
   } finally { await fs.rm(home, { recursive: true, force: true }) }
 })

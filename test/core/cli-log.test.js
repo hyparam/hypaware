@@ -8,7 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { CliLogFile, CliLogRecordExporter, CliLogSpanExporter, cliLogWanted, isOwnFixedText, scrubErrorText } from '../../src/core/observability/cli_log.js'
+import { CliLogFile, CliLogRecordExporter, CliLogSpanExporter, cliLogWanted, HOOK_FAILURE_LOG_INTERVAL_MS, isOwnFixedText, logHookUnavailable, scrubErrorText } from '../../src/core/observability/cli_log.js'
 import { createImportProgress } from '../../src/core/commands/backfill.js'
 
 /** @returns {{ dir: string, filePath: string }} */
@@ -30,6 +30,26 @@ test('every command writes the CLI log except the daemon and the client hooks', 
   assert.equal(cliLogWanted(['daemon', 'run']), false)
   assert.equal(cliLogWanted(['claude-hook', 'session-context']), false)
   assert.equal(cliLogWanted(['codex-hook', 'classify-cwd']), false)
+})
+
+// @ref LLP 0638#hook-failures [tests]
+test('a hook that keeps failing logs once an hour per hook command, and never creates the state root', () => {
+  const { dir } = stage()
+  try {
+    const stateRoot = path.join(dir, 'hypaware')
+    const nowMs = Date.now()
+    const log = (/** @type {string} */ command, /** @type {number} */ at) => logHookUnavailable({ stateRoot, command, attributes: {}, nowMs: at })
+    log('claude-hook', nowMs)
+    assert.equal(fs.existsSync(stateRoot), false)
+    fs.mkdirSync(stateRoot)
+    log('claude-hook', nowMs)
+    log('claude-hook', nowMs + HOOK_FAILURE_LOG_INTERVAL_MS - 1000)
+    log('codex-hook', nowMs + 1000)
+    log('claude-hook', nowMs + HOOK_FAILURE_LOG_INTERVAL_MS + 1000)
+    assert.deepEqual(lines(path.join(stateRoot, 'logs', 'cli.log')).map((line) => line.command), ['claude-hook', 'codex-hook', 'claude-hook'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('a log record lands as one line, synchronously, with the command and pid', () => {

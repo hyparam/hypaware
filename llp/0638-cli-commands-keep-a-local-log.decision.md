@@ -36,6 +36,15 @@ days. The client hooks (`claude-hook`, `codex-hook`, and any other `*-hook`
 command) are left out because they run on every tool call: they would add
 latency to the client and bury the commands a person ran.
 
+### A hook that cannot run {#hook-failures}
+
+The exception is a hook whose plugin is unavailable. It exits 0 so it cannot
+block the client, which would otherwise leave no trace of why nothing was
+recorded. It appends one `dispatch.hook_unavailable` line naming the plugin and
+what failed to load. A broken plugin fails on every tool call, so each hook
+command writes at most one line an hour, held by the mtime of a marker file in
+`run/`. A hook that runs still writes nothing.
+
 ### Beside the exporters {#beside-the-exporters}
 
 The file is installed beside whichever LLP 0021 exporter applies, not instead
