@@ -3,6 +3,7 @@
 **Type:** Decision
 **Status:** Accepted
 **Systems:** Cache
+**Extended-by:** [LLP 0590](./0590-token-usage-top-level-columns.rfc.md#rewrite-memory) (the one-time column rewrite closes a batch at 8 MiB)
 **Author:** Kenny / Claude
 **Date:** 2026-08-10
 **Related:** LLP 0199, LLP 0027, LLP 0207 (the sibling extension of LLP 0199: it decides *when* a partition is rewritten, this one decides how the rewrite sizes its files)

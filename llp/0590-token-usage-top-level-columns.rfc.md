@@ -179,6 +179,40 @@ The daemon logs `daemon.cache_backfilled` for each partition it backfills.
 Docs, skills, and `hyp query overview` keep using `attributes.usage` until the
 backfill has covered every table. Only then do they switch.
 
+### The rewrite reads and writes in small pieces {#rewrite-memory}
+
+A wide VARIANT value takes far more heap decoded than on disk, and one row
+group can hold thousands of them. So this rewrite reads the wide columns in
+slices, in every scan it makes. A slice holds at most 128 rows and spans at
+most 128 positions, because the reader decodes the deleted rows between two
+chosen ones too. Holes add no slices: a group never needs more of them than it
+would with no row deleted.
+
+Every other rewrite of a whole generation reads in the same slices (a forced
+one, one that settles rows, one after a purge), because it reads the same rows.
+What follows is for the backfill alone.
+
+It flushes an output batch once its estimated bytes reach 8 MiB, or
+`compact_batch_bytes` when that is smaller. The last row can cross that. The
+limit is for the output only. The rows held for settling
+([LLP 0620](./0620-tool-call-pairs-settle-by-tool-id.decision.md#local),
+LLP 0301) keep `compact_batch_bytes`, or fewer pairs would merge. Smaller
+groups fill the budget for kept metadata sooner (LLP 0209), so a large table
+can end with more data files.
+
+When settling is enabled, this rewrite attempts it too, for the rows that wait
+for their transcript. Leaving them for a later one would mean a second whole
+rewrite, and the transcript can be gone by then. A row whose transcript is not
+found goes on waiting.
+
+The token columns are always computed anew, also when only `is_user_input` is
+missing. A first schema that has them does not prove that every row was filled:
+a batch from an older process can lack them (LLP 0631). That holds for a merged
+tool-call pair too, where LLP 0620#survivor otherwise copies them.
+
+Both limits count rows or estimated bytes. One very large value can still
+exceed the heap.
+
 ### The backfill repairs double carriers {#dedupe}
 
 Older data carries usage twice for some responses, and the columns would copy

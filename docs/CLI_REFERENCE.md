@@ -980,9 +980,7 @@ later sets and HypAware's plugin sets on 1.x).
 From a separate terminal only a Codex chat resolves, through the one recent
 Codex session started in that folder. It refuses rather than guessing. An ignored session is saved
 under `<HYP_HOME>/hypaware/session-ignores/` and stays ignored across recorder
-and daemon restarts until you unignore it. The Cursor recorder is the
-exception: it advertises the control route but still holds its set in memory,
-so a restart clears Cursor's exclusions. A fork has a new session ID. A Claude
+and daemon restarts until you unignore it. A fork has a new session ID. A Claude
 fork of an ignored session is ignored automatically (see below); a Codex fork
 needs its own ignore. Supported routes include the gateway, Claude telemetry,
 OpenCode, Pi, Droid, and Cursor. Droid requires an explicitly verified native
@@ -1411,6 +1409,8 @@ rows, and flushes the cache. Provider failures don't stop sibling providers.
 `--folder <path>` limits the import to sessions recorded in that folder or
 beneath it. A Claude chat that changed its folder counts when a message that is
 still to be imported is in it, and is taken whole, each message by its own folder.
+Of a Codex chat it takes the parts with a message in that folder, and the other
+messages of those parts, each by its own folder.
 `--dry-run` runs the same full scan and projection and writes no row, so it
 reports what an import would take at nearly the cost of one: only
 materialization, the row write, and the cache flush are skipped.

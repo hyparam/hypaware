@@ -16,6 +16,7 @@ import { aiGatewayRowsFromProjectedExchange } from '../../hypaware-core/plugins-
 import { createProjectedExchangeWriter } from '../../hypaware-core/plugins-workspace/ai-gateway/src/exchange_writer.js'
 import { activate } from '../../hypaware-core/plugins-workspace/cursor/src/index.js'
 import { SessionIgnoreSet } from '../../src/core/control/session_ignore_store.js'
+import { createRecordRedactor } from '../../src/core/sinks/redaction.js'
 import { folderAskPathBeside } from '../../src/core/usage-policy/folder_ask.js'
 import { readObservabilityEnv } from '../../src/core/observability/env.js'
 import { pluginStateDir } from '../../src/core/runtime/paths.js'
@@ -63,6 +64,22 @@ test('native tool calls retain arguments and join results, including replay over
     assert.equal((await createProjectedExchangeWriter({ storage }).record(exchange)).rowsWritten, 5)
     assert.equal((await createProjectedExchangeWriter({ storage }).record(exchange)).rowsWritten, 0)
     assert.equal(stored.length, 13)
+  } finally { await f.cleanup() }
+})
+
+test('a .env read inside a recovered chat is masked, its path kept', async () => {
+  const f = await fixture()
+  try {
+    const exchange = structuredClone(readCursorSession(f.session).exchanges[0])
+    const blocks = exchange.messages.flatMap((message) => /** @type {any[]} */ (Array.isArray(message.content) ? message.content : []))
+      .filter((block) => block.name === 'Read')
+    assert.equal(blocks.length, 2, 'the call and its result')
+    for (const block of blocks) block.input.path = '.env'
+    const { rows } = createRecordRedactor()(aiGatewayRowsFromProjectedExchange(exchange))
+    const [call, result] = rows.filter((row) => row.tool_name === 'Read')
+    assert.deepEqual([call.tool_args, result.tool_args], [{ path: '.env' }, { path: '.env' }])
+    assert.equal(result.content_text, '[REDACTED]')
+    assert.equal(JSON.stringify(rows).includes('MARIGOLD-42'), true, 'Grep over an ordinary file is kept')
   } finally { await f.cleanup() }
 })
 
