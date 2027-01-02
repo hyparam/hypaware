@@ -142,6 +142,10 @@ export async function run({ harness, expect }) {
         message: { id: 'msg_smoke_pair', role: 'assistant', model: 'claude-sonnet-4-5', content: [toolBlock], usage: { input_tokens: 12, output_tokens: 34 } },
         timestamp: callTs.toISOString() },
       { sessionId, uuid: resultUuid, parentUuid: callUuid, type: 'user', message: { role: 'user', content: [resultBlock] }, timestamp: resultTs.toISOString() },
+      // A result waits for the reply after it (LLP 0654#results).
+      { sessionId, uuid: 'u-reply', parentUuid: resultUuid, type: 'assistant',
+        message: { id: 'msg_smoke_reply', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'One file.' }] },
+        timestamp: new Date(resultTs.getTime() + 1_000).toISOString() },
     ].map((row) => JSON.stringify(row)).join('\n') + '\n')
 
     /** @type {Array<Promise<any>>} */

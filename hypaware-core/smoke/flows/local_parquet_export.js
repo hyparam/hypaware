@@ -292,8 +292,9 @@ export async function run({ harness, expect }) {
   const goodExport = exportSpans.find(
     (/** @type {any} */ t) => t.attributes?.hyp_sink_instance === 'good',
   )
+  // The tick before the row is there exports nothing, and that is no failure.
   const brokenExport = exportSpans.find(
-    (/** @type {any} */ t) => t.attributes?.hyp_sink_instance === 'broken',
+    (/** @type {any} */ t) => t.attributes?.hyp_sink_instance === 'broken' && t.attributes.partitions_count > 0,
   )
   expect.that(
     'traces: sink.export_batch span for good instance has status=ok',
