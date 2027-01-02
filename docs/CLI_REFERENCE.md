@@ -779,7 +779,8 @@ on the same UTC day answers with the existing id (`already published`). A
 recommendation published before the remote stored them this way stays a
 report of kind `recommendation` whose period is its publish date, and
 `hyp report get recommendation <period> <id>` still serves it. A remote that predates the standalone route returns `1` and says
-so. Requires the publisher role, like `publish`.
+so. Any member of the organization can publish one. A token needs the
+`report-publish` permission.
 
 ```sh
 hyp recommendation publish ./recommendation-no-python3.md
@@ -808,8 +809,8 @@ so percent-encode one). An empty `--link` is refused with exit `2` rather than
 recorded as no link. The event is appended on the remote with `via: cli`;
 nothing is kept locally. The receipt is the new state line with the reason
 and links as recorded. An unknown id, or a remote that predates the status
-route, returns `1` and names both readings. Requires the publisher role, like
-`publish`.
+route, returns `1` and names both readings. Any member of the organization can
+mark one. A token needs the `report-publish` permission.
 
 ```sh
 hyp recommendation mark hyprec-0123456789abcdef applied --reason "Landed in hyparam/hypaware#912" --link https://github.com/hyparam/hypaware/pull/912
