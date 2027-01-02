@@ -842,6 +842,40 @@ report, and returns `1`. An unknown id deletes nothing and returns `1`.
 hyp recommendation delete hyprec-0123456789abcdef
 ```
 
+### `hyp insight get`
+
+```text
+hyp insight get <id> [--remote <target>]
+```
+
+Prints one of the server's daily insights as Markdown: the problem, the goal
+(what will be true once it is dealt with), its likely cause, what was not established, the proposed fix, the recorded moments behind
+it, and who closed it. Copy the id from the Insights feed. Insights are open to
+HypAware Cloud operators signed in with `hyp remote login`, and an id is looked
+up in the organization that session is for. A malformed id returns `2`. An
+unknown id, or a server too old to look one up, returns `1`.
+
+```sh
+hyp insight get hypins-qcyx22sjav
+```
+
+### `hyp insight mark`
+
+```text
+hyp insight mark <id> <open|fixed|dismissed> [--reason <text>] [--link <url>]... [--remote <target>]
+```
+
+Closes an insight as `fixed` or `dismissed`, or opens it again. A closed insight
+leaves the feed for the whole team. `--link` is repeatable and takes absolute
+`http(s)` URLs, such as the pull request (a value with a literal comma is split
+on it, so percent-encode one). `--reason` says why, and later runs read it.
+Neither is required. The server keeps who did it and when.
+
+```sh
+hyp insight mark hypins-qcyx22sjav fixed --link https://github.com/hyparam/hypaware/pull/912
+hyp insight mark hypins-qcyx22sjav dismissed --reason "Expected during the migration"
+```
+
 ### `hyp fix`
 
 ```text
@@ -860,6 +894,13 @@ by telling the client to record the outcome: `hyp recommendation mark <rec-id> a
 --reason "<one line>" --link <PR url>` once the change is landed, or
 `hyp recommendation mark <rec-id> dismissed --reason "<why>"` if the recommendation
 should not be done, with the run's `--org` and `--remote` carried along.
+
+The id can also be an insight's (`hypins-...`), copied from the Insights feed.
+The client is then told to read it with `hyp insight get <id>`, to check that
+the problem is real, to give you a short plan and wait for your go-ahead before
+it changes anything, and to record the outcome with `hyp insight mark`. An
+insight with no known fix is given as a question to answer. `--org` does not
+apply to an insight, and the picker does not list them.
 
 With no id on a terminal, it asks in two steps: first which report, newest
 first, each with its publish date and how many recommendations it carries

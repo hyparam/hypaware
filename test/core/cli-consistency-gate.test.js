@@ -428,7 +428,7 @@ test('hyp --help renders the exact journey order and compact operations list', a
     'client', 'skills', 'backfill', 'privacy', 'purge', 'session', 'join', 'leave', 'sync', 'bitbucket', 'github', 'linear',
   ])
   assert.deepEqual(additionalCommandNames(out), [
-    'daemon', 'config', 'cache', 'sink', 'plugin', 'remote', 'mcp', 'version', 'update', 'nanoclaw', 'telemetry',
+    'daemon', 'config', 'cache', 'sink', 'plugin', 'remote', 'mcp', 'version', 'update', 'insight', 'nanoclaw', 'telemetry',
   ])
   assert.doesNotMatch(out, /\b(?:admin|fleet)\b/)
 })

@@ -10,6 +10,7 @@
 **Extended-by:** LLP 0610 (the verb is spelled `hyp fix`; `hyp report fix` remains as an alias)
 **Related:** LLP 0198 (#real-launch, #path-probe, #no-preauth: the launch is real, the client must be attached, the session is not pre-authorised), LLP 0402 in the server corpus (the id this verb takes, and the resolve route it calls)
 **Extended-by:** LLP 0614 (the read `fix` names is `hyp recommendation get <id>`)
+**Extended-by:** LLP 0659 (`hyp fix` also takes the id of a daily insight)
 
 > A published report ranks its recommendations and gives each a page. The
 > server now mints an id per page and lists them on the record. This

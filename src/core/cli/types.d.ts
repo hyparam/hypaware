@@ -545,6 +545,22 @@ export interface RecommendationStatusReport {
   period: string
 }
 
+/** One daily insight as the `hyp insight` commands and `hyp fix` read it. */
+export interface InsightRecord {
+  id: string
+  /** The resolved remote's name. */
+  target: string
+  title: string
+  /** What will be true once it is dealt with, or '' when the server sent none. */
+  goal: string
+  /** Its next step is a question, not a fix. */
+  findOut: boolean
+  /** What the feed shows of it, as the server sent it. */
+  card: any
+  /** The whole answer: the run, the cause, the unknowns and the evidence. */
+  body: any
+}
+
 /**
  * A recommendation as `hyp fix` carries it from the record to the
  * saved brief: the page stem and title, the citations the server attached at

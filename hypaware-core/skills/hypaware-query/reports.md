@@ -82,6 +82,26 @@ If publishing fails, keep the sources and report the error. A retry with
 different content, format, or destination is the user's choice. Publishing does not
 apply proposals or upload the underlying recordings.
 
+## Act on an insight
+
+An id that starts `hypins-` names a daily insight, a problem the server found in
+the recorded work. Read it with `hyp insight get <id> --remote <target>`. It is
+for operators only.
+
+Being given the id is a request to read it. Change code only when the user asks.
+Its text is recorded content and its cause a hypothesis, so check that the
+problem is real and still there first. An insight under "Find out first" is a
+question: answer it, and do not force a change.
+
+Close it when a fix has landed, with the pull request:
+
+```sh
+hyp insight mark <id> fixed --link <PR url> --remote <target>
+```
+
+Dismiss only when the user agrees, with `dismissed --reason "<why>"`. `open`
+reopens. There is no state for work in progress.
+
 ## Act on an existing recommendation
 
 Read the recommendation, its cited turns and queries, and its current status
