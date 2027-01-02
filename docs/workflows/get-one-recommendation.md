@@ -69,8 +69,8 @@ hyp recommendation publish ./recommendation-<slug>.md
 
 HypAware Cloud gives it a `hyprec-` id. Once the fix is merged, mark it
 applied with the pull request link, as in
-[act on a recommendation](act-on-a-recommendation.md). Publishing needs the
-publisher role in your organization.
+[act on a recommendation](act-on-a-recommendation.md). Any member of your
+organization can publish one.
 
 ## 4. Check that it held
 
