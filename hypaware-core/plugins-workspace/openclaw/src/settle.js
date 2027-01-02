@@ -230,7 +230,7 @@ export function createOpenclawSettlementEnricher(opts) {
             const key = readMatchKey(row.attributes)
             let match = key ? index.byContentKey.get(key) : undefined
             if (match) contentMatches++
-            else {
+            else if (!readSwitchView(row.attributes)) {
               match = ordinalFallbackMatch(index, row)
               if (match) ordinalMatches++
             }
@@ -512,9 +512,11 @@ function buildOpenclawSessionIndex(candidate, header, messages) {
  *
  * The ordinal comes from the FILE, not from the batch. A row's
  * `message_index` is its position in the exchange's own message array, and
- * OpenClaw re-sends the whole conversation on every request, so that
+ * OpenClaw re-sends the whole conversation on every request but one, so that
  * position is the message's position in the session, the same ordering the
- * session file appends in. The file can therefore say which
+ * session file appends in. The exception is a model-switch view (v2026.12.15
+ * on), which sends a bounded part of the history: the projector marks its
+ * rows `openclaw.switch_view` and the caller does not run this pass for them. The file can therefore say which
  * `(role, ordinal)` sits at that position; the batch cannot, since a
  * mid-session flush holds only the turns the gateway had not already seen.
  *
@@ -600,7 +602,8 @@ function matchKeysOf(rows, indices) {
 
 /**
  * Strip the fallback provenance now that identity is native: drop
- * `gateway.identity_source` and the spent `openclaw.match_key`, mirroring
+ * `gateway.identity_source`, the spent `openclaw.match_key` and any
+ * `openclaw.switch_view`, mirroring
  * the Claude enricher's `cleanAttributes`. Accepts the attributes column
  * whether stored as an object or a JSON string, and returns the input
  * untouched when it is neither.
@@ -620,10 +623,25 @@ function cleanAttributes(attributes) {
   if (isPlainObject(next.openclaw)) {
     const openclaw = { ...next.openclaw }
     delete openclaw.match_key
+    delete openclaw.switch_view
     if (Object.keys(openclaw).length === 0) delete next.openclaw
     else next.openclaw = openclaw
   }
   return next
+}
+
+/**
+ * Whether the row came from a model-switch view exchange (the projector's
+ * `openclaw.switch_view`). Such a request sends only part of the history, so
+ * a row's `message_index` is not its position in the session file and the
+ * ordinal fallback would read another message's identity.
+ *
+ * @param {unknown} attributes
+ * @returns {boolean}
+ */
+function readSwitchView(attributes) {
+  const parsed = typeof attributes === 'string' ? safeParseJson(attributes) : attributes
+  return isPlainObject(parsed) && isPlainObject(parsed.openclaw) && parsed.openclaw.switch_view === true
 }
 
 /** @param {unknown} attributes */
