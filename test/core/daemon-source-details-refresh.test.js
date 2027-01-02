@@ -90,7 +90,10 @@ async function writeInstall(hypHome, installDir) {
   return configPath
 }
 
-test('the daemon refreshes source details on every tick, so accruing details reach status.json', async () => {
+test('the daemon refreshes source details on every tick, so accruing details reach status.json', async (t) => {
+  // Boot goes on for a while after the daemon starts its tick timer, so a real
+  // tick can land before the read below. Here the test fires it (#3089).
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-source-details-tick-'))
   const stateRoot = path.join(hypHome, 'hypaware')
   let handle
@@ -101,14 +104,14 @@ test('the daemon refreshes source details on every tick, so accruing details rea
       configPath,
       env: { ...process.env, HYP_HOME: hypHome },
       runId: 'source-details-tick',
-      // The floor the daemon clamps to, so a tick lands inside the wait below.
-      tickIntervalMs: 1,
+      tickIntervalMs: 1_000,
       installSignalHandlers: false,
     })
 
     const atBoot = readStatusFile(stateRoot)
     assert.ok(atBoot)
     assert.deepEqual(atBoot.sources[0].details, { probes: 1, seen: [] })
+    t.mock.timers.tick(1_000)
 
     const deadline = Date.now() + 20_000
     /** @type {any} */
@@ -222,7 +225,9 @@ export async function activate(ctx) {
   return installDir
 }
 
-test('a source that reports a failure has it recorded, and cleared once it stops reporting it', async () => {
+test('a source that reports a failure has it recorded, and cleared once it stops reporting it', async (t) => {
+  // The test fires the tick, after its read of the boot snapshot (#3089).
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-source-health-'))
   const stateRoot = path.join(hypHome, 'hypaware')
   let handle
@@ -233,7 +238,7 @@ test('a source that reports a failure has it recorded, and cleared once it stops
       configPath,
       env: { ...process.env, HYP_HOME: hypHome },
       runId: 'source-health',
-      tickIntervalMs: 1,
+      tickIntervalMs: 1_000,
       installSignalHandlers: false,
     })
 
@@ -247,6 +252,7 @@ test('a source that reports a failure has it recorded, and cleared once it stops
     // A plugin-authored sentence is bounded where it is recorded, because
     // this file is rewritten every tick and printed to a terminal.
     assert.ok(booted.health.message.length <= 200, `message not clamped (${booted.health.message.length})`)
+    t.mock.timers.tick(1_000)
 
     const deadline = Date.now() + 20_000
     /** @type {any} */
@@ -317,7 +323,9 @@ export async function activate(ctx) {
   return installDir
 }
 
-test('a source that answers null keeps the tick alive, and says nothing about its health', async () => {
+test('a source that answers null keeps the tick alive, and says nothing about its health', async (t) => {
+  // The test fires the tick, after its read of the boot snapshot (#3089).
+  t.mock.timers.enable({ apis: ['setInterval'] })
   const hypHome = await fs.mkdtemp(path.join(os.tmpdir(), 'hypaware-source-null-status-'))
   const stateRoot = path.join(hypHome, 'hypaware')
   let handle
@@ -328,13 +336,14 @@ test('a source that answers null keeps the tick alive, and says nothing about it
       configPath,
       env: { ...process.env, HYP_HOME: hypHome },
       runId: 'source-null-status',
-      tickIntervalMs: 1,
+      tickIntervalMs: 1_000,
       installSignalHandlers: false,
     })
 
     assert.equal(/** @type {any} */ (readStatusFile(stateRoot)?.sources?.[0])?.health?.state, 'degraded')
+    t.mock.timers.tick(1_000)
 
-    // Every tick from here reads a `null`. The file must go on being written
+    // The tick reads a `null`. The file must go on being written
     // (a rejected tick never reaches `persist()`), and the health the source
     // has stopped standing behind must go.
     const deadline = Date.now() + 20_000
