@@ -1,6 +1,6 @@
 // @ts-check
 
-// The one-time column rewrite reads wide columns in slices. A slice is bounded
+// A whole-generation rewrite reads wide columns in slices. A slice is bounded
 // by the positions it spans, not only by the rows it returns: the reader
 // decodes the deleted rows between two chosen ones as well.
 
@@ -16,7 +16,7 @@ import { appendRowsToSourceTable, readCursorSync } from '../../src/core/cache/pa
 
 /**
  * @import { TestContext } from 'node:test'
- * @import { ColumnSpec } from '../../hypaware-plugin-kernel-types.js'
+ * @import { ColumnSpec, QueryStorageService } from '../../hypaware-plugin-kernel-types.js'
  */
 
 /** @type {ColumnSpec[]} */
@@ -137,6 +137,42 @@ test('a column backfill reads in slices, both when it observes and when it write
   const rows = await readRowsFromTable(path.join(dir, readCursorSync(dir).tableDir ?? 'table'))
   assert.equal(rows.filter((row) => row.filled === true).length, ROWS)
   for (const reads of [decoded.observe, decoded.apply]) {
+    assert.equal(reads.reduce((sum, bodies) => sum + bodies, 0), ROWS, 'every value decoded once')
+    assert.ok(Math.max(...reads) <= SLICE, `at most ${SLICE} in one read, got ${Math.max(...reads)}`)
+  }
+})
+
+// @ref LLP 0590#rewrite-memory [tests]: a rewrite with no column to fill reads in slices too
+test('a forced rewrite without a backfill reads in slices, in both of its scans', async (t) => {
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hyp-rewrite-slices-'))
+  t.after(() => fs.rm(cacheRoot, { recursive: true, force: true }))
+  // Row 0 waits for its identity and shares a key with row 1. The one claimed
+  // key makes the second scan ask for every row's key, as the first one does.
+  const rows = makeRows().map((row) => row.n === 0 ? { ...row, attributes: { ...row.attributes, gateway: { identity_source: 'gateway_fallback' } } } : row)
+  await appendRowsToSourceTable(cacheRoot, 'slices', ['source=claude'], COLUMNS, rows)
+  const sinceLast = countDecoded(t)
+  /** @type {number[]} */
+  const decoded = []
+  const report = await maintainCache({
+    cacheRoot,
+    force: true,
+    compactOnly: true,
+    storage: /** @type {QueryStorageService} */ ({}),
+    getSettleHook: () => async (pending) => pending,
+    getResettlePairs: () => ({
+      columns: ['n'],
+      key(row) {
+        decoded.push(sinceLast())
+        return Number(row.n) < 2 ? 'shared' : undefined
+      },
+      merge: () => ({ status: 'no_pair', discardedUsage: [] }),
+    }),
+  })
+  assert.equal(report.partitions[0].compacted, true)
+  const dir = path.join(cacheRoot, 'datasets', 'slices', 'source=claude')
+  assertRows(await readRowsFromTable(path.join(dir, readCursorSync(dir).tableDir ?? 'table')), () => false)
+  assert.equal(decoded.length, 2 * ROWS, 'both scans asked for every row')
+  for (const reads of [decoded.slice(0, ROWS), decoded.slice(ROWS)]) {
     assert.equal(reads.reduce((sum, bodies) => sum + bodies, 0), ROWS, 'every value decoded once')
     assert.ok(Math.max(...reads) <= SLICE, `at most ${SLICE} in one read, got ${Math.max(...reads)}`)
   }
