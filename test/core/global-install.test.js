@@ -17,6 +17,8 @@ import {
   isEphemeralBinPath,
   isEphemeralRecordedBinPath,
   isNpxBinPath,
+  npmGlobalPrefixArgs,
+  parseNpmGlobalPrefix,
 } from '../../src/core/cli/global_install.js'
 
 test('isNpxBinPath detects npm _npx cache entries', () => {
@@ -395,7 +397,7 @@ test('ensureDurableBin installs the current package globally and returns the glo
     stderr: makeBuf(),
     async runner(cmd, args) {
       calls.push({ cmd, args })
-      if (args.join(' ') === 'config get prefix') {
+      if (args[0] === 'exec') {
         return { exitCode: 0, stdout: '/Users/hyp/.npm-global\n', stderr: '' }
       }
       return { exitCode: 0, stdout: '', stderr: '' }
@@ -412,12 +414,34 @@ test('ensureDurableBin installs the current package globally and returns the glo
   })
   assert.deepEqual(calls[1], {
     cmd: 'npm',
-    args: ['config', 'get', 'prefix'],
+    args: npmGlobalPrefixArgs(),
   })
   assert.match(stdout.text(), /npx detected: installing durable CLI with npm install -g hypaware@latest\n/)
   // The tag, not the bare name: on a Node below the current engines floor the
   // bare name falls back to the last release that allowed it (LLP 0632).
   assert.deepEqual(calls[0].args, ['install', '-g', 'hypaware@latest'])
+})
+
+test('npmGlobalPrefixArgs quotes the exec command only where npm runs through a shell', () => {
+  assert.deepEqual(npmGlobalPrefixArgs('linux'), ['exec', '-c', 'node -p process.env.npm_config_global_prefix'])
+  assert.deepEqual(npmGlobalPrefixArgs('darwin'), ['exec', '-c', 'node -p process.env.npm_config_global_prefix'])
+  assert.deepEqual(npmGlobalPrefixArgs('win32'), ['exec', '-c', '"node -p process.env.npm_config_global_prefix"'])
+})
+
+test('parseNpmGlobalPrefix takes the last line and refuses anything that is not a real prefix', () => {
+  const abs = path.resolve('/opt/npm-global')
+  assert.equal(parseNpmGlobalPrefix(`${abs}\n`), abs)
+  // npm can print notices first; the value is the last non-empty line.
+  assert.equal(parseNpmGlobalPrefix(`npm warn something\r\n${abs}\r\n\r\n`), abs)
+  assert.equal(parseNpmGlobalPrefix(''), undefined)
+  assert.equal(parseNpmGlobalPrefix('  \n'), undefined)
+  // An npm that sets no global prefix prints the word.
+  assert.equal(parseNpmGlobalPrefix('undefined\n'), undefined)
+  assert.equal(parseNpmGlobalPrefix('relative/prefix\n'), undefined)
+  // Redacted, as a whole segment and as npm's redactor really does it, with
+  // only the UUID-like span replaced inside a longer segment (issue #3097).
+  assert.equal(parseNpmGlobalPrefix(`${path.join(abs, '***', 'prefix')}\n`), undefined)
+  assert.equal(parseNpmGlobalPrefix(`${path.join(abs, 'cache-***', 'prefix')}\n`), undefined)
 })
 
 test('ensureDurableBin leaves stable bin paths untouched', async () => {
@@ -512,7 +536,7 @@ for (const scenario of [
         return answers.shift() ?? false
       },
       runner: async (_cmd, args) => {
-        if (args[0] === 'config') return { exitCode: 0, stdout: '/tmp/global', stderr: '' }
+        if (args[0] === 'exec') return { exitCode: 0, stdout: '/tmp/global', stderr: '' }
         installs++
         return { exitCode: scenario.npmFails ? 1 : 0, stdout: '', stderr: 'EACCES' }
       },
@@ -550,10 +574,10 @@ test('a prefix lookup failure also allows an explicit temporary fallback', async
   const stderr = makeBuf()
   const result = await ensureDurableBin({
     binPath, env: {}, stdout: makeBuf(), stderr, interactive: false, force: true,
-    runner: async (_cmd, args) => ({ exitCode: args[0] === 'config' ? 1 : 0, stdout: '', stderr: 'no prefix' }),
+    runner: async (_cmd, args) => ({ exitCode: args[0] === 'exec' ? 1 : 0, stdout: '', stderr: 'no prefix' }),
   })
   assert.equal(result.binPath, binPath)
-  assert.match(stderr.text(), /npm config get prefix failed/)
+  assert.match(stderr.text(), /npm global prefix lookup failed/)
 })
 
 test('PATH guidance ignores npm temporary bins and quotes paths without editing the shell', { skip: process.platform === 'win32' && 'the guidance is a POSIX-shell surface (export PATH=), and its alias probe needs symlinks' }, async (t) => {

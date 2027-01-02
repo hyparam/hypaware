@@ -710,23 +710,69 @@ async function readPackageIdentity() {
   return { name, version }
 }
 
+const NPM_GLOBAL_PREFIX_COMMAND = 'node -p process.env.npm_config_global_prefix'
+
 /**
+ * The npm arguments that print the prefix `npm install -g` installs under
+ * (issue #3097). npm hands a child of `npm exec` its resolved global
+ * prefix in `npm_config_global_prefix`, and the child prints it as it is.
+ * The two shorter routes both fail on a prefix path with a UUID-like
+ * segment: `npm config get prefix` refuses it ("The prefix option is
+ * protected"), and from npm 11.6.0 `npm prefix -g` and `npm root -g`
+ * print that segment as `***` and exit 0. Run it with the package root as
+ * the working directory: a project `.npmrc` with `prefix=` in the working
+ * directory changes the value `npm exec` reports, while `npm install -g`
+ * ignores it.
+ *
+ * On Windows both command runners spawn npm through a shell and join the
+ * arguments unquoted, so the command is quoted there to stay one argument.
+ *
+ * @param {NodeJS.Platform} platform
+ * @returns {string[]}
+ */
+export function npmGlobalPrefixArgs(platform = process.platform) {
+  return ['exec', '-c', platform === 'win32' ? `"${NPM_GLOBAL_PREFIX_COMMAND}"` : NPM_GLOBAL_PREFIX_COMMAND]
+}
+
+/**
+ * The prefix from `npmGlobalPrefixArgs` output: its last non-empty line,
+ * or undefined when that is empty, `undefined` (an npm that sets no
+ * global prefix), not absolute, or redacted, so a later npm that starts
+ * redacting here fails loudly instead of naming a wrong directory. npm's
+ * redactor replaces only the UUID-like span with `***`, which can leave
+ * the rest of a path segment around it (`cache-***`), so any `***` in the
+ * path counts.
+ *
+ * @param {string} stdout
+ * @returns {string | undefined}
+ */
+export function parseNpmGlobalPrefix(stdout) {
+  const prefix = stdout.trim().split(/\r?\n/).filter(Boolean).pop()?.trim()
+  if (!prefix || prefix === 'undefined' || !path.isAbsolute(prefix)) return undefined
+  if (prefix.includes('***')) return undefined
+  return prefix
+}
+
+/**
+ * The prefix `npm install -g` installs under, read through
+ * `npmGlobalPrefixArgs` (issue #3097).
+ *
  * @param {CommandRunner} run
  * @param {NodeJS.ProcessEnv} env
  */
 async function globalPrefix(run, env) {
-  const result = await run('npm', ['config', 'get', 'prefix'], { env, cwd: PACKAGE_ROOT })
+  const result = await run('npm', npmGlobalPrefixArgs(), { env, cwd: PACKAGE_ROOT })
   if (result.exitCode !== 0) {
     const detail = compactCommandError(result)
     throw new GlobalInstallError(
-      `npm config get prefix failed${detail ? `: ${detail}` : ''}`,
+      `npm global prefix lookup failed${detail ? `: ${detail}` : ''}`,
       { globalBinInstalled: true }
     )
   }
-  const prefix = result.stdout.trim().split(/\r?\n/).filter(Boolean).pop()
+  const prefix = parseNpmGlobalPrefix(result.stdout)
   if (!prefix) {
     throw new GlobalInstallError(
-      'npm config get prefix returned an empty prefix',
+      'npm global prefix lookup returned no usable prefix',
       { globalBinInstalled: true }
     )
   }

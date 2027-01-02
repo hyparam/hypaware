@@ -258,17 +258,21 @@ claim in a second macOS user account before calling the flow unattended.
 
 ## Why the npm prefix lives in `.npmrc`
 
-npm 11 refuses to *read* `prefix` when the sandbox supplies it through the
-`npm_config_prefix` environment variable:
+`npm config get prefix` can refuse to *read* `prefix` when the sandbox
+supplies it through the `npm_config_prefix` environment variable (npm 11
+refuses any value its redactor would change, issue #3097):
 
 ```
 npm error The prefix option is protected, and can not be retrieved in this way
 ```
 
-`ensureDurableBinForNpx` (`src/core/cli/global_install.js`) calls `npm config
-get prefix`, so the sandbox instead writes `prefix` and `cache` into the
-sandbox HOME's `.npmrc`. npm still reports that value normally, and both the
-global install and the npx download stay under the sandbox root.
+From npm 11.6.0, `npm prefix -g` prints such a value with the changed part
+as `***`, and exits 0. HypAware itself reads the prefix through `npm exec`,
+which hands its child the real value (`npmGlobalPrefixArgs` in
+`src/core/cli/global_install.js`, used by `ensureDurableBin` and
+`applySelfUpdate`), so it answers in that case too. The sandbox still writes
+`prefix` and `cache` into the sandbox HOME's `.npmrc`, so both the global
+install and the npx download stay under the sandbox root.
 
 ## Adding a mock
 
