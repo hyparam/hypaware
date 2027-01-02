@@ -1265,7 +1265,8 @@ function safeParseJson(value) {
  * and live-captured rows are byte-identical for the same projection.
  * Row expansion is pure with respect to `item.value`: it allocates a
  * fresh conversation state per call, except explicitly indexed Codex batches
- * in one run which share their current file's chain and tool lookup. Reruns
+ * in one run which share their current file's chain and tool lookup, and items
+ * in one run that share one provenance object, the parts of a long session. Reruns
  * restart at index zero and produce identical row identity (`part_id = <message_id>#<part_index>`).
  *
  * On top of that pure expansion the materializer applies a narrow
@@ -1290,6 +1291,11 @@ export function aiGatewayBackfillMaterializer() {
   // @ref LLP 0583#bounded-projection [implements]: one active Codex file per run, released with its opaque token
   /** @type {WeakMap<object, { thread: string, state: ReturnType<typeof createAiGatewayConversationState> }>} */
   const codexRuns = new WeakMap()
+  // The parts of one long session go on with one state within a run. They hand
+  // on the SAME provenance object: equal values do not count, since Pi yields
+  // separate items for one file and session.
+  /** @type {WeakMap<object, { provenance: object, state: ReturnType<typeof createAiGatewayConversationState> }>} */
+  const sessionParts = new WeakMap()
   return {
     kind: AI_GATEWAY_PROJECTED_EXCHANGE_KIND,
     dataset: DATASET_NAME,
@@ -1313,6 +1319,10 @@ export function aiGatewayBackfillMaterializer() {
             ? previous.state : createAiGatewayConversationState()
           codexRuns.set(ctx.runToken, { thread, state })
         }
+      } else if (ctx?.runToken && item.provenance && !item.reconcile) {
+        const previous = sessionParts.get(ctx.runToken)
+        state = previous?.provenance === item.provenance ? previous.state : createAiGatewayConversationState()
+        sessionParts.set(ctx.runToken, { provenance: item.provenance, state })
       }
       const rows = aiGatewayRowsFromProjectedExchange(projection, {
         // The mutable Droid usage row must be byte-identical in both lanes.

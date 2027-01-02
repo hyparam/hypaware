@@ -356,6 +356,33 @@ test('backfill dedupe isolates in-run state by opaque run token', async () => {
   assert.equal((await m.materialize(item(nativeProjection()), matCtx(storage, 'same-label', tokenB))).length, 2)
 })
 
+// Pi hands on several items for one file and session, each with a chain of its own.
+test('only items that share one provenance object go on with the same chain', async () => {
+  const messages = ['a', 'b'].map((id) => ({ role: 'user', content: id, message_id: id }))
+  /** @param {number} i @param {Record<string, unknown>} provenance */
+  const part = (i, provenance) => item({ ...nativeProjection(), messages: [messages[i]] }, provenance)
+  /** @param {Record<string, unknown>} first @param {Record<string, unknown>} second */
+  const linkOfSecond = async (first, second) => {
+    const m = aiGatewayBackfillMaterializer()
+    const ctx = matCtx({}, 'run-parts', {})
+    await m.materialize(part(0, first), ctx)
+    return (await m.materialize(part(1, second), ctx))[0].previous_message_id
+  }
+  const provenance = { source_path: '/f', native_id: 's' }
+  assert.deepEqual(await linkOfSecond(provenance, provenance), ['a'])
+  assert.deepEqual(await linkOfSecond(provenance, { ...provenance }), [])
+})
+
+test('the very same item gives its rows again in another run, and without a run token', async () => {
+  const m = aiGatewayBackfillMaterializer()
+  const again = item(nativeProjection(), { source_path: '/f', native_id: 's' })
+  const first = await m.materialize(again, matCtx({}, 'run-1', {}))
+  assert.equal(first.length, 2)
+  assert.deepEqual(await m.materialize(again, matCtx({}, 'run-2', {})), first)
+  assert.deepEqual(await m.materialize(again, matCtx({}, 'run-3')), first)
+  assert.deepEqual(await m.materialize(again, matCtx({}, 'run-3')), first)
+})
+
 test('backfill dedupe: a clean rerun writes zero new rows', async () => {
   const m = aiGatewayBackfillMaterializer()
   const storage = dedupeStorage()

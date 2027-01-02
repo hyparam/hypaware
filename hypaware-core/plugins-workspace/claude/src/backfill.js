@@ -72,6 +72,12 @@ import { openCodeToolEvidenceApplies, openCodeTranscriptSession, readOpenCodeCla
 const DEFAULT_CLIENT_NAME = 'claude'
 const DEFAULT_PLUGIN_NAME = '@hypaware/claude'
 export const DEFAULT_SWEEP_CRON = '*/5 * * * *'
+/**
+ * The rows of this many messages are in memory at once, not those of a whole
+ * session. Each part reads the stored ids of its session, so small parts of a
+ * long session cost time.
+ */
+const MESSAGES_PER_PART = 20_000
 
 /**
  * Build the Claude backfill provider. Registered at plugin activation
@@ -90,7 +96,8 @@ export const DEFAULT_SWEEP_CRON = '*/5 * * * *'
  *   localOnlyListPath?: string,
  *   config?: JsonObject,
  *   ignoredSessions?: Set<string>,
- * }} opts
+ *   messagesPerPart?: number,
+ * }} opts `messagesPerPart` is injectable for tests
  * @returns {BackfillContribution}
  */
 export function createClaudeBackfillProvider(opts) {
@@ -149,6 +156,7 @@ export function createClaudeBackfillProvider(opts) {
         // the drop set are one process.
         // @ref LLP 0395#sweep-consults-the-set [implements]
         ignoredSessions: opts.ignoredSessions,
+        messagesPerPart: opts.messagesPerPart ?? MESSAGES_PER_PART,
       })
     },
   }
@@ -182,10 +190,8 @@ function resolveSweepCron(config) {
 
 /**
  * Walk the transcript root, project each session, and yield one
- * `ai_gateway.projected_exchange` item per session. One item per
- * session keeps the materializer's per-call dedup state whole, so a
- * conversation's `previous_message_id` chain is never split across
- * items.
+ * `ai_gateway.projected_exchange` item per session, or several for a
+ * long one, whose `previous_message_id` chain goes on over its items.
  *
  * @param {{
  *   ctx: BackfillRunContext,
@@ -199,18 +205,20 @@ function resolveSweepCron(config) {
  *   resolver: UsagePolicyResolver,
  *   sweepFingerprints: Map<string, { ino: number, size: number, mtimeMs: number }>,
  *   ignoredSessions?: Set<string>,
+ *   messagesPerPart: number,
  * }} args
  * @returns {AsyncGenerator<BackfillItem | BackfillEvent>}
  */
 async function* runClaudeBackfill(args) {
   const { ctx, projectsDir, extraProjectsDirs, stateFile, clientName, pluginName, deriveRepo, resolver, sweepFingerprints } = args
-  const { ignoredSessions } = args
+  const { ignoredSessions, messagesPerPart } = args
   refreshSessionIgnores(ignoredSessions)
-  // The fork fingerprints of the ignored sessions, read once per run: a fork
-  // the managed hook never saw (hooks off, a fork made before this release)
-  // carries an ignored conversation under an id the drop set does not hold.
+  // The fork fingerprints of the ignored sessions, read once per run, and again
+  // before each later part of a long session: a fork the managed hook never saw
+  // (hooks off, a fork made before this release) carries an ignored
+  // conversation under an id the drop set does not hold.
   // @ref LLP 0637#backfill [implements]: the import applies the hook's match
-  const forkFingerprints = ignoredSessions instanceof SessionIgnoreSet ? loadSessionForkFingerprints(ignoredSessions.stateDir) : []
+  let forkFingerprints = ignoredSessions instanceof SessionIgnoreSet ? loadSessionForkFingerprints(ignoredSessions.stateDir) : []
   const log = ctx.log
   const window = resolveWindow(ctx)
   // Many sessions share a cwd (the same repo, often the same checkout), and
@@ -392,6 +400,7 @@ async function* runClaudeBackfill(args) {
     // Read before this file yields anything, so the stamp below can tell a
     // written session from a consumed and dropped one.
     const failedBefore = ctx.itemsFailed ?? 0
+    let stopped = false
     /** @type {TranscriptEntry[]} */
     let entries
     /** @type {Map<string, Set<string>>} */
@@ -494,6 +503,13 @@ async function* runClaudeBackfill(args) {
       }
 
       const record = pickLatestMatching(sessionRecords, { sessionId, transcriptPath: filePath })
+
+      // The rules a long session is decided by: who is ignored, their fork
+      // fingerprints (written after the mark), and the class of each folder its
+      // lines name, taken before a line gets another folder.
+      const folders = new Set(sessionEntries.length > messagesPerPart ? sessionEntries.map(({ cwd }) => cwd ?? record?.cwd) : [])
+      const rules = () => JSON.stringify([[...ignoredSessions ?? []], forkFingerprints, [...folders].map((cwd) => cwd && resolver.resolve(cwd).class)])
+      const rulesBefore = folders.size > 0 ? rules() : ''
 
       // @ref LLP 0050 [implements]: capture-seam drop for backfill, before
       // projecting or writing (LLP 0049#requirements R1).
@@ -602,11 +618,29 @@ async function* runClaudeBackfill(args) {
         status: 'ok',
       })
 
-      yield projectedExchangeItem(exchange, {
-        client_name: owned.clientName,
-        source_path: filePath,
-        native_id: sessionId,
-      })
+      const provenance = { client_name: owned.clientName, source_path: filePath, native_id: sessionId }
+      // Everything above is decided on the whole session. A folder-limited
+      // import judges an item by all its rows, and a dry run counts items as
+      // sessions, so both get the session whole.
+      // Every part hands on the SAME provenance object, not a copy: by that the
+      // materializer knows that the chain goes on.
+      const { messages } = exchange
+      const size = folder || ctx.dryRun ? messages.length : messagesPerPart
+      for (let i = 0; i < messages.length; i += size) {
+        // The part before was written in the meantime. With other rules now, the
+        // rest waits for the next sweep, which decides the session anew.
+        if (i > 0) {
+          refreshSessionIgnores(ignoredSessions)
+          if (ignoredSessions instanceof SessionIgnoreSet) forkFingerprints = loadSessionForkFingerprints(ignoredSessions.stateDir)
+          resolver.fingerprint?.()
+          if (rules() !== rulesBefore) {
+            stopped = true
+            log.info('claude.backfill.session_stopped', { component: 'plugin.claude.backfill', operation: 'backfill.project', session_id: sessionId, status: 'ok' })
+            break
+          }
+        }
+        yield projectedExchangeItem({ ...exchange, messages: messages.slice(i, i + size) }, provenance)
+      }
     }
     // The generator resumes here only after the runner has consumed every
     // session yielded from this file. A file that changed while it was read
@@ -618,7 +652,7 @@ async function* runClaudeBackfill(args) {
     // process, so a stamp there would hide the file until a restart.
     // @ref LLP 0359#file-fingerprints [constrained-by]: the map is deliberately
     // not durable, so stamping a file nothing wrote hides it until a restart
-    if (ctx.sweep && fingerprint && (ctx.itemsFailed ?? 0) === failedBefore) {
+    if (ctx.sweep && fingerprint && !stopped && (ctx.itemsFailed ?? 0) === failedBefore) {
       sweepFingerprints.set(filePath, fingerprint)
     }
   }
