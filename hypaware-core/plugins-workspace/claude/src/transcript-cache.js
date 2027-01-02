@@ -82,6 +82,8 @@ export function createTranscriptLoader(opts) {
   const now = opts?.now ?? Date.now
   /** @type {Map<string, TranscriptFileState>} */
   const files = new Map()
+  /** The loads under way, whose files stay. @type {Parameters<typeof loadTranscript>[0][]} */
+  const loading = []
   const coldGate = createGate(COLD_PARSE_CONCURRENCY)
 
   /**
@@ -91,9 +93,13 @@ export function createTranscriptLoader(opts) {
    * @param {Parameters<typeof loadTranscript>[0]} loadOpts
    */
   async function load(loadOpts) {
-    const entries = await loadTranscript(loadOpts, readCachedFile)
-    evict()
-    return entries
+    loading.push(loadOpts)
+    try {
+      return await loadTranscript(loadOpts, readCachedFile)
+    } finally {
+      loading.splice(loading.indexOf(loadOpts), 1)
+      evict()
+    }
   }
 
   /**
@@ -160,7 +166,11 @@ export function createTranscriptLoader(opts) {
     state.tail = []
     const toParse = size - state.consumed
     const parsed = toParse >= COLD_PARSE_GATE_BYTES
-      ? await coldGate(() => parseAppended(filePath, state, size))
+      ? await coldGate(() => {
+        // Before the parse, or two large sessions are held at once.
+        evict(toParse)
+        return parseAppended(filePath, state, size)
+      })
       : await parseAppended(filePath, state, size)
     if (!parsed.ok) {
       // A short read must not look like a complete one: leaving the
@@ -234,10 +244,13 @@ export function createTranscriptLoader(opts) {
    * exceeded: idle files first, then recent ones too (concurrent big
    * sessions must not accumulate without bound), always sparing the
    * single most-recent file so the active session cannot thrash itself
-   * straight out of its own cache.
+   * straight out of its own cache. A session being loaded stays whole:
+   * dropping it frees nothing yet, and its load would parse the files again.
+   *
+   * @param {number} [incoming]  bytes about to be parsed
    */
-  function evict() {
-    let retained = 0
+  function evict(incoming = 0) {
+    let retained = incoming
     for (const state of files.values()) retained += state.consumed
     if (retained <= maxRetainedBytes) return
     const idleBefore = now() - EVICT_IDLE_MS
@@ -245,13 +258,23 @@ export function createTranscriptLoader(opts) {
     for (const pass of ['idle', 'hard']) {
       for (const [filePath, state] of byAge) {
         if (retained <= maxRetainedBytes) return
-        if (!files.has(filePath)) continue
+        if (!files.has(filePath) || isLoading(filePath)) continue
         if (pass === 'idle' && state.lastUsedMs >= idleBefore) continue
         if (files.size === 1) return
         retained -= state.consumed
         files.delete(filePath)
       }
     }
+  }
+
+  /**
+   * Whether a load under way still needs this file. A session's transcripts
+   * carry its ID in their path.
+   *
+   * @param {string} filePath
+   */
+  function isLoading(filePath) {
+    return loading.some(({ sessionId, transcriptPath }) => filePath === transcriptPath || filePath.includes(sessionId))
   }
 
   return { load }
