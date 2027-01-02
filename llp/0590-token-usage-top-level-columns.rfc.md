@@ -188,6 +188,10 @@ most 128 positions, because the reader decodes the deleted rows between two
 chosen ones too. Holes add no slices: a group never needs more of them than it
 would with no row deleted.
 
+Every other rewrite of a whole generation reads in the same slices (a forced
+one, one that settles rows, one after a purge), because it reads the same rows.
+What follows is for the backfill alone.
+
 It flushes an output batch once its estimated bytes reach 8 MiB, or
 `compact_batch_bytes` when that is smaller. The last row can cross that. The
 limit is for the output only. The rows held for settling

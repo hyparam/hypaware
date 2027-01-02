@@ -1591,12 +1591,11 @@ async function compactGeneration(partitionDir, layout, cfg, settle, tableInfo, t
       ? { partitionSpec: specForColumns(existingSpec, oldSchema, columns), sortOrder: sortColumns }
       : undefined
 
-  // The one-time column rewrite reads wide payload columns before the
-  // byte-bounded output batch gets to see them. Cap decoding during this
-  // migration, in every scan it makes. Other compaction and query paths
-  // retain their current read behavior.
-  const scanOpts = { ...(tableInfo?.metadata ? { metadata: tableInfo.metadata } : {}),
-    ...(backfill ? { rewriteSliceRows: 128 } : {}) }
+  // A rewrite reads wide payload columns before the byte-bounded output batch
+  // gets to see them. Cap decoding in every scan it makes, whatever started it.
+  // The in-place merge and query paths retain their current read behavior.
+  // @ref LLP 0590#rewrite-memory [implements]: every whole-generation rewrite reads in slices
+  const scanOpts = { ...(tableInfo?.metadata ? { metadata: tableInfo.metadata } : {}), rewriteSliceRows: 128 }
 
   // A fallback may stream before its native twin, so de-twinning needs to
   // know every native part_id in the generation. Discover those keys in a
