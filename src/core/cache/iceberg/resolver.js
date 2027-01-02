@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { fsyncDirectorySync } from '../../util/fs_atomic.js'
+
 /**
  * @import { Writer } from 'hyparquet-writer/src/types.js'
  * @import { Lister, Resolver, WriterOptions } from 'icebird/src/types.js'
@@ -156,11 +158,23 @@ function localWriter(ByteWriter, filePath, options) {
   let fd = null
   /** @type {string | null} */
   let tmp = null
+  // `version-hint.text` is advisory, so it is published without either sync.
+  // Readers list `metadata/` and take the highest `v<N>.metadata.json`
+  // (icebird's `loadLatestFileCatalogMetadata`), and the only client check of
+  // the hint is that it exists. A hint torn by a crash costs nothing.
+  const durable = path.basename(filePath) !== 'version-hint.text'
+  // While `finish` waits, for its turn or for the sync, `abort` only asks and
+  // `finish` cleans up: the descriptor may be in use on another thread.
+  let finishing = false
+  let aborted = false
+
+  const makeDirectory = () => {
+    if (fd === null) fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
+  }
 
   const openTmp = () => {
     if (fd !== null) return
     // @ref LLP 0569#new-files [implements]: a committed data file is owner-only from its first byte, whatever the umask
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
     if (tmp === null) {
       tmp = stagedNameFor(filePath)
       fd = fs.openSync(tmp, 'w', 0o600)
@@ -170,6 +184,10 @@ function localWriter(ByteWriter, filePath, options) {
     // offset already recorded in the footer is file-absolute, so the
     // bytes have to continue exactly where the park left them.
     fd = fs.openSync(tmp, 'a', 0o600)
+  }
+
+  const stopIfAborted = () => {
+    if (aborted) throw new Error(`local iceberg write aborted: ${filePath}`)
   }
 
   /** @param {string} label */
@@ -183,6 +201,10 @@ function localWriter(ByteWriter, filePath, options) {
   }
 
   writer.abort = function () {
+    if (finishing) {
+      aborted = true
+      return
+    }
     if (fd !== null) {
       try {
         fs.closeSync(fd)
@@ -204,8 +226,16 @@ function localWriter(ByteWriter, filePath, options) {
   // encoding a large row group from holding the loop for seconds.
   writer.flush = function () {
     if (!writer.index) return
+    makeDirectory()
     openTmp()
-    fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
+    try {
+      writeAll(/** @type {number} */ (fd), writer.getBytes())
+    } catch (err) {
+      // A failed flush ends this file: no `finish()` is coming to close the
+      // descriptor or remove the staged name, so do both here (#3243).
+      writer.abort?.()
+      throw err
+    }
     writer.index = 0
     return new Promise((resolve) => setImmediate(resolve))
   }
@@ -233,15 +263,48 @@ function localWriter(ByteWriter, filePath, options) {
 
   // @ref LLP 0316#link-is-the-commit-point [implements]: the create-only publish is one `link`, and that call is the whole of the cache's concurrency control.
   writer.finish = async function () {
-    openTmp()
-    if (writer.index) fs.writeSync(/** @type {number} */ (fd), writer.getBytes())
-    fs.closeSync(/** @type {number} */ (fd))
-    fd = null
+    // Before the wait and never after it: a file whose turn comes when its
+    // table has been removed must fail, not make the directory again.
+    makeDirectory()
+    if (durable) {
+      finishing = true
+      await startSync()
+    }
+    try {
+      stopIfAborted()
+      openTmp()
+      if (writer.index) writeAll(/** @type {number} */ (fd), writer.getBytes())
+      // Sync before publishing (#3243). A write that fits the page cache
+      // succeeds even when the disk is full; the failure arrives at
+      // writeback, and only `fsync` reports it: `close` does not. Without
+      // this, the name below is published over bytes that never reach the
+      // disk, and a zero-byte `v<N>.metadata.json` under the hint leaves the
+      // table unreadable with no error at commit time. A large file can take
+      // the disk half a second, so the event loop does not wait for it.
+      if (durable) await fsyncFile(/** @type {number} */ (fd))
+      stopIfAborted()
+      // Forgotten first: the number may be free even when `close` fails, and
+      // `abort` must not close it a second time.
+      const closing = /** @type {number} */ (fd)
+      fd = null
+      fs.closeSync(closing)
+    } catch (err) {
+      finishing = false
+      writer.abort?.()
+      throw err
+    } finally {
+      finishing = false
+      if (durable) endSync()
+    }
     writer.index = 0
     const staged = /** @type {string} */ (tmp)
     if (options?.ifNoneMatch !== '*') {
       fs.renameSync(staged, filePath)
       tmp = null
+      // The rename is durable only once its directory entry is: a data file
+      // or manifest the next metadata version names has to survive a crash
+      // as surely as that metadata does.
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
       return
     }
     // `ifNoneMatch: '*'` is a create-only precondition, so the publish
@@ -320,6 +383,72 @@ function localWriter(ByteWriter, filePath, options) {
       // Already published; the temp name is the only thing left behind.
     }
     tmp = null
+    // Same reasoning as the rm above: the commit has landed, so a failed
+    // directory sync is not reported as a failed commit.
+    try {
+      if (durable) fsyncDirectorySync(path.dirname(filePath))
+    } catch {
+      // The link is visible; only its durability across a crash is unproven.
+    }
   }
   return writer
+}
+
+/**
+ * How many files are synced at a time. Each sync holds one of the four threads
+ * of Node's pool, so one is left for other work. A delete finishes one file for
+ * each data file it touches, up to thousands at once, and each is opened only
+ * when its turn comes. A writer that has flushed holds its descriptor already.
+ */
+const MAX_FILE_SYNCS = 3
+let fileSyncs = 0
+/** @type {(() => void)[]} */
+const waitingToSync = []
+
+/**
+ * Wait for a turn to open, write and sync a file. {@link endSync} gives it back.
+ *
+ * @returns {Promise<void>}
+ */
+async function startSync() {
+  if (fileSyncs < MAX_FILE_SYNCS) fileSyncs++
+  else await new Promise((resolve) => waitingToSync.push(() => resolve(undefined)))
+}
+
+function endSync() {
+  const next = waitingToSync.shift()
+  if (next) next()
+  else fileSyncs--
+}
+
+/**
+ * `fsync` on another thread. The descriptor must stay open until it settles.
+ *
+ * @param {number} fd
+ * @returns {Promise<void>}
+ */
+function fsyncFile(fd) {
+  return new Promise((resolve, reject) => fs.fsync(fd, (err) => err ? reject(err) : resolve()))
+}
+
+/**
+ * Write every byte, or throw (#3243). `writeSync` may write fewer bytes than
+ * asked and still succeed: under a file-size limit or on a nearly full disk
+ * the kernel takes a prefix. Synced and published, that prefix is a
+ * truncated file under a committed name. The loop retries the rest, which
+ * either completes or fails with the real error (EFBIG, ENOSPC); a call that
+ * writes nothing throws rather than spinning.
+ *
+ * @param {number} fd
+ * @param {Uint8Array} bytes
+ */
+function writeAll(fd, bytes) {
+  let offset = 0
+  while (offset < bytes.byteLength) {
+    const written = fs.writeSync(fd, bytes, offset, bytes.byteLength - offset)
+    if (written === 0) {
+      throw new Error(`local iceberg write made no progress after ${offset} of ${bytes.byteLength} bytes`)
+    }
+    offset += written
+  }
 }
